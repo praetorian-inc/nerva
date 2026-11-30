@@ -18,7 +18,9 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/praetorian-inc/nerva/pkg/plugins"
@@ -288,16 +290,46 @@ func buildMountCall(xid uint32, version uint32, procedure uint32, tcp bool) []by
 	return buf
 }
 
-func parseRPCAccepted(response []byte, expectedXID uint32, tcp bool) (payload []byte, ok bool) {
-	offset := 0
-	if tcp {
-		if len(response) < 28 {
-			return nil, false
+// maxRPCReply bounds the reassembled RPC reply to avoid unbounded memory from
+// a hostile peer.
+const maxRPCReply = 1 << 20 // 1 MiB
+
+// readRPCRecord reads a complete record-marked RPC message from a TCP stream
+// (RFC 1831 §10): a sequence of fragments, each a 4-byte big-endian header
+// whose top bit is the last-fragment flag and whose low 31 bits are the
+// fragment length, followed by that many bytes. Record markers are stripped.
+func readRPCRecord(conn net.Conn, timeout time.Duration) ([]byte, error) {
+	_ = conn.SetReadDeadline(time.Now().Add(timeout))
+	var msg []byte
+	for {
+		var hdr [4]byte
+		if _, err := io.ReadFull(conn, hdr[:]); err != nil {
+			return nil, err
 		}
-		offset = 4
-	} else if len(response) < 24 {
+		marker := binary.BigEndian.Uint32(hdr[:])
+		last := marker&0x80000000 != 0
+		n := int(marker & 0x7fffffff)
+		if len(msg)+n > maxRPCReply {
+			return nil, fmt.Errorf("nfs: RPC reply exceeds %d bytes", maxRPCReply)
+		}
+		if n > 0 {
+			frag := make([]byte, n)
+			if _, err := io.ReadFull(conn, frag); err != nil {
+				return nil, err
+			}
+			msg = append(msg, frag...)
+		}
+		if last {
+			return msg, nil
+		}
+	}
+}
+
+func parseRPCAccepted(response []byte, expectedXID uint32) (payload []byte, ok bool) {
+	if len(response) < 24 {
 		return nil, false
 	}
+	offset := 0
 	if binary.BigEndian.Uint32(response[offset:offset+4]) != expectedXID {
 		return nil, false
 	}
@@ -310,7 +342,7 @@ func parseRPCAccepted(response []byte, expectedXID uint32, tcp bool) (payload []
 		return nil, false
 	}
 	offset += 4
-	offset += 8 // verifier
+	offset += 8 // verifier (AUTH_NULL)
 	if offset+4 > len(response) {
 		return nil, false
 	}
@@ -392,11 +424,20 @@ func probeMountExport(conn net.Conn, timeout time.Duration, tcp bool) []mountExp
 	for _, version := range []uint32{3, 1} {
 		xid := generateXID()
 		packet := buildMountCall(xid, version, MountExportProc, tcp)
-		response, err := utils.SendRecv(conn, packet, timeout)
+		var response []byte
+		var err error
+		if tcp {
+			if err = utils.Send(conn, packet, timeout); err != nil {
+				continue
+			}
+			response, err = readRPCRecord(conn, timeout)
+		} else {
+			response, err = utils.SendRecv(conn, packet, timeout)
+		}
 		if err != nil || len(response) == 0 {
 			continue
 		}
-		payload, ok := parseRPCAccepted(response, xid, tcp)
+		payload, ok := parseRPCAccepted(response, xid)
 		if !ok {
 			continue
 		}
@@ -429,7 +470,7 @@ func nfsExportFinding(exports []mountExport) *plugins.SecurityFinding {
 		ID:          NFSExportsFindingID,
 		Severity:    plugins.SeverityHigh,
 		Description: "NFS export list is retrievable and includes a public (*) client",
-		Evidence:    fmt.Sprintf("%s", evidence[0]),
+		Evidence:    strings.Join(evidence, ", "),
 	}
 }
 

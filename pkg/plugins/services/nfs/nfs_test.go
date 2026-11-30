@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -648,6 +649,198 @@ func TestXDRStringRejectsOversizedLength(t *testing.T) {
 	_, _, ok := xdrString(buf, 0)
 	if ok {
 		t.Fatal("oversized XDR length must fail closed")
+	}
+}
+
+// encodeExports XDR-encodes a full MOUNT EXPORT list with any number of exports.
+func encodeExports(exports []mountExport) []byte {
+	var b []byte
+	trueb := []byte{0, 0, 0, 1}
+	falseb := []byte{0, 0, 0, 0}
+	for _, e := range exports {
+		b = append(b, trueb...)
+		b = append(b, xdrEncodeString(e.Path)...)
+		for _, c := range e.Clients {
+			b = append(b, trueb...)
+			b = append(b, xdrEncodeString(c)...)
+		}
+		b = append(b, falseb...)
+	}
+	return append(b, falseb...)
+}
+
+// serveMountReply is like serveMountFixture but takes a raw EXPORT payload and
+// can deliver the EXPORT reply as two TCP record fragments (non-last + last).
+func serveMountReply(t *testing.T, exportPayload []byte, split bool) net.Listener {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		buf := make([]byte, 4096)
+		for {
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			n, err := conn.Read(buf)
+			if err != nil || n < 28 {
+				return
+			}
+			xid := binary.BigEndian.Uint32(buf[4:8])
+			program := binary.BigEndian.Uint32(buf[16:20])
+			proc := binary.BigEndian.Uint32(buf[24:28])
+			switch {
+			case program == NFSProgramNumber && proc == 0:
+				_, _ = conn.Write(rpcAcceptTCP(xid, nil))
+			case program == MountProgramNumber && proc == MountExportProc:
+				full := rpcAcceptTCP(xid, exportPayload)
+				if !split {
+					_, _ = conn.Write(full)
+					continue
+				}
+				body := full[4:]
+				cut := 30 // inside the export payload, past the 24-byte RPC header
+				first := make([]byte, 4+cut)
+				binary.BigEndian.PutUint32(first[0:4], uint32(cut)) // last bit clear
+				copy(first[4:], body[:cut])
+				rest := body[cut:]
+				second := make([]byte, 4+len(rest))
+				binary.BigEndian.PutUint32(second[0:4], 0x80000000|uint32(len(rest)))
+				copy(second[4:], rest)
+				_, _ = conn.Write(first)
+				time.Sleep(20 * time.Millisecond)
+				_, _ = conn.Write(second)
+			default:
+				fail := rpcAcceptTCP(xid, nil)
+				binary.BigEndian.PutUint32(fail[24:28], 1)
+				_, _ = conn.Write(fail)
+			}
+		}
+	}()
+	return ln
+}
+
+func findExportsFinding(svc *plugins.Service) []plugins.SecurityFinding {
+	var out []plugins.SecurityFinding
+	if svc == nil {
+		return out
+	}
+	for _, f := range svc.SecurityFindings {
+		if f.ID == NFSExportsFindingID {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func TestNFSExportMultiplePublicExportsListedInEvidence(t *testing.T) {
+	payload := encodeExports([]mountExport{
+		{Path: "/home", Clients: []string{"*"}},
+		{Path: "/private", Clients: []string{"10.0.0.0/8"}},
+		{Path: "/srv", Clients: []string{"*"}},
+	})
+	ln := serveMountReply(t, payload, false)
+	defer ln.Close()
+	svc, _, err := runAgainstFixture(t, ln, true)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	findings := findExportsFinding(svc)
+	if len(findings) != 1 {
+		t.Fatalf("nfs-exports findings=%d want 1", len(findings))
+	}
+	ev := findings[0].Evidence
+	if !strings.Contains(ev, "/home") || !strings.Contains(ev, "/srv") {
+		t.Errorf("evidence %q must list both /home and /srv", ev)
+	}
+	if !strings.Contains(ev, ", ") {
+		t.Errorf("evidence %q should be comma-joined", ev)
+	}
+	if strings.Contains(ev, "/private") {
+		t.Errorf("evidence %q must not include restricted /private", ev)
+	}
+}
+
+func TestNFSExportReassemblesFragmentedTCPReply(t *testing.T) {
+	payload := encodeExports([]mountExport{
+		{Path: "/home", Clients: []string{"*"}},
+		{Path: "/srv", Clients: []string{"*"}},
+	})
+	ln := serveMountReply(t, payload, true)
+	defer ln.Close()
+	svc, _, err := runAgainstFixture(t, ln, true)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	findings := findExportsFinding(svc)
+	if len(findings) != 1 {
+		t.Fatalf("nfs-exports findings=%d want 1 from fragmented reply", len(findings))
+	}
+	if !strings.Contains(findings[0].Evidence, "/home") || !strings.Contains(findings[0].Evidence, "/srv") {
+		t.Errorf("evidence %q lost data across fragments", findings[0].Evidence)
+	}
+}
+
+// TestNFSUDPExportPublicEmitsFinding drives NFSUDPPlugin.Run against a real
+// loopback UDP socket. UDP RPC replies carry no record marker.
+func TestNFSUDPExportPublicEmitsFinding(t *testing.T) {
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listenpacket: %v", err)
+	}
+	defer pc.Close()
+	payload := encodeExports([]mountExport{{Path: "/home", Clients: []string{"*"}}})
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, from, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			if n < 24 {
+				continue
+			}
+			xid := binary.BigEndian.Uint32(buf[0:4])
+			program := binary.BigEndian.Uint32(buf[12:16])
+			proc := binary.BigEndian.Uint32(buf[20:24])
+			var reply []byte
+			switch {
+			case program == NFSProgramNumber && proc == 0:
+				reply = rpcAcceptTCP(xid, nil)[4:]
+			case program == MountProgramNumber && proc == MountExportProc:
+				reply = rpcAcceptTCP(xid, payload)[4:]
+			default:
+				continue
+			}
+			_, _ = pc.WriteTo(reply, from)
+		}
+	}()
+
+	addr := pc.LocalAddr().(*net.UDPAddr)
+	conn, err := net.Dial("udp", addr.String())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	target := plugins.Target{
+		Host:       "127.0.0.1",
+		Address:    netip.MustParseAddrPort(addr.String()),
+		Misconfigs: true,
+	}
+	svc, err := (&NFSUDPPlugin{}).Run(conn, 2*time.Second, target)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	findings := findExportsFinding(svc)
+	if len(findings) != 1 {
+		t.Fatalf("nfs-exports findings=%d want 1 over UDP", len(findings))
+	}
+	if !strings.Contains(findings[0].Evidence, "/home") {
+		t.Errorf("evidence %q missing /home", findings[0].Evidence)
 	}
 }
 
