@@ -61,11 +61,60 @@ type SecurityFinding struct {
 	Evidence       string   `json:"evidence,omitempty"`
 }
 
-// EnrichFindings applies finding catalog metadata to all security findings.
+// EnrichFindings collapses duplicate findings and applies finding catalog
+// metadata to all security findings.
 func (s *Service) EnrichFindings() {
+	s.SecurityFindings = dedupeSecurityFindings(s.SecurityFindings)
 	for i := range s.SecurityFindings {
 		s.SecurityFindings[i].Enrich()
 	}
+}
+
+// perPathFindingIDs lists finding IDs that represent a distinct exposure per
+// location rather than a single per-host condition. For these, findings with
+// different evidence (which names the location) are all kept; only exact
+// duplicates collapse. Every other ID is deduplicated to one per service.
+//
+//nolint:gochecknoglobals // package-level registry by design
+var perPathFindingIDs = map[string]bool{
+	"exposed-phpinfo": true, // one per exposed phpinfo path (/phpinfo.php, /info.php, ...)
+}
+
+// dedupeSecurityFindings collapses findings that share a de-duplication key to a
+// single entry, keeping the most detailed one. The key is the finding ID, so a
+// catalog ID reported by several detectors (for example PHP's php2shell derived
+// from both the root banner and an exposed phpinfo page) appears once per
+// service, and keeping the richest Description + Evidence preserves the
+// highest-confidence detail (e.g. the phpinfo-confirmed SAPI over the behavioral
+// guess). IDs in perPathFindingIDs instead key on ID + Evidence, so distinct
+// exposure locations each survive while exact duplicates still collapse.
+// First-seen order is preserved; ties keep the first occurrence.
+func dedupeSecurityFindings(findings []SecurityFinding) []SecurityFinding {
+	if len(findings) < 2 {
+		return findings
+	}
+	index := make(map[string]int, len(findings))
+	out := make([]SecurityFinding, 0, len(findings))
+	for _, f := range findings {
+		key := f.ID
+		if perPathFindingIDs[f.ID] {
+			key = f.ID + "\x00" + f.Evidence
+		}
+		if i, seen := index[key]; seen {
+			if findingDetail(f) > findingDetail(out[i]) {
+				out[i] = f
+			}
+			continue
+		}
+		index[key] = len(out)
+		out = append(out, f)
+	}
+	return out
+}
+
+// findingDetail scores how detailed a finding is, for duplicate resolution.
+func findingDetail(f SecurityFinding) int {
+	return len(f.Description) + len(f.Evidence)
 }
 
 // Valid returns true if the severity is a recognized value.
@@ -86,6 +135,8 @@ const (
 	ProtoAnyDesk           = "anydesk"
 	ProtoBACnet            = "bacnet"
 	ProtoBGP               = "bgp"
+	ProtoBindShell         = "bind-shell"
+	ProtoBackdoor          = "backdoor"
 	ProtoCassandra         = "cassandra"
 	ProtoChromaDB          = "chromadb"
 	ProtoClickHouse        = "clickhouse"
@@ -210,6 +261,7 @@ const (
 	ProtoPCOM              = "pcom"
 	ProtoPFCP              = "pfcp"
 	ProtoPinecone          = "pinecone"
+	ProtoPcAnywhere        = "pcanywhere"
 	ProtoPCWorx            = "pcworx"
 	ProtoPOP3              = "pop3"
 	ProtoPOP3S             = "pop3s"
@@ -286,6 +338,10 @@ func (e Service) Type() string { return TypeService }
 
 func (e Service) Metadata() Metadata {
 	switch e.Protocol {
+	case ProtoSplashtop, ProtoDameware, ProtoRealVNC, ProtoNoMachine, ProtoRadmin, ProtoNetSupport, ProtoRustDeskDiscovery:
+		var p ServiceRemoteAccess
+		_ = json.Unmarshal(e.Raw, &p)
+		return p
 	case ProtoElasticsearch:
 		var p ServiceElasticsearch
 		_ = json.Unmarshal(e.Raw, &p)
@@ -662,6 +718,10 @@ func (e Service) Metadata() Metadata {
 		var p ServicePinecone
 		_ = json.Unmarshal(e.Raw, &p)
 		return p
+	case ProtoPcAnywhere:
+		var p ServicePcAnywhere
+		_ = json.Unmarshal(e.Raw, &p)
+		return p
 	case ProtoPCWorx:
 		var p ServicePCWorx
 		_ = json.Unmarshal(e.Raw, &p)
@@ -942,6 +1002,10 @@ func (e Service) Metadata() Metadata {
 		var p ServiceBGP
 		_ = json.Unmarshal(e.Raw, &p)
 		return p
+	case ProtoBindShell, ProtoBackdoor:
+		var p ServiceBindShell
+		_ = json.Unmarshal(e.Raw, &p)
+		return p
 	case ProtoZabbixAgent:
 		var p ServiceZabbixAgent
 		_ = json.Unmarshal(e.Raw, &p)
@@ -1002,6 +1066,12 @@ type Target struct {
 	Host       string
 	Misconfigs bool // when true, plugins should populate SecurityFindings
 	Deep       bool // when true, plugins perform additional probes (e.g., admin path discovery)
+	// DialTCP, when non-nil, opens follow-up TCP connections through the scan
+	// engine (proxy-aware). Plugins that need a fresh socket MUST use this
+	// instead of net.DialTimeout. Nil means the caller did not provide an
+	// engine dialer; plugins may fall back to net.DialTimeout only for a
+	// concrete, non-unspecified address (unit tests).
+	DialTCP func(address string, timeout time.Duration) (net.Conn, error)
 }
 
 type Plugin interface {
@@ -1073,14 +1143,15 @@ type ServiceHARTIP struct {
 func (e ServiceHARTIP) Type() string { return ProtoHARTIP }
 
 type ServiceRDP struct {
-	OSFingerprint       string `json:"fingerprint,omitempty"` // e.g. Windows Server 2016 or 2019
-	OSVersion           string `json:"os_version,omitempty"`
-	TargetName          string `json:"target_name,omitempty"`
-	NetBIOSComputerName string `json:"netbios_computer_name,omitempty"`
-	NetBIOSDomainName   string `json:"netbios_domain_name,omitempty"`
-	DNSComputerName     string `json:"dns_computer_name,omitempty"`
-	DNSDomainName       string `json:"dns_domain_name,omitempty"`
-	ForestName          string `json:"forest_name,omitempty"`
+	CPEs                []string `json:"cpes,omitempty"`
+	OSFingerprint       string   `json:"fingerprint,omitempty"` // e.g. Windows Server 2016 or 2019
+	OSVersion           string   `json:"os_version,omitempty"`
+	TargetName          string   `json:"target_name,omitempty"`
+	NetBIOSComputerName string   `json:"netbios_computer_name,omitempty"`
+	NetBIOSDomainName   string   `json:"netbios_domain_name,omitempty"`
+	DNSComputerName     string   `json:"dns_computer_name,omitempty"`
+	DNSDomainName       string   `json:"dns_domain_name,omitempty"`
+	ForestName          string   `json:"forest_name,omitempty"`
 }
 
 func (e ServiceRDP) Type() string { return ProtoRDP }
@@ -1108,14 +1179,15 @@ type RPCB struct {
 func (e ServiceRPC) Type() string { return ProtoRPC }
 
 type ServiceSMB struct {
-	SigningEnabled      bool   `json:"signing_enabled"`  // e.g. Is SMB Signing Enabled?
-	SigningRequired     bool   `json:"signing_required"` // e.g. Is SMB Signing Required?
-	OSVersion           string `json:"os_version"`
-	NetBIOSComputerName string `json:"netbios_computer_name,omitempty"`
-	NetBIOSDomainName   string `json:"netbios_domain_name,omitempty"`
-	DNSComputerName     string `json:"dns_computer_name,omitempty"`
-	DNSDomainName       string `json:"dns_domain_name,omitempty"`
-	ForestName          string `json:"forest_name,omitempty"`
+	CPEs                []string `json:"cpes,omitempty"`
+	SigningEnabled      bool     `json:"signing_enabled"`  // e.g. Is SMB Signing Enabled?
+	SigningRequired     bool     `json:"signing_required"` // e.g. Is SMB Signing Required?
+	OSVersion           string   `json:"os_version"`
+	NetBIOSComputerName string   `json:"netbios_computer_name,omitempty"`
+	NetBIOSDomainName   string   `json:"netbios_domain_name,omitempty"`
+	DNSComputerName     string   `json:"dns_computer_name,omitempty"`
+	DNSDomainName       string   `json:"dns_domain_name,omitempty"`
+	ForestName          string   `json:"forest_name,omitempty"`
 }
 
 func (e ServiceSMB) Type() string { return ProtoSMB }
@@ -1198,7 +1270,10 @@ type ServiceQdrant struct {
 
 func (e ServiceQdrant) Type() string { return ProtoQdrant }
 
-type ServiceSNMP struct{}
+type ServiceSNMP struct {
+	CPEs        []string `json:"cpes,omitempty"`
+	Description string   `json:"description,omitempty"`
+}
 
 func (e ServiceSNMP) Type() string { return ProtoSNMP }
 
@@ -1365,6 +1440,9 @@ type ServiceJetDirect struct {
 	Status           string   `json:"status,omitempty"`
 	FilesystemAccess bool     `json:"filesystem_access,omitempty"`
 	CPEs             []string `json:"cpes,omitempty"`
+	// Inferred is true when the service was classified from a standard raw-print
+	// port without a positive PJL response. Deep scans can set this after a probe fails.
+	Inferred bool `json:"inferred,omitempty"`
 }
 
 func (e ServiceJetDirect) Type() string { return ProtoJetDirect }
@@ -1425,7 +1503,8 @@ type ServiceTeamViewer struct {
 func (e ServiceTeamViewer) Type() string { return ProtoTeamViewer }
 
 type ServiceTelnet struct {
-	ServerData string `json:"server_data"`
+	CPEs       []string `json:"cpes,omitempty"`
+	ServerData string   `json:"server_data"`
 }
 
 func (e ServiceTelnet) Type() string { return ProtoTelnet }
@@ -1712,9 +1791,10 @@ type ServiceOracleEBS struct {
 func (e ServiceOracleEBS) Type() string { return ProtoOracleEBS }
 
 type ServiceOracleORDS struct {
-	APEX      bool     `json:"apex,omitempty"`
-	AICapable bool     `json:"ai_capable,omitempty"` // ORDS is the common carrier for Select AI / Vector Search / OML REST
-	CPEs      []string `json:"cpes,omitempty"`
+	APEX        bool     `json:"apex,omitempty"`
+	APEXVersion string   `json:"apex_version,omitempty"` // APEX version read from APEX-rendered markup; empty when unobtainable
+	AICapable   bool     `json:"ai_capable,omitempty"`   // ORDS is the common carrier for Select AI / Vector Search / OML REST
+	CPEs        []string `json:"cpes,omitempty"`
 }
 
 func (e ServiceOracleORDS) Type() string { return ProtoOracleORDS }
@@ -2071,6 +2151,12 @@ type ServiceOPCUA struct {
 }
 
 func (e ServiceOPCUA) Type() string { return ProtoOPCUA }
+
+type ServicePcAnywhere struct {
+	CPEs []string `json:"cpes,omitempty"`
+}
+
+func (e ServicePcAnywhere) Type() string { return ProtoPcAnywhere }
 
 type ServicePCWorx struct {
 	PLCType         string   `json:"plc_type,omitempty"`
@@ -2526,6 +2612,19 @@ type ServiceBGP struct {
 }
 
 func (e ServiceBGP) Type() string { return ProtoBGP }
+
+type ServiceBindShell struct {
+	Banner string   `json:"banner,omitempty"`
+	Kind   string   `json:"kind,omitempty"`
+	CPEs   []string `json:"cpes,omitempty"`
+}
+
+func (e ServiceBindShell) Type() string {
+	if e.Kind == "backdoor" {
+		return ProtoBackdoor
+	}
+	return ProtoBindShell
+}
 
 type ServiceSCCP struct {
 	DeviceType      string `json:"device_type,omitempty"`
