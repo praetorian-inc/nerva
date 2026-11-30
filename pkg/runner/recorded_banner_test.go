@@ -25,9 +25,9 @@ func TestRecordedBannerCLI(t *testing.T) {
 	negative, err := os.ReadFile(filepath.Join(dir, "negative.bin"))
 	require.NoError(t, err)
 	for _, tc := range []struct {
-		name                string
-		args                []string
-		wantJSON, wantError string
+		name                  string
+		args                  []string
+		wantOutput, wantError string
 	}{
 		{"file", []string{"recorded-banner", "--rule", rule, "--banner", positive}, `{"matched":true,"product":"example-service"}`, ""},
 		{"stdin", []string{"recorded-banner", "--rule", rule, "--banner", "-"}, `{"matched":false}`, ""},
@@ -37,6 +37,7 @@ func TestRecordedBannerCLI(t *testing.T) {
 		{"missing banner file", []string{"recorded-banner", "--rule", rule, "--banner", missingFile}, "", "open banner"},
 		{"malformed rule file", []string{"recorded-banner", "--rule", positive, "--banner", positive}, "", "invalid recorded-banner rule"},
 		{"unexpected positional", []string{"recorded-banner", "--rule", rule, "--banner", positive, "extra"}, "", "unknown command"},
+		{"legacy root flags", []string{"-t", "missing-port", "--json", "--verbose"}, "invalid target: missing-port\n", "no targets to scan"},
 		{"root help", []string{"--help"}, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -50,11 +51,12 @@ func TestRecordedBannerCLI(t *testing.T) {
 			if tc.wantError != "" {
 				require.Error(t, err)
 				require.Contains(t, stderr.String(), tc.wantError)
+				require.Equal(t, tc.wantOutput, string(out))
 				return
 			}
 			require.NoError(t, err, stderr.String())
-			if tc.wantJSON != "" {
-				require.JSONEq(t, tc.wantJSON, string(out))
+			if tc.wantOutput != "" {
+				require.JSONEq(t, tc.wantOutput, string(out))
 			} else {
 				require.Contains(t, string(out), "--targets")
 				require.Contains(t, string(out), "recorded-banner")
