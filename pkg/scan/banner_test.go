@@ -126,6 +126,30 @@ func TestClassifyBanner_HTTP(t *testing.T) {
 	}
 }
 
+func TestClassifyBanner_BindShell(t *testing.T) {
+	cases := [][]byte{
+		[]byte("bash: no job control in this shell\n"),
+		[]byte("bash-5.1# "),
+		[]byte("**BACKDOOR**"),
+		[]byte("backdoor"),
+	}
+	for _, banner := range cases {
+		if got := ClassifyBanner(banner); got != ProtocolFamilyBindShell {
+			t.Errorf("ClassifyBanner(%q) = %v, want ProtocolFamilyBindShell", banner, got)
+		}
+	}
+}
+
+// The bind-shell check runs last; legitimate protocols must not be shadowed.
+func TestClassifyBanner_BindShellDoesNotShadowRealProtocols(t *testing.T) {
+	if got := ClassifyBanner([]byte("SSH-2.0-OpenSSH_8.9\r\n")); got != ProtocolFamilySSH {
+		t.Errorf("SSH banner = %v, want ProtocolFamilySSH", got)
+	}
+	if got := ClassifyBanner([]byte("HTTP/1.1 200 OK\r\n")); got != ProtocolFamilyHTTP {
+		t.Errorf("HTTP banner = %v, want ProtocolFamilyHTTP", got)
+	}
+}
+
 func TestClassifyBanner_UnknownEdgeCases(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -165,6 +189,8 @@ func TestProtocolFamily_String(t *testing.T) {
 		ProtocolFamilySMTP:    "SMTP",
 		ProtocolFamilyFTP:     "FTP",
 		ProtocolFamilyTelnet:  "Telnet",
+
+		ProtocolFamilyBindShell: "BindShell",
 	}
 	for family, want := range cases {
 		if got := family.String(); got != want {
