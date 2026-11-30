@@ -15,10 +15,13 @@
 package ftp
 
 import (
+	"bufio"
+	"bytes"
 	"fmt"
+	"io"
 	"net"
+	"net/textproto"
 	"regexp"
-	"strings"
 	"time"
 
 	"github.com/praetorian-inc/nerva/pkg/plugins"
@@ -31,6 +34,8 @@ const (
 	DefaultFTPPort       = 21
 	FTPWelcomeResponseRe = `^220[- ]` // FTP 220 response code (service ready)
 )
+
+const maxFTPReply = 1 << 16 // 64 KiB bound on a multiline FTP reply
 
 // FTP keyword whitelist pattern - matches FTP, FTPD, "FTP server", "FTP service", or "FileZilla" (case-insensitive)
 // This is the core of the whitelist approach to prevent SMTP false positives (PR #44 fix)
@@ -176,34 +181,50 @@ func buildFTPCPE(server, version string) string {
 }
 
 func (p *FTPPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Target) (*plugins.Service, error) {
-	response, err := utils.Recv(conn, timeout)
+	initial, err := utils.Recv(conn, timeout)
 	if err != nil {
 		return nil, err
 	}
-	if len(response) == 0 {
+	if len(initial) == 0 {
 		return nil, nil
 	}
 
-	banner := drainFTPWelcome(conn, timeout, string(response))
+	// Frame the (possibly multiline) greeting with net/textproto so RFC 959
+	// NNN-/NNN continuation lines are handled across TCP segment boundaries.
+	// The SAME reader is threaded into probeAnonymousFTP so no buffered bytes
+	// are lost between the greeting and the USER reply.
+	reader := textproto.NewReader(bufio.NewReader(
+		io.MultiReader(bytes.NewReader(initial), io.LimitReader(conn, maxFTPReply)),
+	))
 
-	// Phase 1: Detection - Determine if this is FTP using whitelist approach
+	// Only drain a multiline welcome when the greeting is actually an FTP 220
+	// response. For any other service (POP3 "+OK", IMAP "* OK", VNC "RFB ...")
+	// we must NOT read past the first banner: isFTPBanner rejects it at once.
+	banner := string(initial)
+	if isFTPGreeting(initial) {
+		_ = conn.SetReadDeadline(time.Now().Add(timeout))
+		code, msg, rerr := reader.ReadResponse(220)
+		_ = conn.SetReadDeadline(time.Time{})
+		if rerr == nil {
+			banner = fmt.Sprintf("%d %s", code, msg)
+		}
+	}
+
+	// Phase 1: Detection
 	port := target.Address.Port()
 	detected, confidence := isFTPBanner(banner, port)
 	if !detected {
 		return nil, nil
 	}
 
-	// Phase 2: Enrichment - Extract version and generate CPE
+	// Phase 2: Enrichment
 	server, version := extractFTPVersion(banner)
 	cpe := buildFTPCPE(server, version)
 
-	// Create service payload with enriched metadata
 	payload := plugins.ServiceFTP{
 		Banner:     banner,
 		Confidence: confidence,
 	}
-
-	// Add CPE if available
 	if cpe != "" {
 		payload.CPEs = []string{cpe}
 	}
@@ -211,7 +232,7 @@ func (p *FTPPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Tar
 	service := plugins.CreateServiceFrom(target, payload, false, version, plugins.TCP)
 	if target.Misconfigs {
 		service.SecurityFindings = []plugins.SecurityFinding{ftpCleartextFinding()}
-		if ok, evidence := probeAnonymousFTP(conn, timeout); ok {
+		if ok, evidence := probeAnonymousFTP(conn, reader, timeout); ok {
 			service.AnonymousAccess = true
 			service.SecurityFindings = append(service.SecurityFindings, ftpAnonymousLoginFinding(evidence))
 		}
@@ -219,58 +240,53 @@ func (p *FTPPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Tar
 	return service, nil
 }
 
-// drainFTPWelcome reads until a completion line (`NNN `) so a 220- multiline
-// banner is not mistaken for the USER reply.
-func drainFTPWelcome(conn net.Conn, timeout time.Duration, initial string) string {
-	banner := initial
-	for i := 0; i < 8; i++ {
-		if ftpWelcomeComplete(banner) {
-			return banner
-		}
-		more, err := utils.Recv(conn, timeout)
-		if err != nil || len(more) == 0 {
-			return banner
-		}
-		banner += string(more)
-	}
-	return banner
+// isFTPGreeting reports whether b begins an FTP 220 welcome, either the
+// single-line "220 " or the multiline "220-" form. Gating the multiline drain
+// on this keeps the plugin from reading past the first banner of non-FTP
+// services, which previously blocked for the full scan timeout.
+func isFTPGreeting(b []byte) bool {
+	return len(b) >= 4 && b[0] == '2' && b[1] == '2' && b[2] == '0' && (b[3] == ' ' || b[3] == '-')
 }
 
-func ftpWelcomeComplete(banner string) bool {
-	normalized := strings.ReplaceAll(banner, "\r\n", "\n")
-	lines := strings.Split(normalized, "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		line := strings.TrimRight(lines[i], "\r")
-		if line == "" {
-			continue
-		}
-		return len(line) >= 4 && line[0] >= '0' && line[0] <= '9' && line[3] == ' '
-	}
-	return false
-}
-
-// probeAnonymousFTP sends a single USER anonymous (and empty PASS if 331).
-// It is independent of FTP banner family once the service is already detected.
-func probeAnonymousFTP(conn net.Conn, timeout time.Duration) (bool, string) {
-	resp, err := utils.SendRecv(conn, []byte("USER anonymous\r\n"), timeout)
-	if err != nil || len(resp) == 0 {
+// probeAnonymousFTP sends USER anonymous and, on a 331, a conventional
+// anonymous identification password, reading each (possibly multiline) reply to
+// completion through the shared textproto reader. Returns true on a 230 login.
+func probeAnonymousFTP(conn net.Conn, reader *textproto.Reader, timeout time.Duration) (bool, string) {
+	if err := utils.Send(conn, []byte("USER anonymous\r\n"), timeout); err != nil {
 		return false, ""
 	}
-	body := string(resp)
-	if strings.HasPrefix(body, "230") {
+	code, err := readFTPCode(conn, reader, timeout)
+	if err != nil {
+		return false, ""
+	}
+	if code == 230 {
 		return true, "anonymous login 230 after USER"
 	}
-	if !strings.HasPrefix(body, "331") {
+	if code != 331 {
 		return false, ""
 	}
-	resp, err = utils.SendRecv(conn, []byte("PASS \r\n"), timeout)
-	if err != nil || len(resp) == 0 {
+	if err := utils.Send(conn, []byte("PASS anonymous@example.com\r\n"), timeout); err != nil {
 		return false, ""
 	}
-	if strings.HasPrefix(string(resp), "230") {
-		return true, "anonymous login 230 after USER 331 and empty PASS"
+	code, err = readFTPCode(conn, reader, timeout)
+	if err != nil {
+		return false, ""
+	}
+	if code == 230 {
+		return true, "anonymous login 230 after USER 331 and PASS"
 	}
 	return false, ""
+}
+
+// readFTPCode reads one complete FTP reply (single- or multi-line) under a
+// single bounded deadline and returns its numeric code. ReadResponse(0) accepts
+// any completion code; it tracks the opening code so a multiline NNN- reply is
+// read to its matching NNN line.
+func readFTPCode(conn net.Conn, reader *textproto.Reader, timeout time.Duration) (int, error) {
+	_ = conn.SetReadDeadline(time.Now().Add(timeout))
+	defer conn.SetReadDeadline(time.Time{})
+	code, _, err := reader.ReadResponse(0)
+	return code, err
 }
 
 func ftpCleartextFinding() plugins.SecurityFinding {
