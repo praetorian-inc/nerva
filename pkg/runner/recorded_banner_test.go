@@ -38,6 +38,7 @@ func TestRecordedBannerCLI(t *testing.T) {
 		{"malformed rule file", []string{"recorded-banner", "--rule", positive, "--banner", positive}, "", "invalid recorded-banner rule"},
 		{"unexpected positional", []string{"recorded-banner", "--rule", rule, "--banner", positive, "extra"}, "", "unknown command"},
 		{"legacy root flags", []string{"-t", "missing-port", "--json", "--verbose"}, "invalid target: missing-port\n", "no targets to scan"},
+		{"grouped root flags", []string{"-vt", "missing-port"}, "invalid target: missing-port\n", "no targets to scan"},
 		{"root help", []string{"--help"}, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -40,6 +40,8 @@ var (
 		Use: "nerva [flags]\nTARGET SPECIFICATION:\n\tRequires a host and port number or ip and port number. " +
 			"The port is assumed to be open.\n\tHOST:PORT or IP:PORT\nEXAMPLES:\n\tnerva -t praetorian.com:80\n" +
 			"\tnerva -l input-file.txt\n\tnerva --json -t praetorian.com:80,127.0.0.1:8000",
+		// Preserve the original root parser for grouped flags such as -vt TARGET.
+		Args: cobra.ArbitraryArgs,
 		RunE: runScan,
 	}
 )
