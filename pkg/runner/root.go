@@ -294,38 +294,39 @@ func buildState(config cliConfig, targets []plugins.Target, completedTargets []s
 }
 
 func init() {
+	rootCmd.AddCommand(newRecordedBannerCommand())
 	rootCmd.CompletionOptions.DisableDefaultCmd = true
 	rootCmd.SetHelpCommand(&cobra.Command{Hidden: true})
 
-	rootCmd.PersistentFlags().StringVarP(&inputFile, "list", "l", "", "input file containing targets")
-	rootCmd.PersistentFlags().StringSliceVarP(&targetList, "targets", "t", nil, "target or comma separated target list")
-	rootCmd.PersistentFlags().StringVarP(&config.outputFile, "output", "o", "", "output file")
-	rootCmd.PersistentFlags().BoolVarP(&config.outputJSON, "json", "", false, "output format in json")
-	rootCmd.PersistentFlags().BoolVarP(&config.outputCSV, "csv", "", false, "output format in csv")
+	rootCmd.Flags().StringVarP(&inputFile, "list", "l", "", "input file containing targets")
+	rootCmd.Flags().StringSliceVarP(&targetList, "targets", "t", nil, "target or comma separated target list")
+	rootCmd.Flags().StringVarP(&config.outputFile, "output", "o", "", "output file")
+	rootCmd.Flags().BoolVarP(&config.outputJSON, "json", "", false, "output format in json")
+	rootCmd.Flags().BoolVarP(&config.outputCSV, "csv", "", false, "output format in csv")
 
-	rootCmd.PersistentFlags().BoolVarP(&config.fastMode, "fast", "f", false, "fast mode")
-	rootCmd.PersistentFlags().StringVar(&config.scanDepth, "scan-depth", "", "scan depth mode: \"fast\" or \"thorough\" (default: legacy behavior governed by --fast). "+
+	rootCmd.Flags().BoolVarP(&config.fastMode, "fast", "f", false, "fast mode")
+	rootCmd.Flags().StringVar(&config.scanDepth, "scan-depth", "", "scan depth mode: \"fast\" or \"thorough\" (default: legacy behavior governed by --fast). "+
 		"fast: only tries plugins whose port priority matches the target port, skipping the full plugin iteration for non-standard ports; equivalent to --fast. "+
 		"thorough: tries all plugins regardless of port (current default behavior); slowest but most complete. "+
 		"Banner-based pre-filtering is planned for a future release and is not yet implemented. "+
 		"Takes precedence over --fast if both are set (--fast is deprecated in that case).")
-	rootCmd.PersistentFlags().BoolVarP(&config.useUDP, "udp", "U", false, "run UDP plugins")
-	rootCmd.PersistentFlags().BoolVarP(&config.useSCTP, "sctp", "S", false, "run SCTP plugins (Linux only)")
-	rootCmd.PersistentFlags().BoolVarP(&config.verbose, "verbose", "v", false, "verbose mode")
-	rootCmd.PersistentFlags().IntVarP(&config.timeout, "timeout", "w", 2000, "timeout (milliseconds)")
-	rootCmd.PersistentFlags().IntVarP(&config.workers, "workers", "W", 50, "number of concurrent scan workers")
-	rootCmd.PersistentFlags().IntVarP(&config.maxHostConn, "max-host-conn", "H", 0, "max concurrent connections per host IP (0=unlimited)")
-	rootCmd.PersistentFlags().Float64VarP(&config.rateLimit, "rate-limit", "R", 0, "max scans per second (0=unlimited)")
-	rootCmd.PersistentFlags().BoolVarP(&config.showCapabilities, "capabilities", "c", false, "list available capabilities and exit")
+	rootCmd.Flags().BoolVarP(&config.useUDP, "udp", "U", false, "run UDP plugins")
+	rootCmd.Flags().BoolVarP(&config.useSCTP, "sctp", "S", false, "run SCTP plugins (Linux only)")
+	rootCmd.Flags().BoolVarP(&config.verbose, "verbose", "v", false, "verbose mode")
+	rootCmd.Flags().IntVarP(&config.timeout, "timeout", "w", 2000, "timeout (milliseconds)")
+	rootCmd.Flags().IntVarP(&config.workers, "workers", "W", 50, "number of concurrent scan workers")
+	rootCmd.Flags().IntVarP(&config.maxHostConn, "max-host-conn", "H", 0, "max concurrent connections per host IP (0=unlimited)")
+	rootCmd.Flags().Float64VarP(&config.rateLimit, "rate-limit", "R", 0, "max scans per second (0=unlimited)")
+	rootCmd.Flags().BoolVarP(&config.showCapabilities, "capabilities", "c", false, "list available capabilities and exit")
 
 	// Resume support
-	rootCmd.PersistentFlags().IntVar(&config.autoSave, "auto-save", 0, "auto-save interval (number of targets)")
-	rootCmd.PersistentFlags().BoolVar(&config.misconfigs, "misconfigs", false, "enable security misconfiguration detection")
-	rootCmd.PersistentFlags().BoolVar(&config.deep, "deep", false, "enable additional active probes (admin paths, login detection, printer enrichment)")
+	rootCmd.Flags().IntVar(&config.autoSave, "auto-save", 0, "auto-save interval (number of targets)")
+	rootCmd.Flags().BoolVar(&config.misconfigs, "misconfigs", false, "enable security misconfiguration detection")
+	rootCmd.Flags().BoolVar(&config.deep, "deep", false, "enable additional active probes (admin paths, login detection, printer enrichment)")
 
-	rootCmd.PersistentFlags().StringVar(&config.proxy, "proxy", "", "proxy URL (e.g. socks5://127.0.0.1:1080)")
-	rootCmd.PersistentFlags().StringVar(&config.proxyAuth, "proxy-auth", "", "socks5 proxy authentication (username:password)")
-	rootCmd.PersistentFlags().StringVar(&config.dnsOrder, "dns-order", "lp", "DNS resolution order: p, l, lp, pl")
+	rootCmd.Flags().StringVar(&config.proxy, "proxy", "", "proxy URL (e.g. socks5://127.0.0.1:1080)")
+	rootCmd.Flags().StringVar(&config.proxyAuth, "proxy-auth", "", "socks5 proxy authentication (username:password)")
+	rootCmd.Flags().StringVar(&config.dnsOrder, "dns-order", "lp", "DNS resolution order: p, l, lp, pl")
 }
 
 func Execute() {

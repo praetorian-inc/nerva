@@ -3,7 +3,7 @@
 # nerva CLI reference
 
 Every command, alias and flag below is derived from the cobra command tree, not from prose.
-Schema version 1, surface hash `sha256:fb62443a537e4b658be930ce6a9944a72a27b80a6661977e5062b440b3bfeb86`.
+Schema version 1, surface hash `sha256:3bd881e9d2100c49ad19372f7ef5c73918ac43289796e5aa7ddfa1213d1f1111`.
 
 Regenerate with `make cli-docs` after adding, removing or renaming a command or a flag.
 
@@ -12,6 +12,7 @@ Regenerate with `make cli-docs` after adding, removing or renaming a command or 
 | Command | Aliases | Description |
 | --- | --- | --- |
 | [`nerva`](#nerva) | *(none)* |  |
+| [`nerva recorded-banner`](#nerva-recorded-banner) | *(none)* | Match a local recorded banner against a JSON fingerprint |
 
 ## `nerva`
 
@@ -50,3 +51,17 @@ EXAMPLES:
 | `--udp` | `-U` | bool | `false` | run UDP plugins |
 | `--verbose` | `-v` | bool | `false` | verbose mode |
 | `--workers` | `-W` | int | `50` | number of concurrent scan workers |
+
+## `nerva recorded-banner`
+
+Match a local recorded banner against a JSON fingerprint
+
+- Usage: `nerva recorded-banner`
+- Aliases: *(none)*
+
+### Flags
+
+| Flag | Short | Type | Default | Description |
+| --- | --- | --- | --- | --- |
+| `--banner` |  | string |  | file containing captured bytes, or - for stdin |
+| `--rule` |  | string |  | file containing a version 1 recorded-banner JSON rule |
