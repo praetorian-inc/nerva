@@ -98,6 +98,37 @@ func TestEnrich_ConflictingReleasesDoNotEmitEOL(t *testing.T) {
 	}
 }
 
+func TestEnrich_FedoraHostnameNotMisidentified(t *testing.T) {
+	oldNow := now
+	now = func() time.Time { return date(2026, time.July, 1) }
+	t.Cleanup(func() { now = oldNow })
+
+	// A hostname with an ".fcN" label is not an RPM dist tag and must not be read as Fedora N.
+	hostname := &plugins.Service{Protocol: "ftp", Raw: json.RawMessage(`{"banner":"220 ftp.fc1.example.com FTP"}`)}
+	Enrich(hostname, true)
+	for _, finding := range hostname.SecurityFindings {
+		if finding.ID == "os-eol" {
+			t.Fatalf("hostname produced os-eol finding: %+v", hostname.SecurityFindings)
+		}
+	}
+	if len(hostname.SecurityFindings) != 0 {
+		t.Fatalf("unexpected findings: %+v", hostname.SecurityFindings)
+	}
+	if strings.Contains(string(hostname.Raw), "fedoraproject") {
+		t.Fatalf("hostname identified as Fedora: %s", hostname.Raw)
+	}
+
+	// A real RPM dist tag (digit before .fcN) is still identified.
+	dist := &plugins.Service{Protocol: "ssh", Raw: json.RawMessage(`{"banner":"SSH-2.0-OpenSSH_9.0p1-1.fc38"}`)}
+	Enrich(dist, true)
+	if len(dist.SecurityFindings) != 1 || dist.SecurityFindings[0].ID != "os-eol" {
+		t.Fatalf("real dist tag lost Fedora finding: %+v", dist.SecurityFindings)
+	}
+	if !strings.Contains(string(dist.Raw), "fedoraproject:fedora:38:") {
+		t.Fatalf("missing Fedora 38 CPE in %s", dist.Raw)
+	}
+}
+
 func TestEnrich_Telnet(t *testing.T) {
 	raw, _ := json.Marshal(map[string]string{"server_data": hex.EncodeToString([]byte("FreeBSD 12.4-RELEASE login:"))})
 	service := &plugins.Service{Protocol: "telnet", Raw: raw}

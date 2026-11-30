@@ -13,7 +13,7 @@ var packageRules = []struct {
 	pattern             *regexp.Regexp
 	releases            map[string]string
 }{
-	{feed: "fedora", pattern: regexp.MustCompile(`(?i)\b[^\s]*\.fc(\d+)\b`)},
+	{feed: "fedora", pattern: regexp.MustCompile(`(?i)\b[^\s]*\d\.fc(\d+)\b`)},
 	{feed: "debian", pattern: regexp.MustCompile(`(?i)\+deb(\d+)`)},
 	{feed: "ubuntu", pattern: regexp.MustCompile(`(?i)ubuntu(?:0\.)?(\d{2}\.\d{2})\b`)},
 	{
