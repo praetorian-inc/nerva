@@ -108,12 +108,8 @@ func makeSSHService(target plugins.Target, payload plugins.ServiceSSH, algo map[
 		if finding := checkOpenSSHEOL(payload.Banner); finding != nil {
 			service.SecurityFindings = append(service.SecurityFindings, *finding)
 		}
-		inputs := []string{payload.Banner}
-		inputs = append(inputs, payload.CPEs...)
-		if finding := oseol.Check(inputs...); finding != nil {
-			service.SecurityFindings = append(service.SecurityFindings, *finding)
-		}
 	}
+	oseol.Enrich(service, target.Misconfigs)
 	return service
 }
 
