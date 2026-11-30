@@ -130,7 +130,7 @@ func parseCapabilityTokens(capData string) []string {
 func offersCleartextAUTH(caps []string) bool {
 	loginDisabled := false
 	for _, tok := range caps {
-		switch tok {
+		switch strings.ToUpper(tok) {
 		case "AUTH=PLAIN", "AUTH=LOGIN":
 			return true
 		case "LOGINDISABLED":
@@ -180,11 +180,15 @@ func (p *IMAPPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Ta
 	}
 	service := plugins.CreateServiceFrom(target, payload, false, "", plugins.TCP)
 	if target.Misconfigs && offersCleartextAUTH(caps) {
+		evidence := strings.Join(caps, " ")
+		if evidence == "" {
+			evidence = result // bare CAPABILITY line: fall back to the greeting banner
+		}
 		service.SecurityFindings = []plugins.SecurityFinding{{
 			ID:          "imap-cleartext",
 			Severity:    plugins.SeverityMedium,
 			Description: "IMAP transmits data including credentials in cleartext",
-			Evidence:    strings.Join(caps, " "),
+			Evidence:    evidence,
 		}}
 	}
 	return service, nil

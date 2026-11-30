@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -165,11 +166,36 @@ func TestOffersCleartextAUTH(t *testing.T) {
 		{[]string{"IMAP4REV1", "STARTTLS", "LOGINDISABLED"}, false},
 		{[]string{"IMAP4REV1", "STARTTLS", "LOGINDISABLED", "AUTH=PLAIN"}, true},
 		{nil, true},
+		// Capability tokens are case-insensitive (RFC 3501).
+		{[]string{"AUTH=PLAIN"}, true},
+		{[]string{"auth=plain"}, true},
+		{[]string{"Auth=Login"}, true},
+		{[]string{"IMAP4REV1", "LOGINDISABLED"}, false},
+		{[]string{"IMAP4rev1", "logindisabled"}, false},
 	}
 	for _, tt := range tests {
 		if got := offersCleartextAUTH(tt.caps); got != tt.want {
 			t.Errorf("offersCleartextAUTH(%v) = %v, want %v", tt.caps, got, tt.want)
 		}
+	}
+}
+
+// A bare "* CAPABILITY" line yields no tokens, so the finding's Evidence must
+// fall back to the greeting banner rather than being empty.
+func TestIMAPCleartextEvidenceFallsBackToBanner(t *testing.T) {
+	service := runIMAPMock(t, "* CAPABILITY", true)
+	if len(service.SecurityFindings) != 1 {
+		t.Fatalf("expected 1 finding, got %d: %+v", len(service.SecurityFindings), service.SecurityFindings)
+	}
+	f := service.SecurityFindings[0]
+	if f.ID != "imap-cleartext" {
+		t.Errorf("expected finding ID imap-cleartext, got %q", f.ID)
+	}
+	if f.Evidence == "" {
+		t.Fatal("expected Evidence to fall back to the greeting banner, got empty")
+	}
+	if !strings.Contains(f.Evidence, "IMAP server ready") {
+		t.Errorf("expected Evidence to contain greeting banner, got %q", f.Evidence)
 	}
 }
 
