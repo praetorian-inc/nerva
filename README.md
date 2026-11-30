@@ -484,7 +484,7 @@ installation or unattended-access settings. Port numbers alone are not detection
 | Modbus | TCP | 502 | SCADA/PLC |
 | S7comm | TCP | 102 | Siemens PLC |
 | EtherNet/IP | TCP | 44818 | Rockwell/Allen-Bradley |
-| PROFINET | TCP | 34962-34964 | Siemens industrial |
+| PROFINET | UDP | 34964 | Siemens industrial |
 | BACnet | UDP | 47808 | Building automation |
 | OPC UA | TCP | 4840 | Industrial interop |
 | OMRON FINS | TCP/UDP | 9600 | OMRON PLC |
