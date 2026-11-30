@@ -31,6 +31,7 @@ import (
 
 	"github.com/praetorian-inc/nerva/pkg/plugins"
 	utils "github.com/praetorian-inc/nerva/pkg/plugins/pluginutils"
+	"github.com/praetorian-inc/nerva/pkg/plugins/services/bindshell"
 )
 
 // ProtocolFamily is a coarse classification of a connection's protocol,
@@ -51,6 +52,7 @@ const (
 	ProtocolFamilySMTP
 	ProtocolFamilyFTP
 	ProtocolFamilyTelnet
+	ProtocolFamilyBindShell
 )
 
 // String returns a human-readable name for the protocol family, useful for
@@ -71,6 +73,8 @@ func (f ProtocolFamily) String() string {
 		return "FTP"
 	case ProtocolFamilyTelnet:
 		return "Telnet"
+	case ProtocolFamilyBindShell:
+		return "BindShell"
 	default:
 		return "Unknown"
 	}
@@ -148,6 +152,9 @@ func ClassifyBanner(banner []byte) ProtocolFamily {
 	}
 	if bytes.HasPrefix(banner, []byte("HTTP/")) {
 		return ProtocolFamilyHTTP
+	}
+	if _, ok := bindshell.Classify(banner); ok {
+		return ProtocolFamilyBindShell
 	}
 
 	return ProtocolFamilyUnknown
@@ -310,4 +317,7 @@ var protocolFamilyPluginNames = map[ProtocolFamily]map[string]bool{
 	ProtocolFamilySMTP:   {"smtp": true, "smtps": true},
 	ProtocolFamilyFTP:    {"ftp": true},
 	ProtocolFamilyTelnet: {"telnet": true},
+	// Narrows a recognized bind-shell/backdoor banner to the receive-only
+	// bindshell plugin, so no send-first plugin writes a probe into a live shell.
+	ProtocolFamilyBindShell: {"bind-shell": true},
 }

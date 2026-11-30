@@ -328,6 +328,14 @@ var findingCatalog = map[string]FindingMeta{
 	},
 
 	// ── Container and orchestration ──────────────────────────────────────
+	"malware-backdoor": {
+		Title:          "Unauthenticated Bind-Shell or Backdoor Service",
+		Severity:       SeverityCritical,
+		Impact:         "An unauthenticated bind-shell or BACKDOOR-labeled listener grants remote command execution without credentials. Anyone who can reach the port can operate as the process user.",
+		Recommendation: "Terminate the listener, investigate the host for persistence, and block the port at the perimeter. Do not interact with the shell beyond identification.",
+		CVSS:           "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+	},
+
 	"docker-unauth-api": {
 		Title:          "Docker API Accessible Without Authentication",
 		Severity:       SeverityCritical,
@@ -493,6 +501,27 @@ var findingCatalog = map[string]FindingMeta{
 		Severity:       SeverityLow,
 		Impact:         "An exposed pcAnywhere listener increases the attack surface for unauthorized remote access. The product is end-of-life and has known authentication weaknesses.",
 		Recommendation: "Disable pcAnywhere. Replace it with a supported remote-access solution restricted to trusted networks.",
+		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+	},
+	"vnc-exposed": {
+		Title:          "VNC Service Exposed",
+		Severity:       SeverityLow,
+		Impact:         "An exposed VNC (RFB) listener increases the attack surface for unauthorized remote desktop access, including when authentication is required.",
+		Recommendation: "Restrict VNC to trusted networks. Require strong authentication and prefer a tunneled or vendor-supported remote-access solution.",
+		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+	},
+	"openvpn-exposed": {
+		Title:          "OpenVPN Tunnel Service Exposed",
+		Severity:       SeverityLow,
+		Impact:         "An exposed OpenVPN tunnel listener (UDP or TCP) increases the attack surface for VPN endpoint targeting. This is distinct from an exposed management interface.",
+		Recommendation: "Restrict OpenVPN to trusted networks and disable the management interface on public addresses. Prefer certificate authentication and tls-crypt/tls-auth where appropriate.",
+		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+	},
+	"x11-exposed": {
+		Title:          "X11 Service Exposed",
+		Severity:       SeverityLow,
+		Impact:         "An X11 listener that requires authentication is still a remote-access surface. Unauthenticated access is reported separately as x11-unauth-access.",
+		Recommendation: "Disable X11 TCP listening or restrict it to trusted networks. Use SSH X11 forwarding instead of exposing the display protocol.",
 		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
 	},
 	"vmware-exposed": {
@@ -860,6 +889,15 @@ var findingCatalog = map[string]FindingMeta{
 		Impact:         "Unauthenticated LibreChat access allows anyone to interact with connected LLM providers, consuming API credits and potentially accessing conversation history.",
 		Recommendation: "Enable authentication in LibreChat. Restrict network access and configure user management.",
 		CVSS:           "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N",
+	},
+
+	// ── NFS ──────────────────────────────────────────────────────────────
+	"nfs-exports": {
+		Title:          "NFS Exports Publicly Listable",
+		Severity:       SeverityMedium,
+		Impact:         "An unauthenticated MOUNT EXPORT listing on the scanned socket reveals exported paths and client wildcards (showmount -e equivalent only when that socket answers mountd). A public (*) or empty client list is world-advertised at the MOUNT protocol layer; it does not prove a successful filesystem mount or bypass of Kerberos (sec=krb5p).",
+		Recommendation: "Restrict NFS exports to specific client addresses or networks. Do not export filesystems to *. Disable the MOUNT service on internet-facing hosts or require Kerberos (sec=krb5p).",
+		CVSS:           "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
 	},
 }
 
