@@ -336,6 +336,25 @@ func readRPCRecord(conn net.Conn, timeout time.Duration) ([]byte, error) {
 	}
 }
 
+// maxUDPReply bounds a single UDP RPC datagram read. The maximum UDP payload
+// is ~64 KiB, so this buffer never truncates a valid datagram while still
+// bounding memory; a datagram larger than the buffer cannot be a valid RPC
+// reply.
+const maxUDPReply = 65536
+
+// readUDPReply reads one UDP datagram (a complete RPC reply; UDP RPC is not
+// record-marked) using a buffer large enough that a valid reply is never
+// truncated the way utils.Recv's 4 KiB buffer would truncate it.
+func readUDPReply(conn net.Conn, timeout time.Duration) ([]byte, error) {
+	_ = conn.SetReadDeadline(time.Now().Add(timeout))
+	buf := make([]byte, maxUDPReply)
+	n, err := conn.Read(buf)
+	if err != nil {
+		return nil, err
+	}
+	return buf[:n], nil
+}
+
 func parseRPCAccepted(response []byte, expectedXID uint32) (payload []byte, ok bool) {
 	if len(response) < 24 {
 		return nil, false
@@ -461,7 +480,10 @@ func probeMountExport(conn net.Conn, timeout time.Duration, tcp bool) []mountExp
 			}
 			response, err = readRPCRecord(conn, timeout)
 		} else {
-			response, err = utils.SendRecv(conn, packet, timeout)
+			if err = utils.Send(conn, packet, timeout); err != nil {
+				continue
+			}
+			response, err = readUDPReply(conn, timeout)
 		}
 		if err != nil || len(response) == 0 {
 			continue

@@ -844,6 +844,82 @@ func TestNFSUDPExportPublicEmitsFinding(t *testing.T) {
 	}
 }
 
+// TestNFSUDPExportLargeReplyNotTruncated guards the UDP read buffer size. The
+// only public export sits at the END of a MOUNT EXPORT datagram larger than
+// 4 KiB (preceded by restricted exports), so a 4096-byte read truncates the
+// list, parseExportList rejects it, and no finding is produced.
+func TestNFSUDPExportLargeReplyNotTruncated(t *testing.T) {
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listenpacket: %v", err)
+	}
+	defer pc.Close()
+	exports := make([]mountExport, 0, 151)
+	for i := 0; i < 150; i++ {
+		exports = append(exports, mountExport{
+			Path:    fmt.Sprintf("/export%03d", i),
+			Clients: []string{"10.0.0.0/8"},
+		})
+	}
+	exports = append(exports, mountExport{Path: "/lastexport", Clients: []string{"*"}})
+	payload := encodeExports(exports)
+	exportReply := func(xid uint32) []byte { return rpcAcceptTCP(xid, payload)[4:] }
+	if n := len(exportReply(0)); n <= 4096 {
+		t.Fatalf("test setup: datagram is %d bytes, must exceed 4096", n)
+	}
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, from, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			if n < 24 {
+				continue
+			}
+			xid := binary.BigEndian.Uint32(buf[0:4])
+			program := binary.BigEndian.Uint32(buf[12:16])
+			proc := binary.BigEndian.Uint32(buf[20:24])
+			var reply []byte
+			switch {
+			case program == NFSProgramNumber && proc == 0:
+				reply = rpcAcceptTCP(xid, nil)[4:]
+			case program == MountProgramNumber && proc == MountExportProc:
+				reply = exportReply(xid)
+			default:
+				continue
+			}
+			_, _ = pc.WriteTo(reply, from)
+		}
+	}()
+
+	addr := pc.LocalAddr().(*net.UDPAddr)
+	conn, err := net.Dial("udp", addr.String())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	target := plugins.Target{
+		Host:       "127.0.0.1",
+		Address:    netip.MustParseAddrPort(addr.String()),
+		Misconfigs: true,
+	}
+	svc, err := (&NFSUDPPlugin{}).Run(conn, 2*time.Second, target)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	findings := findExportsFinding(svc)
+	if len(findings) != 1 {
+		t.Fatalf("nfs-exports findings=%d want 1 from >4KiB UDP reply", len(findings))
+	}
+	if !strings.Contains(findings[0].Evidence, "/lastexport") {
+		t.Errorf("evidence %q missing /lastexport from end of large reply", findings[0].Evidence)
+	}
+	if strings.Contains(findings[0].Evidence, "/export000") {
+		t.Errorf("evidence %q must not include restricted exports", findings[0].Evidence)
+	}
+}
+
 // rpcAcceptTCPVerifier builds a record-marked accepted RPC reply whose verifier
 // carries a caller-supplied flavor and body (padded to 4 bytes), unlike
 // rpcAcceptTCP which always emits a zero-length AUTH_NULL verifier.
