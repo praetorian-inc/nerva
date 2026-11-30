@@ -16,7 +16,7 @@ func newRecordedBannerCommand() *cobra.Command {
 		Short: "Match a local recorded banner against a JSON fingerprint",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			ruleFile, err := os.Open(rulePath)
+			ruleFile, err := os.Open(rulePath) // #nosec G304 -- --rule selects the local file the operator asked to read.
 			if err != nil {
 				return fmt.Errorf("open rule: %w", err)
 			}
@@ -27,7 +27,7 @@ func newRecordedBannerCommand() *cobra.Command {
 			}
 			src := cmd.InOrStdin()
 			if bannerPath != "-" {
-				bannerFile, err := os.Open(bannerPath)
+				bannerFile, err := os.Open(bannerPath) // #nosec G304 -- --banner selects the local capture the operator asked to read.
 				if err != nil {
 					return fmt.Errorf("open banner: %w", err)
 				}

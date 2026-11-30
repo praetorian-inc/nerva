@@ -21,6 +21,7 @@ func TestRecordedBannerCLI(t *testing.T) {
 	dir := filepath.Join(repoRoot(t), "testdata", "recorded-banner")
 	rule := filepath.Join(dir, "example-service.json")
 	positive := filepath.Join(dir, "positive.bin")
+	missingFile := filepath.Join(t.TempDir(), "absent")
 	negative, err := os.ReadFile(filepath.Join(dir, "negative.bin"))
 	require.NoError(t, err)
 	for _, tc := range []struct {
@@ -32,6 +33,10 @@ func TestRecordedBannerCLI(t *testing.T) {
 		{"stdin", []string{"recorded-banner", "--rule", rule, "--banner", "-"}, `{"matched":false}`, ""},
 		{"scan flag", []string{"recorded-banner", "--rule", rule, "--banner", positive, "--targets", "unused.invalid:1"}, "", "unknown flag: --targets"},
 		{"missing banner", []string{"recorded-banner", "--rule", rule}, "", "required flag"},
+		{"missing rule file", []string{"recorded-banner", "--rule", missingFile, "--banner", positive}, "", "open rule"},
+		{"missing banner file", []string{"recorded-banner", "--rule", rule, "--banner", missingFile}, "", "open banner"},
+		{"malformed rule file", []string{"recorded-banner", "--rule", positive, "--banner", positive}, "", "invalid recorded-banner rule"},
+		{"unexpected positional", []string{"recorded-banner", "--rule", rule, "--banner", positive, "extra"}, "", "unknown command"},
 		{"root help", []string{"--help"}, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

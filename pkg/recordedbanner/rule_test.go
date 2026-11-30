@@ -53,6 +53,35 @@ func TestRecordedBannerMatch(t *testing.T) {
 	}
 }
 
+func TestRecordedBannerUninitializedRule(t *testing.T) {
+	for name, rule := range map[string]*recordedbanner.Rule{"nil": nil, "zero": {}} {
+		t.Run(name, func(t *testing.T) {
+			result, err := rule.Match(strings.NewReader("ready"))
+			require.Error(t, err)
+			require.Equal(t, recordedbanner.Result{}, result)
+		})
+	}
+}
+
+func TestRecordedBannerLiteralMetacharacters(t *testing.T) {
+	rule, err := recordedbanner.Parse(strings.NewReader(`{"schema_version":1,"product":"example-service","contains":["v[0-9]","build*"]}`))
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, banner string
+		matches      bool
+	}{
+		{"literal punctuation", "v[0-9] build*", true},
+		{"regex expansion", "v7 build*", false},
+		{"wildcard expansion", "v[0-9] build123", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := rule.Match(strings.NewReader(tc.banner))
+			require.NoError(t, err)
+			require.Equal(t, tc.matches, result.Matched)
+		})
+	}
+}
+
 func TestRecordedBannerInputBounds(t *testing.T) {
 	ruleText := validRule + strings.Repeat(" ", (16<<10)-len(validRule))
 	rule, err := recordedbanner.Parse(strings.NewReader(ruleText))
