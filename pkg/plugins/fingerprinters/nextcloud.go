@@ -21,20 +21,24 @@ Unauthenticated GET /status.php returns JSON that names the product and version:
 
 	{"installed":true,"maintenance":false,"version":"28.0.4.1","versionstring":"28.0.4","productname":"Nextcloud"}
 
-That endpoint is stable across branding. Login HTML, titles, and /favicon.ico
-are not — custom themes miss the favicon hash table and yield no CPE version.
+The endpoint's presence and JSON structure are stable across UI theming, unlike
+login HTML, titles, and /favicon.ico (custom themes miss the favicon hash table
+and yield no CPE version). Detection still requires productname to be Nextcloud
+or ownCloud: a white-labeled install that renames the product in productname is
+deliberately not matched, trading recall for precision.
 
 productname selects Nextcloud vs ownCloud. version/versionstring populate CPE.
 
 # What We Do NOT Detect
 
 Generic JSON with an "installed" flag, themed login pages without status.php,
-or favicon-only hits (those stay with FaviconFingerprinter).
+favicon-only hits (those stay with FaviconFingerprinter), or white-labeled
+installs whose productname has been renamed away from Nextcloud/ownCloud.
 
 # CPE
 
-	cpe:2.3:a:nextcloud:nextcloud:{version}:*:*:*:*:*:*:*
-	cpe:2.3:a:owncloud:owncloud:{version}:*:*:*:*:*:*:*
+	cpe:2.3:a:nextcloud:nextcloud_server:{version}:*:*:*:*:*:*:*
+	cpe:2.3:a:owncloud:owncloud_server:{version}:*:*:*:*:*:*:*
 */
 package fingerprinters
 
@@ -158,7 +162,7 @@ func buildNextcloudCPE(product, version string) string {
 		version = "*"
 	}
 	if product == "owncloud" {
-		return fmt.Sprintf("cpe:2.3:a:owncloud:owncloud:%s:*:*:*:*:*:*:*", version)
+		return fmt.Sprintf("cpe:2.3:a:owncloud:owncloud_server:%s:*:*:*:*:*:*:*", version)
 	}
-	return fmt.Sprintf("cpe:2.3:a:nextcloud:nextcloud:%s:*:*:*:*:*:*:*", version)
+	return fmt.Sprintf("cpe:2.3:a:nextcloud:nextcloud_server:%s:*:*:*:*:*:*:*", version)
 }

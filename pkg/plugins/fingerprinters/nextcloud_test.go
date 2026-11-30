@@ -59,7 +59,7 @@ func TestNextcloudFingerprinter_Fingerprint_Nextcloud(t *testing.T) {
 	require.NotNil(t, got)
 	assert.Equal(t, "nextcloud", got.Technology)
 	assert.Equal(t, "28.0.4", got.Version)
-	assert.Equal(t, "cpe:2.3:a:nextcloud:nextcloud:28.0.4:*:*:*:*:*:*:*", got.CPEs[0])
+	assert.Equal(t, "cpe:2.3:a:nextcloud:nextcloud_server:28.0.4:*:*:*:*:*:*:*", got.CPEs[0])
 	assert.Equal(t, "Nextcloud", got.Metadata["vendor"])
 	assert.Equal(t, "nextcloud", got.Metadata["product"])
 	assert.Equal(t, true, got.Metadata["installed"])
@@ -75,7 +75,7 @@ func TestNextcloudFingerprinter_Fingerprint_OwnCloud(t *testing.T) {
 	require.NotNil(t, got)
 	assert.Equal(t, "owncloud", got.Technology)
 	assert.Equal(t, "10.13.0", got.Version)
-	assert.Equal(t, "cpe:2.3:a:owncloud:owncloud:10.13.0:*:*:*:*:*:*:*", got.CPEs[0])
+	assert.Equal(t, "cpe:2.3:a:owncloud:owncloud_server:10.13.0:*:*:*:*:*:*:*", got.CPEs[0])
 	assert.Equal(t, "ownCloud", got.Metadata["vendor"])
 	assert.Equal(t, "Community", got.Metadata["edition"])
 }
@@ -110,10 +110,16 @@ func TestSanitizeNextcloudVersion(t *testing.T) {
 }
 
 func TestBuildNextcloudCPE(t *testing.T) {
-	assert.Equal(t, "cpe:2.3:a:nextcloud:nextcloud:28.0.4:*:*:*:*:*:*:*", buildNextcloudCPE("nextcloud", "28.0.4"))
-	assert.Equal(t, "cpe:2.3:a:owncloud:owncloud:*:*:*:*:*:*:*:*", buildNextcloudCPE("owncloud", ""))
+	assert.Equal(t, "cpe:2.3:a:nextcloud:nextcloud_server:28.0.4:*:*:*:*:*:*:*", buildNextcloudCPE("nextcloud", "28.0.4"))
+	assert.Equal(t, "cpe:2.3:a:owncloud:owncloud_server:*:*:*:*:*:*:*:*", buildNextcloudCPE("owncloud", ""))
 }
 
 func TestNextcloudFingerprinter_RegisteredProbe(t *testing.T) {
+	// Other tests set httpFingerprinters = nil without restoring it, so reading
+	// the live global is order-dependent. Save/restore and register explicitly.
+	saved := httpFingerprinters
+	t.Cleanup(func() { httpFingerprinters = saved })
+	httpFingerprinters = nil
+	Register(&NextcloudFingerprinter{})
 	assert.Equal(t, "/status.php", GetProbeEndpoints()["nextcloud"])
 }
