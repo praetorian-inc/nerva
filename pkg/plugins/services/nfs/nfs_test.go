@@ -844,6 +844,171 @@ func TestNFSUDPExportPublicEmitsFinding(t *testing.T) {
 	}
 }
 
+// rpcAcceptTCPVerifier builds a record-marked accepted RPC reply whose verifier
+// carries a caller-supplied flavor and body (padded to 4 bytes), unlike
+// rpcAcceptTCP which always emits a zero-length AUTH_NULL verifier.
+func rpcAcceptTCPVerifier(xid, verfFlavor uint32, verfBody, payload []byte) []byte {
+	pad := (4 - len(verfBody)%4) % 4
+	body := make([]byte, 0, 24+len(verfBody)+pad+len(payload))
+	word := func(v uint32) {
+		var w [4]byte
+		binary.BigEndian.PutUint32(w[:], v)
+		body = append(body, w[:]...)
+	}
+	word(xid)
+	word(1) // REPLY
+	word(0) // MSG_ACCEPTED
+	word(verfFlavor)
+	word(uint32(len(verfBody)))
+	body = append(body, verfBody...)
+	body = append(body, make([]byte, pad)...)
+	word(0) // SUCCESS
+	body = append(body, payload...)
+	out := make([]byte, 4+len(body))
+	binary.BigEndian.PutUint32(out[0:4], 0x80000000|uint32(len(body)))
+	copy(out[4:], body)
+	return out
+}
+
+// serveMountReplyVerifier answers NFS NULL normally and MOUNT EXPORT with a
+// reply carrying the given non-trivial verifier.
+func serveMountReplyVerifier(t *testing.T, exportPayload []byte, verfFlavor uint32, verfBody []byte) net.Listener {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		buf := make([]byte, 4096)
+		for {
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			n, err := conn.Read(buf)
+			if err != nil || n < 28 {
+				return
+			}
+			xid := binary.BigEndian.Uint32(buf[4:8])
+			program := binary.BigEndian.Uint32(buf[16:20])
+			proc := binary.BigEndian.Uint32(buf[24:28])
+			switch {
+			case program == NFSProgramNumber && proc == 0:
+				_, _ = conn.Write(rpcAcceptTCP(xid, nil))
+			case program == MountProgramNumber && proc == MountExportProc:
+				_, _ = conn.Write(rpcAcceptTCPVerifier(xid, verfFlavor, verfBody, exportPayload))
+			default:
+				fail := rpcAcceptTCP(xid, nil)
+				binary.BigEndian.PutUint32(fail[24:28], 1)
+				_, _ = conn.Write(fail)
+			}
+		}
+	}()
+	return ln
+}
+
+// A reply with a non-empty RPC verifier (e.g. AUTH_SHORT / RPCSEC_GSS style)
+// must still be parsed; assuming an 8-byte AUTH_NULL verifier desyncs the
+// accept_stat read and drops the finding.
+func TestNFSExportVariableLengthVerifier(t *testing.T) {
+	payload := encodeExports([]mountExport{{Path: "/home", Clients: []string{"*"}}})
+	cases := []struct {
+		name   string
+		flavor uint32
+		body   []byte
+	}{
+		{"aligned 8-byte verifier body", 0, []byte{1, 2, 3, 4, 5, 6, 7, 8}},
+		{"unaligned 5-byte verifier body (padded)", 3, []byte{9, 9, 9, 9, 9}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ln := serveMountReplyVerifier(t, payload, tc.flavor, tc.body)
+			defer ln.Close()
+			svc, _, err := runAgainstFixture(t, ln, true)
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			findings := findExportsFinding(svc)
+			if len(findings) != 1 {
+				t.Fatalf("nfs-exports findings=%d want 1 with variable-length verifier", len(findings))
+			}
+			if !strings.Contains(findings[0].Evidence, "/home") {
+				t.Errorf("evidence %q missing /home", findings[0].Evidence)
+			}
+		})
+	}
+}
+
+// buildMountCall must send an AUTH_UNIX credential (flavor 1, 20-byte body),
+// not AUTH_NULL, since some mountd implementations reject AUTH_NULL for EXPORT.
+func TestBuildMountCallAuthUnixCredential(t *testing.T) {
+	t.Run("TCP", func(t *testing.T) {
+		pkt := buildMountCall(0xAABBCCDD, 3, MountExportProc, true)
+		assert.Equal(t, 64, len(pkt), "4 marker + 60 body")
+		assert.Equal(t, uint32(0x80000000|60), binary.BigEndian.Uint32(pkt[0:4]), "record marker")
+		assert.Equal(t, uint32(MountProgramNumber), binary.BigEndian.Uint32(pkt[16:20]))
+		assert.Equal(t, uint32(MountExportProc), binary.BigEndian.Uint32(pkt[24:28]))
+		assert.Equal(t, uint32(1), binary.BigEndian.Uint32(pkt[28:32]), "credential flavor AUTH_UNIX")
+		assert.Equal(t, uint32(20), binary.BigEndian.Uint32(pkt[32:36]), "credential length")
+	})
+	t.Run("UDP", func(t *testing.T) {
+		pkt := buildMountCall(0xAABBCCDD, 3, MountExportProc, false)
+		assert.Equal(t, 60, len(pkt))
+		assert.Equal(t, uint32(MountProgramNumber), binary.BigEndian.Uint32(pkt[12:16]))
+		assert.Equal(t, uint32(MountExportProc), binary.BigEndian.Uint32(pkt[20:24]))
+		assert.Equal(t, uint32(1), binary.BigEndian.Uint32(pkt[24:28]), "credential flavor AUTH_UNIX")
+		assert.Equal(t, uint32(20), binary.BigEndian.Uint32(pkt[28:32]), "credential length")
+	})
+}
+
+func TestNFSExportFindingSeverityIsMedium(t *testing.T) {
+	ln := serveMountFixture(t, "/home", []string{"*"}, true, true)
+	defer ln.Close()
+	svc, _, err := runAgainstFixture(t, ln, true)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	findings := findExportsFinding(svc)
+	if len(findings) != 1 {
+		t.Fatalf("nfs-exports findings=%d want 1", len(findings))
+	}
+	assert.Equal(t, plugins.SeverityMedium, findings[0].Severity)
+}
+
+// A hostile peer can advertise many public exports; Evidence must stay bounded
+// and carry a truncation marker.
+func TestNFSExportEvidenceIsBounded(t *testing.T) {
+	var exports []mountExport
+	for i := 0; i < 50; i++ {
+		exports = append(exports, mountExport{Path: fmt.Sprintf("/export%02d", i), Clients: []string{"*"}})
+	}
+	ln := serveMountReply(t, encodeExports(exports), false)
+	defer ln.Close()
+	svc, _, err := runAgainstFixture(t, ln, true)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	findings := findExportsFinding(svc)
+	if len(findings) != 1 {
+		t.Fatalf("nfs-exports findings=%d want 1", len(findings))
+	}
+	ev := findings[0].Evidence
+	if len(ev) > 1030 {
+		t.Errorf("evidence length %d exceeds bound", len(ev))
+	}
+	if !strings.Contains(ev, "...") {
+		t.Errorf("evidence %q lacks truncation marker", ev)
+	}
+	if !strings.Contains(ev, "/export00") {
+		t.Errorf("evidence should still list leading paths: %q", ev)
+	}
+	if strings.Contains(ev, "/export49") {
+		t.Errorf("evidence must not contain all 50 paths: %q", ev)
+	}
+}
+
 func assertNoMountProc(t *testing.T, writes [][]byte) {
 	t.Helper()
 	for _, w := range writes {

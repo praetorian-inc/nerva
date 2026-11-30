@@ -273,19 +273,30 @@ type mountExport struct {
 // buildMountCall creates a TCP or UDP RPC call for the MOUNT program.
 // procedure 5 is EXPORT; callers must never pass 1 (MNT).
 func buildMountCall(xid uint32, version uint32, procedure uint32, tcp bool) []byte {
-	body := make([]byte, 40)
+	// RPC CALL header (24) + AUTH_UNIX credential (28) + AUTH_NULL verifier (8)
+	// = 60 bytes. showmount uses AUTH_UNIX, and some mountd implementations
+	// reject AUTH_NULL credentials on non-NULL procedures such as EXPORT
+	// (RFC 1813), so send a minimal AUTH_UNIX credential (stamp 0, empty
+	// machine name, uid/gid 0, no auxiliary gids) rather than AUTH_NULL.
+	body := make([]byte, 60)
 	binary.BigEndian.PutUint32(body[0:4], xid)
-	binary.BigEndian.PutUint32(body[4:8], 0) // CALL
-	binary.BigEndian.PutUint32(body[8:12], 2)
+	binary.BigEndian.PutUint32(body[4:8], 0)  // CALL
+	binary.BigEndian.PutUint32(body[8:12], 2) // RPC version 2
 	binary.BigEndian.PutUint32(body[12:16], MountProgramNumber)
 	binary.BigEndian.PutUint32(body[16:20], version)
 	binary.BigEndian.PutUint32(body[20:24], procedure)
-	// AUTH_NULL creds + verifier
+	// Credential: AUTH_UNIX (flavor 1), 20-byte body.
+	binary.BigEndian.PutUint32(body[24:28], 1)
+	binary.BigEndian.PutUint32(body[28:32], 20)
+	// cred body [32:52]: stamp=0, machinename len=0, uid=0, gid=0, aux gid
+	// count=0 — all already zero. Verifier [52:60]: AUTH_NULL flavor 0,
+	// length 0 — already zero.
 	if !tcp {
 		return body
 	}
-	buf := make([]byte, 44)
-	binary.BigEndian.PutUint32(buf[0:4], 0x80000028)
+	buf := make([]byte, 4+len(body))
+	// TCP record marker: last-fragment bit (0x80000000) | length.
+	binary.BigEndian.PutUint32(buf[0:4], 0x80000000|uint32(len(body)))
 	copy(buf[4:], body)
 	return buf
 }
@@ -342,7 +353,25 @@ func parseRPCAccepted(response []byte, expectedXID uint32) (payload []byte, ok b
 		return nil, false
 	}
 	offset += 4
-	offset += 8 // verifier (AUTH_NULL)
+	// Verifier is a variable-length opaque_auth: flavor (4) + length (4) +
+	// body (length bytes, padded to a 4-byte boundary). Do not assume an
+	// 8-byte AUTH_NULL verifier.
+	if offset+8 > len(response) {
+		return nil, false
+	}
+	offset += 4 // verifier flavor
+	vlen := int(binary.BigEndian.Uint32(response[offset : offset+4]))
+	offset += 4 // verifier length
+	if vlen < 0 || vlen > len(response)-offset {
+		return nil, false
+	}
+	offset += vlen
+	if pad := (4 - (vlen % 4)) % 4; pad > 0 {
+		if offset+pad > len(response) {
+			return nil, false
+		}
+		offset += pad
+	}
 	if offset+4 > len(response) {
 		return nil, false
 	}
@@ -466,11 +495,27 @@ func nfsExportFinding(exports []mountExport) *plugins.SecurityFinding {
 	if len(evidence) == 0 {
 		return nil
 	}
+	// Bound server-controlled evidence: a hostile peer can return a large export
+	// reply, and every public path is copied verbatim. Cap the path count and the
+	// total evidence length.
+	const maxEvidencePaths = 32
+	const maxEvidenceLen = 1024
+	truncated := len(evidence) > maxEvidencePaths
+	if truncated {
+		evidence = evidence[:maxEvidencePaths]
+	}
+	ev := strings.Join(evidence, ", ")
+	if truncated {
+		ev += ", ..."
+	}
+	if len(ev) > maxEvidenceLen {
+		ev = strings.ToValidUTF8(ev[:maxEvidenceLen], "") + "..."
+	}
 	return &plugins.SecurityFinding{
 		ID:          NFSExportsFindingID,
-		Severity:    plugins.SeverityHigh,
+		Severity:    plugins.SeverityMedium,
 		Description: "NFS export list is retrievable and includes a public (*) client",
-		Evidence:    strings.Join(evidence, ", "),
+		Evidence:    ev,
 	}
 }
 
