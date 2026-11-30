@@ -68,7 +68,7 @@ func (p *Plugin) Run(conn net.Conn, timeout time.Duration, target plugins.Target
 		return nil, nil
 	}
 
-	kind, ok := classify(response)
+	kind, ok := Classify(response)
 	if !ok {
 		return nil, nil
 	}
@@ -92,7 +92,10 @@ func (p *Plugin) Run(conn net.Conn, timeout time.Duration, target plugins.Target
 	return service, nil
 }
 
-func classify(banner []byte) (kind string, ok bool) {
+// Classify is the shared bind-shell/backdoor banner matcher. It is the single
+// source of truth used both by Run (this plugin) and by the scan banner
+// pre-read classifier (pkg/scan/banner.go), so the two never drift.
+func Classify(banner []byte) (kind string, ok bool) {
 	if bytes.Contains(bytes.ToLower(banner), noJobControl) {
 		return "bind-shell", true
 	}
