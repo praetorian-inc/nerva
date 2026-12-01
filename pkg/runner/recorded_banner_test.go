@@ -39,6 +39,7 @@ func TestRecordedBannerCLI(t *testing.T) {
 		{"unexpected positional", []string{"recorded-banner", "--rule", rule, "--banner", positive, "extra"}, "", "unknown command"},
 		{"legacy root flags", []string{"-t", "missing-port", "--json", "--verbose"}, "invalid target: missing-port\n", "no targets to scan"},
 		{"grouped root flags", []string{"-vt", "missing-port"}, "invalid target: missing-port\n", "no targets to scan"},
+		{"misspelled subcommand", []string{"recorded_banner", "--verbose"}, "", `unknown command "recorded_banner"`},
 		{"root help", []string{"--help"}, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -46,6 +47,9 @@ func TestRecordedBannerCLI(t *testing.T) {
 			cmd := exec.Command(os.Args[0], args...)
 			cmd.Env = append(os.Environ(), "NERVA_RECORDED_BANNER_TEST_CLI=1")
 			cmd.Stdin = bytes.NewReader(negative)
+			if tc.name == "misspelled subcommand" {
+				cmd.Stdin = bytes.NewBufferString("missing-port\n")
+			}
 			var stderr bytes.Buffer
 			cmd.Stderr = &stderr
 			out, err := cmd.Output()
