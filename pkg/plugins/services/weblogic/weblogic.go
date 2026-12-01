@@ -387,6 +387,19 @@ func runWebLogic(conn net.Conn, timeout time.Duration, target plugins.Target, us
 		transport = plugins.TCPTLS
 	}
 	service := plugins.CreateServiceFrom(target, payload, useTLS, version, transport)
+	// BaseProtocol records the application protocol ONLY when the HTTP admin
+	// console path was actually confirmed. WebLogic multiplexes T3 and HTTP on a
+	// single port, so a T3-only (raw binary) detection is not HTTP and must leave
+	// BaseProtocol empty. The console was dialed with the same useTLS as the
+	// service transport (probeConsole(target, timeout, useTLS) above), so useTLS
+	// is the console's scheme: https when the console was reached over TLS, else
+	// http.
+	if consoleDetected {
+		service.BaseProtocol = plugins.ProtoHTTP
+		if useTLS {
+			service.BaseProtocol = plugins.ProtoHTTPS
+		}
+	}
 	if target.Misconfigs {
 		applyMisconfigs(service, consoleDetected, consoleStatus, t3Detected)
 		if useTLS {

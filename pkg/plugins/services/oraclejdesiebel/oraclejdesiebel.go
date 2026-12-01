@@ -521,7 +521,7 @@ func (p *JDEPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Tar
 		AIS:  ais,
 		CPEs: buildJDECPEs(version),
 	}
-	service := plugins.CreateServiceFrom(target, payload, false, version, plugins.TCP)
+	service := plugins.CreateHTTPServiceFrom(target, payload, false, version, plugins.TCP)
 	if target.Misconfigs && anonymous {
 		service.AnonymousAccess = true
 		service.SecurityFindings = append(service.SecurityFindings, jdeFinding())
@@ -547,7 +547,7 @@ func (p *JDETLSPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.
 		AIS:  ais,
 		CPEs: buildJDECPEs(version),
 	}
-	service := plugins.CreateServiceFrom(target, payload, true, version, plugins.TCPTLS)
+	service := plugins.CreateHTTPServiceFrom(target, payload, true, version, plugins.TCPTLS)
 	if target.Misconfigs {
 		if anonymous {
 			service.AnonymousAccess = true
@@ -578,7 +578,7 @@ func (p *SiebelPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.
 		Build: build,
 		CPEs:  buildSiebelCPE(version),
 	}
-	service := plugins.CreateServiceFrom(target, payload, false, version, plugins.TCP)
+	service := plugins.CreateHTTPServiceFrom(target, payload, false, version, plugins.TCP)
 	if target.Misconfigs && anonymous {
 		service.AnonymousAccess = true
 		service.SecurityFindings = append(service.SecurityFindings, siebelFinding())
@@ -604,7 +604,7 @@ func (p *SiebelTLSPlugin) Run(conn net.Conn, timeout time.Duration, target plugi
 		Build: build,
 		CPEs:  buildSiebelCPE(version),
 	}
-	service := plugins.CreateServiceFrom(target, payload, true, version, plugins.TCPTLS)
+	service := plugins.CreateHTTPServiceFrom(target, payload, true, version, plugins.TCPTLS)
 	if target.Misconfigs {
 		if anonymous {
 			service.AnonymousAccess = true

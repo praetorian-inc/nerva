@@ -276,7 +276,7 @@ func (p *EBSPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Tar
 		CPEs:    []string{buildEBSCPE()},
 	}
 	// Version unknown (product known): pass "" like librechat's fallback.
-	service := plugins.CreateServiceFrom(target, payload, false, "", plugins.TCP)
+	service := plugins.CreateHTTPServiceFrom(target, payload, false, "", plugins.TCP)
 	if target.Misconfigs {
 		// A reachable login page is not anonymous access, so do not set
 		// AnonymousAccess; only flag the exposed login surface.
@@ -304,7 +304,7 @@ func (p *EBSTLSPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.
 		Release: release,
 		CPEs:    []string{buildEBSCPE()},
 	}
-	service := plugins.CreateServiceFrom(target, payload, true, "", plugins.TCPTLS)
+	service := plugins.CreateHTTPServiceFrom(target, payload, true, "", plugins.TCPTLS)
 	if target.Misconfigs {
 		// A reachable login page is not anonymous access, so do not set
 		// AnonymousAccess; only flag the exposed login surface.
