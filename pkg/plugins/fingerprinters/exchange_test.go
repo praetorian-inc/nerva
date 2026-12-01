@@ -30,8 +30,8 @@ func TestExchangeFingerprinter_Name(t *testing.T) {
 
 func TestExchangeFingerprinter_ProbeEndpoint(t *testing.T) {
 	fp := &ExchangeFingerprinter{}
-	if got := fp.ProbeEndpoint(); got != "/owa/" {
-		t.Errorf("ProbeEndpoint() = %q, want %q", got, "/owa/")
+	if got := fp.ProbeEndpoint(); got != "/owa/auth/logon.aspx" {
+		t.Errorf("ProbeEndpoint() = %q, want %q", got, "/owa/auth/logon.aspx")
 	}
 }
 
@@ -486,5 +486,106 @@ func TestExchangeFingerprinter_Fingerprint_NoVersionHeader(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestExchangeFingerprinter_Match_LogonPage covers the logon-page pre-filter:
+// IIS-served HTML with no Exchange-specific headers must pass Match so the body
+// can be inspected for versioned asset paths. A non-200 page must not.
+func TestExchangeFingerprinter_Match_LogonPage(t *testing.T) {
+	fp := &ExchangeFingerprinter{}
+
+	resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}
+	resp.Header.Set("Server", "Microsoft-IIS/7.5")
+	resp.Header.Set("Content-Type", "text/html; charset=utf-8")
+	if !fp.Match(resp) {
+		t.Error("Match() = false for IIS HTML logon page, want true")
+	}
+
+	resp404 := &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header)}
+	resp404.Header.Set("Server", "Microsoft-IIS/7.5")
+	resp404.Header.Set("Content-Type", "text/html")
+	if fp.Match(resp404) {
+		t.Error("Match() = true for IIS 404, want false")
+	}
+
+	if fp.Match(nil) {
+		t.Error("Match(nil) = true, want false")
+	}
+}
+
+// TestExchangeFingerprinter_Fingerprint_LogonPageBuild covers deployments that
+// omit X-OWA-Version: the build is read from the versioned asset path the logon
+// page references (e.g. /owa/auth/15.1.1979/themes/resources/favicon.ico).
+func TestExchangeFingerprinter_Fingerprint_LogonPageBuild(t *testing.T) {
+	fp := &ExchangeFingerprinter{}
+	body := []byte(`<html><head><title>Outlook</title>
+<link rel="shortcut icon" href="/owa/auth/15.1.1979/themes/resources/favicon.ico" />
+</head><body><form id="logonForm" action="/"></form></body></html>`)
+	resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}
+	resp.Header.Set("Server", "Microsoft-IIS/7.5")
+	resp.Header.Set("Content-Type", "text/html; charset=utf-8")
+
+	result, err := fp.Fingerprint(resp, body)
+	if err != nil {
+		t.Fatalf("Fingerprint() error = %v", err)
+	}
+	if result == nil {
+		t.Fatal("Fingerprint() returned nil for OWA logon page")
+	}
+	if result.Version != "15.1.1979" {
+		t.Errorf("Version = %q, want %q", result.Version, "15.1.1979")
+	}
+	expectedCPE := "cpe:2.3:a:microsoft:exchange_server:15.1.1979:*:*:*:*:*:*:*"
+	if len(result.CPEs) == 0 || result.CPEs[0] != expectedCPE {
+		t.Errorf("CPE = %v, want %q", result.CPEs, expectedCPE)
+	}
+	if edition, _ := result.Metadata["exchange_edition"].(string); edition != "Exchange Server 2016" {
+		t.Errorf("Metadata[exchange_edition] = %q, want %q", edition, "Exchange Server 2016")
+	}
+	if src, _ := result.Metadata["version_source"].(string); src != "logon_page" {
+		t.Errorf("Metadata[version_source] = %q, want %q", src, "logon_page")
+	}
+}
+
+// TestExchangeFingerprinter_Fingerprint_LogonPageWithoutVersion covers a
+// theme-stripped logon page: detection succeeds, version stays wildcard.
+func TestExchangeFingerprinter_Fingerprint_LogonPageWithoutVersion(t *testing.T) {
+	fp := &ExchangeFingerprinter{}
+	body := []byte(`<html><body><form id="logonForm"><input name="username"></form></body></html>`)
+	resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}
+	resp.Header.Set("Server", "Microsoft-IIS/7.5")
+	resp.Header.Set("Content-Type", "text/html")
+
+	result, err := fp.Fingerprint(resp, body)
+	if err != nil {
+		t.Fatalf("Fingerprint() error = %v", err)
+	}
+	if result == nil {
+		t.Fatal("Fingerprint() returned nil for OWA logon markup")
+	}
+	if result.Version != "" {
+		t.Errorf("Version = %q, want empty", result.Version)
+	}
+	if len(result.CPEs) == 0 || result.CPEs[0] != "cpe:2.3:a:microsoft:exchange_server:*:*:*:*:*:*:*:*" {
+		t.Errorf("CPE = %v, want wildcard version", result.CPEs)
+	}
+}
+
+// TestExchangeFingerprinter_Fingerprint_NonExchangeIIS ensures the broadened
+// Match does not turn every IIS page into an Exchange finding.
+func TestExchangeFingerprinter_Fingerprint_NonExchangeIIS(t *testing.T) {
+	fp := &ExchangeFingerprinter{}
+	body := []byte(`<html><body><h1>IIS Windows Server</h1></body></html>`)
+	resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}
+	resp.Header.Set("Server", "Microsoft-IIS/10.0")
+	resp.Header.Set("Content-Type", "text/html")
+
+	result, err := fp.Fingerprint(resp, body)
+	if err != nil {
+		t.Fatalf("Fingerprint() error = %v", err)
+	}
+	if result != nil {
+		t.Fatalf("Fingerprint() = %+v, want nil for non-Exchange IIS page", result)
 	}
 }
