@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "surfaceHash": "sha256:3bd881e9d2100c49ad19372f7ef5c73918ac43289796e5aa7ddfa1213d1f1111",
+  "surfaceHash": "sha256:336649ad2bf3ad35ae7e0b5e88dbdd42c5bb52d7d628c9e46f56f719777d7241",
   "commands": [
     {
       "path": "nerva",
@@ -95,6 +95,12 @@
           "usage": "max scans per second (0=unlimited)"
         },
         {
+          "name": "resume",
+          "type": "bool",
+          "default": "false",
+          "usage": "resume scan from state file"
+        },
+        {
           "name": "scan-depth",
           "type": "string",
           "usage": "scan depth mode: \"fast\" or \"thorough\" (default: legacy behavior governed by --fast). fast: only tries plugins whose port priority matches the target port, skipping the full plugin iteration for non-standard ports; equivalent to --fast. thorough: tries all plugins regardless of port (current default behavior); slowest but most complete. Banner-based pre-filtering is planned for a future release and is not yet implemented. Takes precedence over --fast if both are set (--fast is deprecated in that case)."
@@ -105,6 +111,11 @@
           "type": "bool",
           "default": "false",
           "usage": "run SCTP plugins (Linux only)"
+        },
+        {
+          "name": "state-file",
+          "type": "string",
+          "usage": "path to state file for resume"
         },
         {
           "name": "targets",
