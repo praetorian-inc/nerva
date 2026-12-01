@@ -97,7 +97,11 @@ naabu -host example.com -silent | nerva
 ```
 
 <!-- BEGIN generated: cli-subcommands -->
+Nerva organizes its functionality into these focused subcommands:
 
+```bash
+nerva recorded-banner # Match a local recorded banner against a JSON fingerprint
+```
 <!-- END generated: cli-subcommands -->
 
 <!-- BEGIN generated: cli-aliases -->
