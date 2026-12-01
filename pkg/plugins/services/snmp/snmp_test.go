@@ -111,6 +111,69 @@ func TestSNMPSecurityFindings(t *testing.T) {
 	}
 }
 
+// TestSNMPGetEchoDoesNotEmitFinding verifies that a device that merely echoes our
+// GET request back (PDU tag 0, NULL sysDescr value) is rejected: no service and no finding.
+func TestSNMPGetEchoDoesNotEmitFinding(t *testing.T) {
+	echo := []byte{
+		0x30, 0x29,
+		0x02, 0x01, 0x00,
+		0x04, 0x06,
+		0x70, 0x75, 0x62, 0x6c, 0x69, 0x63,
+		0xa0,
+		0x1c,
+		0x02, 0x04, 0xff, 0xff, 0xff, 0xff,
+		0x02, 0x01, 0x00,
+		0x02, 0x01, 0x00,
+		0x30, 0x0e, 0x30, 0x0c, 0x06, 0x08, 0x2b, 0x06,
+		0x01, 0x02, 0x01, 0x01, 0x01, 0x00, 0x05, 0x00,
+	}
+
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Failed to start mock UDP server: %v", err)
+	}
+	defer pc.Close()
+
+	serverAddr := pc.LocalAddr().String()
+
+	go func() {
+		buf := make([]byte, 4096)
+		n, addr, err := pc.ReadFrom(buf)
+		if err != nil || n == 0 {
+			return
+		}
+		_, _ = pc.WriteTo(echo, addr)
+	}()
+
+	conn, err := net.DialTimeout("udp", serverAddr, 5*time.Second)
+	if err != nil {
+		t.Fatalf("Failed to connect to mock server: %v", err)
+	}
+	defer conn.Close()
+
+	addrStr := fmt.Sprintf("127.0.0.1:%s", serverAddr[len("127.0.0.1:"):])
+	addrPort := netip.MustParseAddrPort(addrStr)
+	target := plugins.Target{
+		Host:       "127.0.0.1",
+		Address:    addrPort,
+		Misconfigs: true,
+	}
+
+	plugin := &SNMPPlugin{}
+	service, err := plugin.Run(conn, 5*time.Second, target)
+	if err != nil {
+		t.Fatalf("Run() returned unexpected error: %v", err)
+	}
+	if service != nil {
+		for _, f := range service.SecurityFindings {
+			if f.ID == "snmp-default-community" {
+				t.Fatalf("echoed GET request must not yield finding %q", f.ID)
+			}
+		}
+		t.Fatalf("Run() returned non-nil service for echoed GET request, want nil")
+	}
+}
+
 // TestSNMPSecurityFindingsDisabled verifies that no security findings are set when Misconfigs is false.
 func TestSNMPSecurityFindingsDisabled(t *testing.T) {
 	response := descriptionResponse(t, "Linux test 5.4.0")
