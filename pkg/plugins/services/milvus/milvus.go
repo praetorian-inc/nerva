@@ -380,7 +380,7 @@ func (p *MilvusPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.
 	cpe := buildMilvusCPE(metadata.Version)
 	payload.CPEs = []string{cpe}
 
-	return plugins.CreateServiceFrom(target, payload, false, metadata.Version, plugins.TCP), nil
+	return plugins.CreateHTTPServiceFrom(target, payload, false, metadata.Version, plugins.TCP), nil
 }
 
 func (p *MilvusPlugin) PortPriority(port uint16) bool {

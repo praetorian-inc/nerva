@@ -413,7 +413,7 @@ func runEM(conn net.Conn, timeout time.Duration, target plugins.Target, tls bool
 		Component: component,
 		CPEs:      buildEMCPE(component, version),
 	}
-	service := plugins.CreateServiceFrom(target, payload, tls, version, transport)
+	service := plugins.CreateHTTPServiceFrom(target, payload, tls, version, transport)
 	if target.Misconfigs && anonymous {
 		service.AnonymousAccess = true
 		service.SecurityFindings = append(service.SecurityFindings, emAnonymousFinding())

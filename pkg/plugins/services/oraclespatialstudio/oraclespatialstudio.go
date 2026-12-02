@@ -292,7 +292,7 @@ func (p *SpatialStudioPlugin) Run(conn net.Conn, timeout time.Duration, target p
 		Version: version,
 		CPEs:    []string{buildSpatialStudioCPE(version)},
 	}
-	service := plugins.CreateServiceFrom(target, payload, false, version, plugins.TCP)
+	service := plugins.CreateHTTPServiceFrom(target, payload, false, version, plugins.TCP)
 	if target.Misconfigs {
 		service.SecurityFindings = append(service.SecurityFindings, spatialStudioFinding())
 	}
@@ -318,7 +318,7 @@ func (p *SpatialStudioTLSPlugin) Run(conn net.Conn, timeout time.Duration, targe
 		Version: version,
 		CPEs:    []string{buildSpatialStudioCPE(version)},
 	}
-	service := plugins.CreateServiceFrom(target, payload, true, version, plugins.TCPTLS)
+	service := plugins.CreateHTTPServiceFrom(target, payload, true, version, plugins.TCPTLS)
 	if target.Misconfigs {
 		service.SecurityFindings = append(service.SecurityFindings, spatialStudioFinding())
 		service.SecurityFindings = append(service.SecurityFindings, plugins.CheckTLS(conn)...)

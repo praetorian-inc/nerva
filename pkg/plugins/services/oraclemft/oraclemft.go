@@ -265,7 +265,7 @@ func (p *MFTPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Tar
 		Title: title,
 		CPEs:  []string{"cpe:2.3:a:oracle:managed_file_transfer:*:*:*:*:*:*:*:*"},
 	}
-	service := plugins.CreateServiceFrom(target, payload, false, "", plugins.TCP)
+	service := plugins.CreateHTTPServiceFrom(target, payload, false, "", plugins.TCP)
 	if target.Misconfigs {
 		service.SecurityFindings = append(service.SecurityFindings, mftFinding())
 	}
@@ -290,7 +290,7 @@ func (p *MFTTLSPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.
 		Title: title,
 		CPEs:  []string{"cpe:2.3:a:oracle:managed_file_transfer:*:*:*:*:*:*:*:*"},
 	}
-	service := plugins.CreateServiceFrom(target, payload, true, "", plugins.TCPTLS)
+	service := plugins.CreateHTTPServiceFrom(target, payload, true, "", plugins.TCPTLS)
 	if target.Misconfigs {
 		service.SecurityFindings = append(service.SecurityFindings, mftFinding())
 		service.SecurityFindings = append(service.SecurityFindings, plugins.CheckTLS(conn)...)

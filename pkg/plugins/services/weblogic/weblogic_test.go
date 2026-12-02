@@ -503,6 +503,7 @@ func TestWebLogicPlugin_Run_T3Detection_G1(t *testing.T) {
 
 	assert.Equal(t, plugins.ProtoOracleWebLogic, service.Protocol)
 	assert.Equal(t, "12.2.1.3.0", service.Version)
+	assert.Empty(t, service.BaseProtocol, "T3-only detection is not HTTP; BaseProtocol must stay empty")
 
 	var wl plugins.ServiceWebLogic
 	require.NoError(t, json.Unmarshal(service.Raw, &wl))
@@ -569,6 +570,8 @@ func TestWebLogicPlugin_Run_ConsoleDetection(t *testing.T) {
 			var wl plugins.ServiceWebLogic
 			require.NoError(t, json.Unmarshal(service.Raw, &wl))
 			assert.True(t, wl.AdminConsole)
+			assert.Equal(t, plugins.ProtoOracleWebLogic, service.Protocol)
+			assert.Equal(t, plugins.ProtoHTTP, service.BaseProtocol)
 		})
 	}
 }
@@ -829,6 +832,8 @@ func TestWebLogicTLSPlugin_Run(t *testing.T) {
 	assert.True(t, service.TLS)
 	assert.Equal(t, "tcptls", service.Transport)
 	assert.True(t, service.AnonymousAccess)
+	assert.Equal(t, plugins.ProtoOracleWebLogic, service.Protocol)
+	assert.Equal(t, plugins.ProtoHTTPS, service.BaseProtocol)
 
 	f := findFinding(service.SecurityFindings, "oracle-weblogic-console-exposed")
 	require.NotNil(t, f, "expected the console-exposed finding to be present")
