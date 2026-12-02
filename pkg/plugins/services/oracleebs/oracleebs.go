@@ -33,6 +33,10 @@ Detection Strategy (best-effort, non-fatal errors):
       Applications" substring is deliberately not used: too FP-prone)
     - A redirect (301/302/307) Location header points to
       "/OA_HTML/AppsLogin" or "/OA_HTML/AppsLocalLogin.jsp"
+      A redirect counts only when it moves the request to a different path; one
+      that repeats the requested path (ignoring host, scheme, port, query string,
+      letter case and a trailing slash) is NOT counted, because generic host and HTTPS
+      redirects preserve the path (see plugins.RedirectChangesPath).
     - The body or a Location header references "AppsLocalLogin"
     - A Set-Cookie header contains an "APPS_SSO_" cookie
 
@@ -144,6 +148,7 @@ func doGet(client *http.Client, url string, host string) (*http.Response, error)
 
 // ebsEvidence captures the inspectable parts of a single HTTP response.
 type ebsEvidence struct {
+	path       string
 	statusCode int
 	location   string
 	body       string
@@ -202,7 +207,7 @@ func evaluateEBS(evs []ebsEvidence) (title string, release string, detected bool
 		if ev.statusCode == http.StatusMovedPermanently ||
 			ev.statusCode == http.StatusFound ||
 			ev.statusCode == http.StatusTemporaryRedirect {
-			if locationMatchesEBSLogin(ev.location) {
+			if locationMatchesEBSLogin(ev.location) && plugins.RedirectChangesPath(ev.path, ev.location) {
 				detected = true
 			}
 		}
@@ -236,6 +241,7 @@ func detectEBS(client *http.Client, baseURL string, host string) (title string, 
 		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize))
 		evs = append(evs, ebsEvidence{
+			path:       p,
 			statusCode: resp.StatusCode,
 			location:   resp.Header.Get("Location"),
 			body:       string(body),

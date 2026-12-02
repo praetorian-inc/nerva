@@ -36,9 +36,12 @@ Detection Strategy (best-effort, non-fatal errors):
     - The /mftapp/rest/v1/ endpoint returns a non-404 response containing
       "mft" (REST API surface)
     - A redirect (301/302/303/307/308) Location header points to a
-      /mftconsole/ subpath (JSF login redirect); a redirect to the exact
-      probed path /mftconsole is NOT counted, because generic HTTPS
-      redirects preserve the path
+      /mftconsole/ subpath (JSF login redirect)
+
+  A redirect counts only when it moves the request to a different path; one
+  that repeats the requested path (ignoring host, scheme, port, query string,
+  letter case and a trailing slash) is NOT counted, because generic host and HTTPS
+  redirects preserve the path (see plugins.RedirectChangesPath).
 
   The bare substring "mftconsole" echoed back in a soft-404 or
   access-denied page is NOT sufficient on its own; the plugin requires
@@ -202,7 +205,7 @@ func evaluateMFT(evs []mftEvidence) (title string, detected bool) {
 		}
 
 		// MFT signal: redirect to /mftconsole/ context root.
-		if isRedirect(ev.statusCode) && locationPointsToMFTConsole(ev.location) {
+		if isRedirect(ev.statusCode) && locationPointsToMFTConsole(ev.location) && plugins.RedirectChangesPath(ev.path, ev.location) {
 			detected = true
 			matched = true
 		}
