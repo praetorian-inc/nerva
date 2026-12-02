@@ -122,6 +122,12 @@ func TestParseTarget(t *testing.T) {
 			wantErr:  false,
 		},
 		{
+			name:     "hostname with port defers resolution",
+			input:    "example.com:443",
+			wantAddr: "0.0.0.0:443",
+			wantHost: "example.com",
+		},
+		{
 			name:     "pinned IPv4 with hostname",
 			input:    "93.184.216.34:443|example.com",
 			wantAddr: "93.184.216.34:443",
