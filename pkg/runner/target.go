@@ -77,6 +77,12 @@ func parseTarget(inputTarget string) (plugins.Target, error) {
 	scanTarget := plugins.Target{}
 	trimmed := strings.TrimSpace(inputTarget)
 
+	// "ip:port|hostname" pins the dial address and keeps the hostname for
+	// SNI and Host, so a multi-address name is not re-resolved.
+	if strings.Contains(trimmed, "|") {
+		return StringToTarget(trimmed, false)
+	}
+
 	// Use net.SplitHostPort to properly handle IPv6 addresses in [IPv6]:port format
 	hostStr, portStr, err := net.SplitHostPort(trimmed)
 	if err != nil {

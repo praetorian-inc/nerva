@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Accept `ip:port|hostname` in `-t`/`--targets` and target files to scan one pinned address while sending the hostname for SNI and `Host`, instead of resolving the name and scanning every address.
 - Persist versioned OS CPEs from recognized service evidence and emit sourced EOL findings for Fedora, FreeBSD, legacy Windows (IIS/SMB/RDP), and Cisco IOS XE 17.3/17.6/17.9 on identified routers/switches. Reuse existing Ubuntu/CentOS detection; distinguish CentOS Stream. Unknown/conflicting releases remain unclassified for EOL. Cisco APs and unverified product lifecycles are excluded.
 - Decode SNMP sysDescr using ASN.1 instead of fixed offsets; retain it as metadata for OS identification.
 

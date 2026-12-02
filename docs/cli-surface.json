@@ -111,7 +111,7 @@
           "shorthand": "t",
           "type": "stringSlice",
           "default": "[]",
-          "usage": "target or comma separated target list"
+          "usage": "target or comma separated target list (host:port, ip:port, or ip:port|hostname to pin the address)"
         },
         {
           "name": "timeout",
