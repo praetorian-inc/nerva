@@ -46,7 +46,7 @@ EXAMPLES:
 | `--rate-limit` | `-R` | float64 | `0` | max scans per second (0=unlimited) |
 | `--scan-depth` |  | string |  | scan depth mode: "fast" or "thorough" (default: legacy behavior governed by --fast). fast: only tries plugins whose port priority matches the target port, skipping the full plugin iteration for non-standard ports; equivalent to --fast. thorough: tries all plugins regardless of port (current default behavior); slowest but most complete. Banner-based pre-filtering is planned for a future release and is not yet implemented. Takes precedence over --fast if both are set (--fast is deprecated in that case). |
 | `--sctp` | `-S` | bool | `false` | run SCTP plugins (Linux only) |
-| `--targets` | `-t` | stringSlice | `[]` | target or comma separated target list |
+| `--targets` | `-t` | stringSlice | `[]` | target or comma separated target list (host:port, ip:port, or ip:port\|hostname to pin the address) |
 | `--timeout` | `-w` | int | `2000` | timeout (milliseconds) |
 | `--udp` | `-U` | bool | `false` | run UDP plugins |
 | `--verbose` | `-v` | bool | `false` | verbose mode |
