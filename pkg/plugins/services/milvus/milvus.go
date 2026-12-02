@@ -324,9 +324,8 @@ func extractVersionFromHTTPResponse(body string, headers http.Header) string {
 func DetectMilvus(conn net.Conn, timeout time.Duration, target plugins.Target) (milvusMetadata, bool, error) {
 	metadata := milvusMetadata{}
 
-	// Extract host and port from target
-	host := target.Host
-	targetAddr := fmt.Sprintf("%s:%d", host, target.Address.Port())
+	// Dial the scanned address, not target.Host: the name may resolve elsewhere.
+	targetAddr := target.Address.String()
 
 	// PHASE 1: Try HTTP REST API first (Milvus v2.3.x+ feature)
 	// This is now the primary detection method as it reuses the provided connection
