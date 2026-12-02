@@ -72,19 +72,14 @@ func readTargets(inputFile string, verbose bool) ([]plugins.Target, error) {
 	return targetsList, nil
 }
 
-// parseTarget parses a target string into a Target struct (original function)
+// parseTarget parses "host:port", "ip:port" or "ip:port|hostname". The last
+// form, which TargetToString writes, dials the given address and keeps the
+// hostname for SNI and Host instead of resolving it.
 func parseTarget(inputTarget string) (plugins.Target, error) {
-	scanTarget := plugins.Target{}
-	trimmed := strings.TrimSpace(inputTarget)
-
-	// "ip:port|hostname" pins the dial address and keeps the hostname for
-	// SNI and Host, so a multi-address name is not re-resolved.
-	if strings.Contains(trimmed, "|") {
-		return StringToTarget(trimmed, false)
-	}
+	hostPort, host, _ := strings.Cut(strings.TrimSpace(inputTarget), "|")
 
 	// Use net.SplitHostPort to properly handle IPv6 addresses in [IPv6]:port format
-	hostStr, portStr, err := net.SplitHostPort(trimmed)
+	hostStr, portStr, err := net.SplitHostPort(hostPort)
 	if err != nil {
 		return plugins.Target{}, fmt.Errorf("invalid target: %s", inputTarget)
 	}
@@ -95,16 +90,17 @@ func parseTarget(inputTarget string) (plugins.Target, error) {
 	}
 
 	ip := net.ParseIP(hostStr)
-	var isHostname = false
 	if ip == nil {
-		isHostname = true
+		if host != "" {
+			return plugins.Target{}, fmt.Errorf("invalid target: %s: address before \"|\" must be an IP", inputTarget)
+		}
 		// Defer DNS resolution until dialing. Use 0.0.0.0 as placeholder IP.
+		host = hostStr
 		ip = net.IPv4zero
 	}
 
 	// use IPv4 representation if possible
-	ipv4 := ip.To4()
-	if ipv4 != nil {
+	if ipv4 := ip.To4(); ipv4 != nil {
 		ip = ipv4
 	}
 
@@ -112,14 +108,8 @@ func parseTarget(inputTarget string) (plugins.Target, error) {
 	if !ok {
 		return plugins.Target{}, fmt.Errorf("invalid ip address specified")
 	}
-	targetAddr := netip.AddrPortFrom(addr, uint16(port))
-	scanTarget.Address = targetAddr
 
-	if isHostname {
-		scanTarget.Host = hostStr
-	}
-
-	return scanTarget, nil
+	return plugins.Target{Address: netip.AddrPortFrom(addr, uint16(port)), Host: host}, nil
 }
 
 // TargetToString converts a target to its string representation
@@ -142,23 +132,9 @@ func TargetsToStrings(targets []plugins.Target) []string {
 	return result
 }
 
-// StringToTarget converts a string back to a Target
-// Supports formats: "ip:port" and "ip:port|hostname"
+// StringToTarget converts a string written by TargetToString back to a Target.
 func StringToTarget(s string, verbose bool) (plugins.Target, error) {
-	var addrStr, hostname string
-
-	if idx := strings.Index(s, "|"); idx != -1 {
-		addrStr = s[:idx]
-		hostname = s[idx+1:]
-	} else {
-		addrStr = s
-	}
-
-	addrPort, err := netip.ParseAddrPort(addrStr)
-	if err != nil {
-		return plugins.Target{}, fmt.Errorf("invalid target %q: %w", s, err)
-	}
-	return plugins.Target{Address: addrPort, Host: hostname}, nil
+	return parseTarget(s)
 }
 
 // StringsToTargets converts string representations back to targets
