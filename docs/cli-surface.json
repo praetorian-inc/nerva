@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "surfaceHash": "sha256:fb62443a537e4b658be930ce6a9944a72a27b80a6661977e5062b440b3bfeb86",
+  "surfaceHash": "sha256:3bd881e9d2100c49ad19372f7ef5c73918ac43289796e5aa7ddfa1213d1f1111",
   "commands": [
     {
       "path": "nerva",
@@ -111,7 +111,7 @@
           "shorthand": "t",
           "type": "stringSlice",
           "default": "[]",
-          "usage": "target or comma separated target list"
+          "usage": "target or comma separated target list (host:port, ip:port, or ip:port|hostname to pin the address)"
         },
         {
           "name": "timeout",
@@ -140,6 +140,24 @@
           "type": "int",
           "default": "50",
           "usage": "number of concurrent scan workers"
+        }
+      ]
+    },
+    {
+      "path": "nerva recorded-banner",
+      "use": "recorded-banner",
+      "short": "Match a local recorded banner against a JSON fingerprint",
+      "runnable": true,
+      "flags": [
+        {
+          "name": "banner",
+          "type": "string",
+          "usage": "file containing captured bytes, or - for stdin"
+        },
+        {
+          "name": "rule",
+          "type": "string",
+          "usage": "file containing a version 1 recorded-banner JSON rule"
         }
       ]
     }

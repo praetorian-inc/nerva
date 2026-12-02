@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -362,15 +363,63 @@ func (p *MSSQLPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.T
 	}
 
 	service := plugins.CreateServiceFrom(target, payload, false, data.Version, plugins.TCP)
-	if target.Misconfigs && checkBlankSaLogin(conn, timeout, data.Encryption, target.Host) {
-		service.SecurityFindings = []plugins.SecurityFinding{{
-			ID:          "mssql-default-creds",
-			Severity:    plugins.SeverityMedium,
-			Description: "MSSQL sa account accepts the documented blank default password",
-			Evidence:    "Default blank SQL login succeeded",
-		}}
+	if target.Misconfigs {
+		if finding := checkMSSQLEOL(data.Version); finding != nil {
+			service.SecurityFindings = append(service.SecurityFindings, *finding)
+		}
+		if checkBlankSaLogin(conn, timeout, data.Encryption, target.Host) {
+			service.SecurityFindings = append(service.SecurityFindings, plugins.SecurityFinding{
+				ID:          "mssql-default-creds",
+				Severity:    plugins.SeverityMedium,
+				Description: "MSSQL sa account accepts the documented blank default password",
+				Evidence:    "Default blank SQL login succeeded",
+			})
+		}
+		if data.Encryption != encryptNotSup {
+			if addr := conn.RemoteAddr(); addr != nil {
+				a := addr.String()
+				dial := func() (net.Conn, error) { return dialMSSQLReadyForTLS(target, a, timeout) }
+				service.SecurityFindings = append(service.SecurityFindings, plugins.ProbeTLSMisconfigs(dial, target.Host)...)
+			}
+		}
 	}
 	return service, nil
+}
+
+type eolEntry struct {
+	name     string
+	severity plugins.Severity
+}
+
+var mssqlEOLMap = map[string]eolEntry{
+	"9.0": {"SQL Server 2005", plugins.SeverityLow},
+}
+
+// checkMSSQLEOL maps a TDS VERSION string (possibly with a trailing newline)
+// to a SecurityFinding if the SQL Server version is end-of-life.
+func checkMSSQLEOL(version string) *plugins.SecurityFinding {
+	parts := strings.SplitN(strings.TrimSpace(version), ".", 3)
+	if len(parts) < 2 {
+		return nil
+	}
+	major, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return nil
+	}
+	minor, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return nil
+	}
+	entry, ok := mssqlEOLMap[fmt.Sprintf("%d.%d", major, minor)]
+	if !ok {
+		return nil
+	}
+	return &plugins.SecurityFinding{
+		ID:          "mssql-eol",
+		Severity:    entry.severity,
+		Description: fmt.Sprintf("SQL Server running end-of-life version: %s", entry.name),
+		Evidence:    strings.TrimSpace(version),
+	}
 }
 
 func (p *MSSQLPlugin) Name() string {
@@ -390,6 +439,22 @@ const (
 	encryptNotSup byte = 0x02 // ENCRYPT_NOT_SUP: plaintext LOGIN7
 	encryptReq    byte = 0x03 // ENCRYPT_REQ: entire connection TLS after handshake
 )
+
+func dialMSSQLReadyForTLS(target plugins.Target, addr string, timeout time.Duration) (net.Conn, error) {
+	c, err := target.FollowupTCP(addr, timeout)
+	if err != nil {
+		return nil, err
+	}
+	data, check, err := DetectMSSQL(c, timeout)
+	if err != nil || !check || data.Encryption == encryptNotSup {
+		c.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("mssql: TLS not offered")
+	}
+	return &tdsHandshakeConn{Conn: c, wrap: true}, nil
+}
 
 func probeTLSConfig(host string) *tls.Config {
 	suites := make([]uint16, 0, len(tls.CipherSuites())+len(tls.InsecureCipherSuites()))

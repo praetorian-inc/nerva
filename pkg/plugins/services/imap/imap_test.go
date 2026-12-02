@@ -15,9 +15,12 @@
 package imap
 
 import (
+	"encoding/binary"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,11 +30,10 @@ import (
 	"github.com/praetorian-inc/nerva/pkg/test"
 )
 
-// TestIMAPSecurityFindings verifies that the imap-cleartext finding is emitted when Misconfigs=true.
-func TestIMAPSecurityFindings(t *testing.T) {
-	// Minimal IMAP greeting followed by a CAPABILITY response
+func runIMAPMock(t *testing.T, capLine string, misconfigs bool) *plugins.Service {
+	t.Helper()
 	greeting := "* OK IMAP server ready\r\n"
-	capResponse := "* CAPABILITY IMAP4rev1\r\n7FYWU8I4 OK CAPABILITY completed\r\n"
+	capResponse := capLine + "\r\n7FYWU8I4 OK CAPABILITY completed\r\n"
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -52,6 +54,8 @@ func TestIMAPSecurityFindings(t *testing.T) {
 		buf := make([]byte, 256)
 		_, _ = conn.Read(buf)
 		_, _ = conn.Write([]byte(capResponse))
+		_, _ = conn.Read(buf)
+		_, _ = conn.Write([]byte("S8TLS BAD STARTTLS not supported\r\n"))
 	}()
 
 	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", serverPort), 5*time.Second)
@@ -60,86 +64,234 @@ func TestIMAPSecurityFindings(t *testing.T) {
 	}
 	defer conn.Close()
 
-	addrStr := fmt.Sprintf("127.0.0.1:%d", serverPort)
-	addrPort := netip.MustParseAddrPort(addrStr)
-	target := plugins.Target{
+	addrPort := netip.MustParseAddrPort(fmt.Sprintf("127.0.0.1:%d", serverPort))
+	plugin := &IMAPPlugin{}
+	service, err := plugin.Run(conn, 5*time.Second, plugins.Target{
 		Host:       "127.0.0.1",
 		Address:    addrPort,
-		Misconfigs: true,
-	}
-
-	plugin := &IMAPPlugin{}
-	service, err := plugin.Run(conn, 5*time.Second, target)
+		Misconfigs: misconfigs,
+	})
 	if err != nil {
 		t.Fatalf("Run() returned unexpected error: %v", err)
 	}
 	if service == nil {
 		t.Fatal("Run() returned nil, want non-nil service")
 	}
+	return service
+}
 
-	if len(service.SecurityFindings) != 1 {
-		t.Fatalf("expected 1 finding, got %d", len(service.SecurityFindings))
+func TestIMAPSecurityFindings(t *testing.T) {
+	tests := []struct {
+		name       string
+		capLine    string
+		misconfigs bool
+		wantID     string
+	}{
+		{
+			name:       "AUTH=PLAIN before STARTTLS emits imap-cleartext",
+			capLine:    "* CAPABILITY IMAP4rev1 AUTH=PLAIN",
+			misconfigs: true,
+			wantID:     "imap-cleartext",
+		},
+		{
+			name:       "AUTH=PLAIN with STARTTLS still emits imap-cleartext",
+			capLine:    "* CAPABILITY IMAP4rev1 STARTTLS AUTH=PLAIN",
+			misconfigs: true,
+			wantID:     "imap-cleartext",
+		},
+		{
+			name:       "AUTH=LOGIN equivalent emits imap-cleartext",
+			capLine:    "* CAPABILITY IMAP4rev1 AUTH=LOGIN",
+			misconfigs: true,
+			wantID:     "imap-cleartext",
+		},
+		{
+			name:       "IMAP LOGIN available without AUTH=PLAIN emits imap-cleartext",
+			capLine:    "* CAPABILITY IMAP4rev1",
+			misconfigs: true,
+			wantID:     "imap-cleartext",
+		},
+		{
+			name:       "STARTTLS without LOGINDISABLED still emits (LOGIN remains)",
+			capLine:    "* CAPABILITY IMAP4rev1 STARTTLS",
+			misconfigs: true,
+			wantID:     "imap-cleartext",
+		},
+		{
+			name:       "LOGINDISABLED without AUTH=PLAIN does not emit",
+			capLine:    "* CAPABILITY IMAP4rev1 STARTTLS LOGINDISABLED",
+			misconfigs: true,
+		},
+		{
+			name:       "LOGINDISABLED with AUTH=PLAIN still emits",
+			capLine:    "* CAPABILITY IMAP4rev1 STARTTLS LOGINDISABLED AUTH=PLAIN",
+			misconfigs: true,
+			wantID:     "imap-cleartext",
+		},
+		{
+			name:       "Misconfigs false does not emit even with AUTH=PLAIN",
+			capLine:    "* CAPABILITY IMAP4rev1 AUTH=PLAIN",
+			misconfigs: false,
+		},
 	}
-	if service.SecurityFindings[0].ID != "imap-cleartext" {
-		t.Errorf("expected finding ID 'imap-cleartext', got %q", service.SecurityFindings[0].ID)
-	}
-	if service.SecurityFindings[0].Severity != plugins.SeverityMedium {
-		t.Errorf("expected severity medium, got %s", service.SecurityFindings[0].Severity)
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			service := runIMAPMock(t, tt.capLine, tt.misconfigs)
+			if tt.wantID == "" {
+				if len(service.SecurityFindings) != 0 {
+					t.Fatalf("expected no findings, got %d: %+v", len(service.SecurityFindings), service.SecurityFindings)
+				}
+				return
+			}
+			if len(service.SecurityFindings) != 1 {
+				t.Fatalf("expected 1 finding, got %d: %+v", len(service.SecurityFindings), service.SecurityFindings)
+			}
+			if service.SecurityFindings[0].ID != tt.wantID {
+				t.Errorf("expected finding ID %q, got %q", tt.wantID, service.SecurityFindings[0].ID)
+			}
+			if service.SecurityFindings[0].Severity != plugins.SeverityMedium {
+				t.Errorf("expected severity medium, got %s", service.SecurityFindings[0].Severity)
+			}
+		})
 	}
 }
 
-// TestIMAPSecurityFindingsDisabled verifies that no findings are emitted when Misconfigs=false.
-func TestIMAPSecurityFindingsDisabled(t *testing.T) {
-	greeting := "* OK IMAP server ready\r\n"
-	capResponse := "* CAPABILITY IMAP4rev1\r\n7FYWU8I4 OK CAPABILITY completed\r\n"
-
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("Failed to start mock server: %v", err)
+func TestOffersCleartextAUTH(t *testing.T) {
+	tests := []struct {
+		caps []string
+		want bool
+	}{
+		{[]string{"IMAP4REV1", "AUTH=PLAIN"}, true},
+		{[]string{"IMAP4REV1", "STARTTLS", "AUTH=PLAIN"}, true},
+		{[]string{"IMAP4REV1", "AUTH=LOGIN"}, true},
+		{[]string{"IMAP4REV1", "STARTTLS"}, true},
+		{[]string{"IMAP4REV1"}, true},
+		{[]string{"IMAP4REV1", "STARTTLS", "LOGINDISABLED"}, false},
+		{[]string{"IMAP4REV1", "STARTTLS", "LOGINDISABLED", "AUTH=PLAIN"}, true},
+		{nil, true},
+		// Capability tokens are case-insensitive (RFC 3501).
+		{[]string{"AUTH=PLAIN"}, true},
+		{[]string{"auth=plain"}, true},
+		{[]string{"Auth=Login"}, true},
+		{[]string{"IMAP4REV1", "LOGINDISABLED"}, false},
+		{[]string{"IMAP4rev1", "logindisabled"}, false},
 	}
-	defer listener.Close()
+	for _, tt := range tests {
+		if got := offersCleartextAUTH(tt.caps); got != tt.want {
+			t.Errorf("offersCleartextAUTH(%v) = %v, want %v", tt.caps, got, tt.want)
+		}
+	}
+}
 
-	tcpAddr := listener.Addr().(*net.TCPAddr)
-	serverPort := tcpAddr.Port
+// A bare "* CAPABILITY" line yields no tokens, so the finding's Evidence must
+// fall back to the greeting banner rather than being empty.
+func TestIMAPCleartextEvidenceFallsBackToBanner(t *testing.T) {
+	service := runIMAPMock(t, "* CAPABILITY", true)
+	if len(service.SecurityFindings) != 1 {
+		t.Fatalf("expected 1 finding, got %d: %+v", len(service.SecurityFindings), service.SecurityFindings)
+	}
+	f := service.SecurityFindings[0]
+	if f.ID != "imap-cleartext" {
+		t.Errorf("expected finding ID imap-cleartext, got %q", f.ID)
+	}
+	if f.Evidence == "" {
+		t.Fatal("expected Evidence to fall back to the greeting banner, got empty")
+	}
+	if !strings.Contains(f.Evidence, "IMAP server ready") {
+		t.Errorf("expected Evidence to contain greeting banner, got %q", f.Evidence)
+	}
+}
+
+func TestIMAPSTARTTLSThenTLS10EmitsWeakVersionNotCleartext(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
 
 	go func() {
-		conn, err := listener.Accept()
-		if err != nil {
-			return
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go serveIMAPSTARTTLSThen10(c)
 		}
-		defer conn.Close()
-		_, _ = conn.Write([]byte(greeting))
-		buf := make([]byte, 256)
-		_, _ = conn.Read(buf)
-		_, _ = conn.Write([]byte(capResponse))
 	}()
 
-	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", serverPort), 5*time.Second)
+	tcpAddr := ln.Addr().(*net.TCPAddr)
+	conn, err := net.DialTimeout("tcp", tcpAddr.String(), 2*time.Second)
 	if err != nil {
-		t.Fatalf("Failed to connect to mock server: %v", err)
+		t.Fatalf("dial: %v", err)
 	}
 	defer conn.Close()
 
-	addrStr := fmt.Sprintf("127.0.0.1:%d", serverPort)
-	addrPort := netip.MustParseAddrPort(addrStr)
 	target := plugins.Target{
 		Host:       "127.0.0.1",
-		Address:    addrPort,
-		Misconfigs: false,
+		Address:    netip.MustParseAddrPort(tcpAddr.String()),
+		Misconfigs: true,
 	}
-
-	plugin := &IMAPPlugin{}
-	service, err := plugin.Run(conn, 5*time.Second, target)
+	service, err := (&IMAPPlugin{}).Run(conn, 2*time.Second, target)
 	if err != nil {
-		t.Fatalf("Run() returned unexpected error: %v", err)
+		t.Fatalf("Run: %v", err)
 	}
 	if service == nil {
-		t.Fatal("Run() returned nil, want non-nil service")
+		t.Fatal("Run returned nil")
 	}
+	ids := map[string]bool{}
+	for _, f := range service.SecurityFindings {
+		ids[f.ID] = true
+	}
+	if !ids["imap-cleartext"] {
+		t.Fatalf("STARTTLS-then-1.0 missing imap-cleartext (plaintext listener still open): %+v", service.SecurityFindings)
+	}
+	if !ids["tls-weak-version-10"] {
+		t.Fatalf("STARTTLS-then-1.0 missing tls-weak-version-10: %+v", service.SecurityFindings)
+	}
+	if service.TLS {
+		t.Fatal("opportunistic STARTTLS must not set Service.TLS (implicit TLS only)")
+	}
+}
 
-	if len(service.SecurityFindings) != 0 {
-		t.Errorf("expected no findings when Misconfigs=false, got %d", len(service.SecurityFindings))
+func serveIMAPSTARTTLSThen10(c net.Conn) {
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+	_, _ = c.Write([]byte("* OK IMAP server ready\r\n"))
+	buf := make([]byte, 512)
+	n, err := c.Read(buf)
+	if err != nil {
+		return
 	}
+	msg := string(buf[:n])
+	if len(msg) >= 9 && msg[len(msg)-10:] != "" {
+		_, _ = c.Write([]byte("* CAPABILITY IMAP4rev1 STARTTLS\r\n7FYWU8I4 OK CAPABILITY completed\r\n"))
+	}
+	n, err = c.Read(buf)
+	if err != nil {
+		return
+	}
+	_, _ = c.Write([]byte("S8TLS OK begin TLS\r\n"))
+	hdr := make([]byte, 5)
+	if _, err := io.ReadFull(c, hdr); err != nil {
+		return
+	}
+	nbody := int(binary.BigEndian.Uint16(hdr[3:5]))
+	body := make([]byte, nbody)
+	if _, err := io.ReadFull(c, body); err != nil {
+		return
+	}
+	_, _ = c.Write(rawServerHelloTLS10())
+}
+
+func rawServerHelloTLS10() []byte {
+	body := []byte{0x03, 0x01}
+	body = append(body, make([]byte, 32)...)
+	body = append(body, 0x00, 0x00, 0x2f, 0x00)
+	hs := []byte{0x02, 0x00, 0x00, byte(len(body))}
+	hs = append(hs, body...)
+	rec := []byte{0x16, 0x03, 0x01, byte(len(hs) >> 8), byte(len(hs))}
+	return append(rec, hs...)
 }
 
 // TestDetectIMAPShortGreeting is a regression test for a panic on hostile input:

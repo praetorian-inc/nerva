@@ -118,6 +118,13 @@ var findingCatalog = map[string]FindingMeta{
 	},
 
 	// ── TLS findings ─────────────────────────────────────────────────────
+	"tls-weak-version-ssl3": {
+		Title:          "SSL 3.0 Supported",
+		Severity:       SeverityLow,
+		Impact:         "SSL 3.0 is broken (POODLE) and is an automatic fail under PCI DSS when offered, including on mixed stacks that also speak TLS 1.2.",
+		Recommendation: "Disable SSL 3.0. Configure a minimum protocol version of TLS 1.2.",
+		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N",
+	},
 	"tls-weak-version-10": {
 		Title:          "TLS 1.0 Supported",
 		Severity:       SeverityLow,
@@ -146,6 +153,27 @@ var findingCatalog = map[string]FindingMeta{
 		Recommendation: "Replace self-signed certificates with certificates issued by a trusted Certificate Authority for production services.",
 		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:N/I:N/A:N",
 	},
+	"tls-weak-signature": {
+		Title:          "Weak TLS Certificate Signature",
+		Severity:       SeverityLow,
+		Impact:         "MD5 and SHA-1 certificate signatures can be collided, allowing an attacker to forge a trusted certificate for the service.",
+		Recommendation: "Reissue the certificate with SHA-256 or stronger. Disable MD5 and SHA-1 in the CA and server configuration.",
+		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:H/A:N",
+	},
+	"tls-cn-mismatch": {
+		Title:          "TLS Certificate Hostname Mismatch",
+		Severity:       SeverityLow,
+		Impact:         "A certificate whose CN/SAN does not match the probed name cannot authenticate the service, enabling man-in-the-middle substitution.",
+		Recommendation: "Issue a certificate whose subject alternative names include every hostname the service is reached by.",
+		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:N/I:L/A:N",
+	},
+	"tls-untrusted-ca": {
+		Title:          "TLS Certificate Not Chained to a Public CA",
+		Severity:       SeverityLow,
+		Impact:         "A certificate that does not chain to a public CA cannot be validated by standard clients, matching the PCI ASV cert-quality check for non-public issuers.",
+		Recommendation: "Replace the certificate with one issued by a publicly trusted certificate authority.",
+		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:N/I:L/A:N",
+	},
 	"tls-weak-key": {
 		Title:          "Weak TLS Certificate Key",
 		Severity:       SeverityLow,
@@ -173,6 +201,20 @@ var findingCatalog = map[string]FindingMeta{
 		Impact:         "EXPORT-grade cipher suites use deliberately weakened keys. Historical attacks (FREAK, Logjam) recover those keys and decrypt the session.",
 		Recommendation: "Disable all EXPORT cipher suites. Use modern key sizes and authenticated encryption.",
 		CVSS:           "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+	},
+	"tls-rc4-cipher": {
+		Title:          "RC4 TLS Cipher Suite Accepted",
+		Severity:       SeverityMedium,
+		Impact:         "RC4 is cryptographically broken. Biases in the keystream allow recovery of plaintext, including HTTP cookies, given enough sessions.",
+		Recommendation: "Disable RC4 cipher suites. Prefer AES-GCM or ChaCha20-Poly1305.",
+		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N",
+	},
+	"tls-3des-cipher": {
+		Title:          "3DES TLS Cipher Suite Accepted",
+		Severity:       SeverityMedium,
+		Impact:         "3DES is limited to a 64-bit block size. The Sweet32 attack recovers plaintext from long-lived connections.",
+		Recommendation: "Disable 3DES (DES-CBC3) cipher suites. Prefer AES-GCM or ChaCha20-Poly1305.",
+		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N",
 	},
 
 	// ── SSH findings ─────────────────────────────────────────────────────
@@ -221,6 +263,13 @@ var findingCatalog = map[string]FindingMeta{
 		Impact:         "FTP transmits all data including credentials in cleartext, enabling passive network eavesdropping of authentication material and file contents.",
 		Recommendation: "Replace FTP with SFTP or FTPS. If FTP must remain, restrict access to trusted networks and enforce strong credentials.",
 		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+	},
+	"ftp-anonymous-login": {
+		Title:          "Anonymous FTP Login",
+		Severity:       SeverityMedium,
+		Impact:         "Anonymous FTP allows unauthenticated users to retrieve (and sometimes upload) files, exposing sensitive data and providing a staging area for further compromise.",
+		Recommendation: "Disable anonymous FTP. Require authenticated access and prefer SFTP or FTPS.",
+		CVSS:           "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N",
 	},
 
 	// ── Vault ────────────────────────────────────────────────────────────
@@ -328,6 +377,14 @@ var findingCatalog = map[string]FindingMeta{
 	},
 
 	// ── Container and orchestration ──────────────────────────────────────
+	"malware-backdoor": {
+		Title:          "Unauthenticated Bind-Shell or Backdoor Service",
+		Severity:       SeverityCritical,
+		Impact:         "An unauthenticated bind-shell or BACKDOOR-labeled listener grants remote command execution without credentials. Anyone who can reach the port can operate as the process user.",
+		Recommendation: "Terminate the listener, investigate the host for persistence, and block the port at the perimeter. Do not interact with the shell beyond identification.",
+		CVSS:           "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+	},
+
 	"docker-unauth-api": {
 		Title:          "Docker API Accessible Without Authentication",
 		Severity:       SeverityCritical,
@@ -493,6 +550,27 @@ var findingCatalog = map[string]FindingMeta{
 		Severity:       SeverityLow,
 		Impact:         "An exposed pcAnywhere listener increases the attack surface for unauthorized remote access. The product is end-of-life and has known authentication weaknesses.",
 		Recommendation: "Disable pcAnywhere. Replace it with a supported remote-access solution restricted to trusted networks.",
+		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+	},
+	"vnc-exposed": {
+		Title:          "VNC Service Exposed",
+		Severity:       SeverityLow,
+		Impact:         "An exposed VNC (RFB) listener increases the attack surface for unauthorized remote desktop access, including when authentication is required.",
+		Recommendation: "Restrict VNC to trusted networks. Require strong authentication and prefer a tunneled or vendor-supported remote-access solution.",
+		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+	},
+	"openvpn-exposed": {
+		Title:          "OpenVPN Tunnel Service Exposed",
+		Severity:       SeverityLow,
+		Impact:         "An exposed OpenVPN tunnel listener (UDP or TCP) increases the attack surface for VPN endpoint targeting. This is distinct from an exposed management interface.",
+		Recommendation: "Restrict OpenVPN to trusted networks and disable the management interface on public addresses. Prefer certificate authentication and tls-crypt/tls-auth where appropriate.",
+		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+	},
+	"x11-exposed": {
+		Title:          "X11 Service Exposed",
+		Severity:       SeverityLow,
+		Impact:         "An X11 listener that requires authentication is still a remote-access surface. Unauthenticated access is reported separately as x11-unauth-access.",
+		Recommendation: "Disable X11 TCP listening or restrict it to trusted networks. Use SSH X11 forwarding instead of exposing the display protocol.",
 		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
 	},
 	"vmware-exposed": {
@@ -860,6 +938,58 @@ var findingCatalog = map[string]FindingMeta{
 		Impact:         "Unauthenticated LibreChat access allows anyone to interact with connected LLM providers, consuming API credits and potentially accessing conversation history.",
 		Recommendation: "Enable authentication in LibreChat. Restrict network access and configure user management.",
 		CVSS:           "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N",
+	},
+	// ── Product EOL ────────────────────────────────────────────────────
+	"openssh-eol": {
+		Title:          "OpenSSH End-of-Life Version",
+		Severity:       SeverityLow,
+		Impact:         "The host is running an OpenSSH version that no longer receives security patches, leaving all known and future vulnerabilities permanently unpatched.",
+		Recommendation: "Migrate to a supported OpenSSH version. If immediate migration is not possible, isolate the host on a restricted network segment and apply compensating controls.",
+		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+	},
+	"esxi-eol": {
+		Title:          "VMware ESXi End-of-Life Version",
+		Severity:       SeverityLow,
+		Impact:         "The host is running a VMware ESXi version that no longer receives security patches, leaving all known and future vulnerabilities permanently unpatched.",
+		Recommendation: "Migrate the workload to a supported ESXi version. If immediate migration is not possible, isolate the host on a restricted network segment and apply compensating controls.",
+		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+	},
+	"snmp-eol": {
+		Title:          "SNMP-Disclosed End-of-Life Product",
+		Severity:       SeverityLow,
+		Impact:         "The SNMP sysDescr discloses a product version that no longer receives security patches, leaving all known and future vulnerabilities permanently unpatched.",
+		Recommendation: "Migrate the workload to a supported product version. If immediate migration is not possible, isolate the host on a restricted network segment and apply compensating controls.",
+		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+	},
+	"bind-eol": {
+		Title:          "ISC BIND End-of-Life Version",
+		Severity:       SeverityLow,
+		Impact:         "The host is running an ISC BIND version that no longer receives security patches, leaving all known and future vulnerabilities permanently unpatched.",
+		Recommendation: "Migrate to a supported BIND version. If immediate migration is not possible, isolate the host on a restricted network segment and apply compensating controls.",
+		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+	},
+	"postgres-eol": {
+		Title:          "PostgreSQL End-of-Life Version",
+		Severity:       SeverityLow,
+		Impact:         "The host is running a PostgreSQL version that no longer receives security patches, leaving all known and future vulnerabilities permanently unpatched.",
+		Recommendation: "Migrate to a supported PostgreSQL version. If immediate migration is not possible, isolate the host on a restricted network segment and apply compensating controls.",
+		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+	},
+	"mssql-eol": {
+		Title:          "Microsoft SQL Server End-of-Life Version",
+		Severity:       SeverityLow,
+		Impact:         "The host is running a Microsoft SQL Server version that no longer receives security patches, leaving all known and future vulnerabilities permanently unpatched.",
+		Recommendation: "Migrate to a supported SQL Server version. If immediate migration is not possible, isolate the host on a restricted network segment and apply compensating controls.",
+		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+	},
+
+	// ── NFS ──────────────────────────────────────────────────────────────
+	"nfs-exports": {
+		Title:          "NFS Exports Publicly Listable",
+		Severity:       SeverityMedium,
+		Impact:         "An unauthenticated MOUNT EXPORT listing on the scanned socket reveals exported paths and client wildcards (showmount -e equivalent only when that socket answers mountd). A public (*) or empty client list is world-advertised at the MOUNT protocol layer; it does not prove a successful filesystem mount or bypass of Kerberos (sec=krb5p).",
+		Recommendation: "Restrict NFS exports to specific client addresses or networks. Do not export filesystems to *. Disable the MOUNT service on internet-facing hosts or require Kerberos (sec=krb5p).",
+		CVSS:           "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
 	},
 }
 

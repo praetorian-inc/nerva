@@ -844,7 +844,7 @@ func buildNoSQLHTTPService(target plugins.Target) *plugins.Service {
 		ViaHTTP: true,
 		CPEs:    []string{nosqlCPE},
 	}
-	return plugins.CreateServiceFrom(target, payload, false, "", plugins.TCP)
+	return plugins.CreateHTTPServiceFrom(target, payload, false, "", plugins.TCP)
 }
 
 func (p *NoSQLHTTPPlugin) PortPriority(port uint16) bool { return port == nosqlHTTPPort }
@@ -1265,7 +1265,7 @@ func buildCoherenceHTTPService(conn net.Conn, target plugins.Target, res coheren
 	if useTLS {
 		transport = plugins.TCPTLS
 	}
-	service := plugins.CreateServiceFrom(target, payload, useTLS, res.version, transport)
+	service := plugins.CreateHTTPServiceFrom(target, payload, useTLS, res.version, transport)
 	if target.Misconfigs {
 		service.AnonymousAccess = true
 		service.SecurityFindings = append(service.SecurityFindings, coherenceExposedFinding())

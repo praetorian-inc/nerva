@@ -16,6 +16,7 @@ package plugins
 
 import (
 	"encoding/json"
+	"net/netip"
 	"strings"
 	"testing"
 )
@@ -299,4 +300,77 @@ func TestFindingCatalog_AllSeveritiesValid(t *testing.T) {
 			t.Errorf("finding catalog entry %q has empty Recommendation", id)
 		}
 	}
+}
+
+func TestCreateHTTPServiceFrom_BaseProtocol(t *testing.T) {
+	target := Target{
+		Host:    "example.test",
+		Address: netip.MustParseAddrPort("10.0.0.1:8080"),
+	}
+
+	tests := []struct {
+		name          string
+		tls           bool
+		transport     Protocol
+		wantBase      string
+		wantTransport string
+	}{
+		{"plaintext tcp is http", false, TCP, ProtoHTTP, "tcp"},
+		{"tls and tcptls is https", true, TCPTLS, ProtoHTTPS, "tcptls"},
+		{"transport tcptls alone upgrades to https", false, TCPTLS, ProtoHTTPS, "tcptls"},
+		{"tls flag alone upgrades to https", true, TCP, ProtoHTTPS, "tcp"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := CreateHTTPServiceFrom(target, ServiceOracleORDS{}, tt.tls, "1.2.3", tt.transport)
+
+			if svc.BaseProtocol != tt.wantBase {
+				t.Errorf("BaseProtocol = %q, want %q", svc.BaseProtocol, tt.wantBase)
+			}
+			// The product name must be preserved, not overwritten by the base protocol.
+			if svc.Protocol != ProtoOracleORDS {
+				t.Errorf("Protocol = %q, want %q", svc.Protocol, ProtoOracleORDS)
+			}
+			if svc.Transport != tt.wantTransport {
+				t.Errorf("Transport = %q, want %q", svc.Transport, tt.wantTransport)
+			}
+			if svc.TLS != tt.tls {
+				t.Errorf("TLS = %v, want %v", svc.TLS, tt.tls)
+			}
+			if svc.Version != "1.2.3" || svc.Port != 8080 || svc.Host != "example.test" {
+				t.Errorf("identity fields not carried over: %+v", svc)
+			}
+		})
+	}
+}
+
+func TestService_BaseProtocolOmitempty(t *testing.T) {
+	t.Run("empty base_protocol is omitted", func(t *testing.T) {
+		data, err := json.Marshal(Service{Protocol: "ftp", Transport: "tcp", Raw: json.RawMessage(`{}`)})
+		if err != nil {
+			t.Fatalf("json.Marshal failed: %v", err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(data, &m); err != nil {
+			t.Fatalf("json.Unmarshal failed: %v", err)
+		}
+		if _, ok := m["base_protocol"]; ok {
+			t.Errorf("expected no 'base_protocol' key when empty, got: %s", data)
+		}
+	})
+
+	t.Run("set base_protocol is serialized", func(t *testing.T) {
+		data, err := json.Marshal(Service{Protocol: "oracle_ords", Transport: "tcptls", BaseProtocol: ProtoHTTPS, Raw: json.RawMessage(`{}`)})
+		if err != nil {
+			t.Fatalf("json.Marshal failed: %v", err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(data, &m); err != nil {
+			t.Fatalf("json.Unmarshal failed: %v", err)
+		}
+		if got := m["base_protocol"]; got != "https" {
+			t.Errorf("base_protocol = %v, want \"https\" (json: %s)", got, data)
+		}
+	})
 }

@@ -338,7 +338,7 @@ func (p *OUAFPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Ta
 		Title: title,
 		CPEs:  buildOUAFCPEs(ouaf, uta),
 	}
-	service := plugins.CreateServiceFrom(target, payload, false, "", plugins.TCP)
+	service := plugins.CreateHTTPServiceFrom(target, payload, false, "", plugins.TCP)
 	if target.Misconfigs {
 		// A reachable login page is not anonymous access; only flag the
 		// exposed login surface (same treatment as Oracle E-Business Suite).
@@ -372,7 +372,7 @@ func (p *OUAFTLSPlugin) Run(conn net.Conn, timeout time.Duration, target plugins
 		Title: title,
 		CPEs:  buildOUAFCPEs(ouaf, uta),
 	}
-	service := plugins.CreateServiceFrom(target, payload, true, "", plugins.TCPTLS)
+	service := plugins.CreateHTTPServiceFrom(target, payload, true, "", plugins.TCPTLS)
 	if target.Misconfigs {
 		if ouaf {
 			service.SecurityFindings = append(service.SecurityFindings, ouafFinding())

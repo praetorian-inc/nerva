@@ -91,6 +91,38 @@ func TestBuildMSSQLCPE_WithoutVersion(t *testing.T) {
 	}
 }
 
+func TestCheckMSSQLEOL(t *testing.T) {
+	tests := []struct {
+		version string
+		wantID  string
+	}{
+		{"9.0.1399\n", "mssql-eol"},
+		{"9.0.1399", "mssql-eol"},
+		{"16.0.1000\n", ""},
+		{"16.0.1000", ""},
+		{"", ""},
+		{"invalid", ""},
+	}
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.version, func(t *testing.T) {
+			finding := checkMSSQLEOL(tt.version)
+			if tt.wantID == "" {
+				if finding != nil {
+					t.Errorf("checkMSSQLEOL(%q) = %+v, want nil", tt.version, finding)
+				}
+				return
+			}
+			if finding == nil {
+				t.Fatalf("checkMSSQLEOL(%q) = nil, want ID %q", tt.version, tt.wantID)
+			}
+			if finding.ID != tt.wantID {
+				t.Errorf("finding.ID = %q, want %q", finding.ID, tt.wantID)
+			}
+		})
+	}
+}
+
 func TestMSSQL(t *testing.T) {
 	testcases := []test.Testcase{
 		{
@@ -203,45 +235,49 @@ func startMockTDS(t *testing.T, unauth bool, expectLogin bool, encryption byte) 
 	}
 
 	go func() {
-		conn, err := listener.Accept()
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-		buf := make([]byte, 4096)
-		if _, err := conn.Read(buf); err != nil {
-			return
-		}
-		if _, err := conn.Write(buildMockPreloginResponse(encryption)); err != nil {
-			return
-		}
-		if !expectLogin {
-			return
-		}
-
-		loginSrc := net.Conn(conn)
-		replyDst := net.Conn(conn)
-		if encryption != encryptNotSup {
-			prep := &tdsHandshakeConn{Conn: conn, wrap: true}
-			tln := tls.Server(prep, &tls.Config{Certificates: []tls.Certificate{cert}})
-			if err := tln.Handshake(); err != nil {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
 				return
 			}
-			prep.wrap = false
-			loginSrc = tln
-			if encryption != encryptOff {
-				replyDst = tln
-			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+				buf := make([]byte, 4096)
+				if _, err := conn.Read(buf); err != nil {
+					return
+				}
+				if _, err := conn.Write(buildMockPreloginResponse(encryption)); err != nil {
+					return
+				}
+				if !expectLogin {
+					return
+				}
+
+				loginSrc := net.Conn(conn)
+				replyDst := net.Conn(conn)
+				if encryption != encryptNotSup {
+					prep := &tdsHandshakeConn{Conn: conn, wrap: true}
+					tln := tls.Server(prep, &tls.Config{Certificates: []tls.Certificate{cert}})
+					if err := tln.Handshake(); err != nil {
+						return
+					}
+					prep.wrap = false
+					loginSrc = tln
+					if encryption != encryptOff {
+						replyDst = tln
+					}
+				}
+				if err := readMockTDSPacket(loginSrc); err != nil {
+					return
+				}
+				reply := buildMockLoginError()
+				if unauth {
+					reply = buildMockLoginAck()
+				}
+				_, _ = replyDst.Write(reply)
+			}(conn)
 		}
-		if err := readMockTDSPacket(loginSrc); err != nil {
-			return
-		}
-		reply := buildMockLoginError()
-		if unauth {
-			reply = buildMockLoginAck()
-		}
-		_, _ = replyDst.Write(reply)
 	}()
 
 	return listener.Addr().String(), func() { _ = listener.Close() }

@@ -309,7 +309,7 @@ func (p *SonarQubePlugin) Run(conn net.Conn, timeout time.Duration, target plugi
 		AnonymousAccess: anonAccess,
 		CPEs:            []string{cpe},
 	}
-	return plugins.CreateServiceFrom(target, payload, false, version, plugins.TCP), nil
+	return plugins.CreateHTTPServiceFrom(target, payload, false, version, plugins.TCP), nil
 }
 
 func (p *SonarQubePlugin) PortPriority(port uint16) bool {

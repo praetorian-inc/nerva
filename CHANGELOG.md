@@ -9,11 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Accept `ip:port|hostname` in `-t`/`--targets` and target files to scan one pinned address while sending the hostname for SNI and `Host`, instead of resolving the name and scanning every address.
+- Persist versioned OS CPEs from recognized service evidence and emit sourced EOL findings for Fedora, FreeBSD, legacy Windows (IIS/SMB/RDP), and Cisco IOS XE 17.3/17.6/17.9 on identified routers/switches. Reuse existing Ubuntu/CentOS detection; distinguish CentOS Stream. Unknown/conflicting releases remain unclassified for EOL. Cisco APs and unverified product lifecycles are excluded.
+- Decode SNMP sysDescr using ASN.1 instead of fixed offsets; retain it as metadata for OS identification.
+
 - Elasticsearch unauthenticated HTTP access finding `elasticsearch-no-auth` on GET / 200 identity JSON (ENG-9055).
 - OS end-of-life detection beyond RDP: emit `os-eol` when banner/CPE metadata identifies vendor-unsupported Ubuntu, Debian, RHEL, or CentOS (ENG-9062). Windows via RDP remains `rdp-eol-os`. Ubuntu HTTP `Server: Apache/x.y.z (Ubuntu)` maps to the shipping LTS the same way OpenSSH banners already do.
 - Fingerprint internet-exposed Verifone VHQ and Ingenico Estate Manager / TMS management UIs; emit `pos-poi-management-exposed` (ENG-9060). Identity is live-captured HTML titles only (`VHQ`, `Ingenico Estate Management`, `TMS Web Access- Login`).
 - CLI-surface drift gate: `make cli-docs` regenerates `docs/CLI.md` and `docs/cli-surface.json` from the live cobra tree; CI fails when documentation drifts (ENG-8010).
 - Citrix ADC management-plane HTTP fingerprinters: `/menu/neo` GUI and `/nitro/v1/config` NITRO API, distinct from Gateway/AAA (`citrix-netscaler`). Emits `citrix-adc-admin-panel-exposed` (Medium) when the admin plane is reachable.
+- Nextcloud / ownCloud HTTP fingerprinter via unauthenticated `GET /status.php`. Uses `productname` plus `version`/`versionstring` for CPE (not favicon-only).
 
 - Azure App Service Kudu (SCM) HTTP fingerprinter: detects `/DebugConsole` via Basic `realm="site"`, App Service AAD SSO, or unauthenticated Kudu console markup. Emits `kudu-unauthenticated-console` (Critical) and `kudu-unauthenticated-api` for unauthenticated `/api/processes` (the attach path for Visual Studio remote debugging).
 

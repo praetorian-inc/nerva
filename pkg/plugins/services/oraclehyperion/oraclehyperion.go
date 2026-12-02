@@ -533,7 +533,7 @@ func (p *HyperionPlugin) Run(conn net.Conn, timeout time.Duration, target plugin
 		APS:            aps,
 		CPEs:           buildHyperionCPE(planning),
 	}
-	service := plugins.CreateServiceFrom(target, payload, false, "", plugins.TCP)
+	service := plugins.CreateHTTPServiceFrom(target, payload, false, "", plugins.TCP)
 	if target.Misconfigs && anonExposure {
 		service.AnonymousAccess = true
 		service.SecurityFindings = append(service.SecurityFindings, hyperionFinding())
@@ -563,7 +563,7 @@ func (p *HyperionTLSPlugin) Run(conn net.Conn, timeout time.Duration, target plu
 		APS:            aps,
 		CPEs:           buildHyperionCPE(planning),
 	}
-	service := plugins.CreateServiceFrom(target, payload, true, "", plugins.TCPTLS)
+	service := plugins.CreateHTTPServiceFrom(target, payload, true, "", plugins.TCPTLS)
 	if target.Misconfigs {
 		if anonExposure {
 			service.AnonymousAccess = true
@@ -596,7 +596,7 @@ func (p *EssbasePlugin) Run(conn net.Conn, timeout time.Duration, target plugins
 		REST: rest,
 		CPEs: buildEssbaseCPE(version),
 	}
-	service := plugins.CreateServiceFrom(target, payload, false, version, plugins.TCP)
+	service := plugins.CreateHTTPServiceFrom(target, payload, false, version, plugins.TCP)
 	if target.Misconfigs && anonExposure {
 		service.AnonymousAccess = true
 		service.SecurityFindings = append(service.SecurityFindings, essbaseRestFinding())
@@ -626,7 +626,7 @@ func (p *EssbaseTLSPlugin) Run(conn net.Conn, timeout time.Duration, target plug
 		REST: rest,
 		CPEs: buildEssbaseCPE(version),
 	}
-	service := plugins.CreateServiceFrom(target, payload, true, version, plugins.TCPTLS)
+	service := plugins.CreateHTTPServiceFrom(target, payload, true, version, plugins.TCPTLS)
 	if target.Misconfigs {
 		if anonExposure {
 			service.AnonymousAccess = true

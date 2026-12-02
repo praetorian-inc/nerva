@@ -135,6 +135,8 @@ const (
 	ProtoAnyDesk           = "anydesk"
 	ProtoBACnet            = "bacnet"
 	ProtoBGP               = "bgp"
+	ProtoBindShell         = "bind-shell"
+	ProtoBackdoor          = "backdoor"
 	ProtoCassandra         = "cassandra"
 	ProtoChromaDB          = "chromadb"
 	ProtoClickHouse        = "clickhouse"
@@ -1000,6 +1002,10 @@ func (e Service) Metadata() Metadata {
 		var p ServiceBGP
 		_ = json.Unmarshal(e.Raw, &p)
 		return p
+	case ProtoBindShell, ProtoBackdoor:
+		var p ServiceBindShell
+		_ = json.Unmarshal(e.Raw, &p)
+		return p
 	case ProtoZabbixAgent:
 		var p ServiceZabbixAgent
 		_ = json.Unmarshal(e.Raw, &p)
@@ -1055,6 +1061,20 @@ func CreateServiceFrom(target Target, m Metadata, tls bool, version string, tran
 	return &service
 }
 
+// CreateHTTPServiceFrom is CreateServiceFrom for service plugins whose product
+// rides on HTTP. It stamps Service.BaseProtocol so downstream consumers can
+// classify the port as HTTP without inferring it from the product name. The
+// plaintext base is "http"; a TLS connection (tls==true or transport==TCPTLS)
+// is recorded as "https".
+func CreateHTTPServiceFrom(target Target, m Metadata, tls bool, version string, transport Protocol) *Service {
+	service := CreateServiceFrom(target, m, tls, version, transport)
+	service.BaseProtocol = ProtoHTTP
+	if tls || transport == TCPTLS {
+		service.BaseProtocol = ProtoHTTPS
+	}
+	return service
+}
+
 type Target struct {
 	Address    netip.AddrPort
 	Host       string
@@ -1068,6 +1088,15 @@ type Target struct {
 	DialTCP func(address string, timeout time.Duration) (net.Conn, error)
 }
 
+// FollowupTCP opens a fresh TCP connection through DialTCP when the scan
+// engine provided one (proxy-aware); otherwise net.DialTimeout for unit tests.
+func (t Target) FollowupTCP(addr string, timeout time.Duration) (net.Conn, error) {
+	if t.DialTCP != nil {
+		return t.DialTCP(addr, timeout)
+	}
+	return net.DialTimeout("tcp", addr, timeout)
+}
+
 type Plugin interface {
 	Run(net.Conn, time.Duration, Target) (*Service, error)
 	PortPriority(uint16) bool
@@ -1077,14 +1106,15 @@ type Plugin interface {
 }
 
 type Service struct {
-	Host      string          `json:"host,omitempty"`
-	IP        string          `json:"ip"`
-	Port      int             `json:"port"`
-	Protocol  string          `json:"protocol"`
-	TLS       bool            `json:"tls"`
-	Transport string          `json:"transport"`
-	Version   string          `json:"version,omitempty"`
-	Raw       json.RawMessage `json:"metadata"`
+	Host         string          `json:"host,omitempty"`
+	IP           string          `json:"ip"`
+	Port         int             `json:"port"`
+	Protocol     string          `json:"protocol"`
+	TLS          bool            `json:"tls"`
+	Transport    string          `json:"transport"`
+	BaseProtocol string          `json:"base_protocol,omitempty"`
+	Version      string          `json:"version,omitempty"`
+	Raw          json.RawMessage `json:"metadata"`
 	// AnonymousAccess is the canonical top-level field for anonymous access detection.
 	// Per-service metadata types (e.g., ServiceSOCKS5) may also have their own AnonymousAccess
 	// field for protocol-specific context; the Service-level field is authoritative for reporting.
@@ -1137,14 +1167,15 @@ type ServiceHARTIP struct {
 func (e ServiceHARTIP) Type() string { return ProtoHARTIP }
 
 type ServiceRDP struct {
-	OSFingerprint       string `json:"fingerprint,omitempty"` // e.g. Windows Server 2016 or 2019
-	OSVersion           string `json:"os_version,omitempty"`
-	TargetName          string `json:"target_name,omitempty"`
-	NetBIOSComputerName string `json:"netbios_computer_name,omitempty"`
-	NetBIOSDomainName   string `json:"netbios_domain_name,omitempty"`
-	DNSComputerName     string `json:"dns_computer_name,omitempty"`
-	DNSDomainName       string `json:"dns_domain_name,omitempty"`
-	ForestName          string `json:"forest_name,omitempty"`
+	CPEs                []string `json:"cpes,omitempty"`
+	OSFingerprint       string   `json:"fingerprint,omitempty"` // e.g. Windows Server 2016 or 2019
+	OSVersion           string   `json:"os_version,omitempty"`
+	TargetName          string   `json:"target_name,omitempty"`
+	NetBIOSComputerName string   `json:"netbios_computer_name,omitempty"`
+	NetBIOSDomainName   string   `json:"netbios_domain_name,omitempty"`
+	DNSComputerName     string   `json:"dns_computer_name,omitempty"`
+	DNSDomainName       string   `json:"dns_domain_name,omitempty"`
+	ForestName          string   `json:"forest_name,omitempty"`
 }
 
 func (e ServiceRDP) Type() string { return ProtoRDP }
@@ -1172,14 +1203,15 @@ type RPCB struct {
 func (e ServiceRPC) Type() string { return ProtoRPC }
 
 type ServiceSMB struct {
-	SigningEnabled      bool   `json:"signing_enabled"`  // e.g. Is SMB Signing Enabled?
-	SigningRequired     bool   `json:"signing_required"` // e.g. Is SMB Signing Required?
-	OSVersion           string `json:"os_version"`
-	NetBIOSComputerName string `json:"netbios_computer_name,omitempty"`
-	NetBIOSDomainName   string `json:"netbios_domain_name,omitempty"`
-	DNSComputerName     string `json:"dns_computer_name,omitempty"`
-	DNSDomainName       string `json:"dns_domain_name,omitempty"`
-	ForestName          string `json:"forest_name,omitempty"`
+	CPEs                []string `json:"cpes,omitempty"`
+	SigningEnabled      bool     `json:"signing_enabled"`  // e.g. Is SMB Signing Enabled?
+	SigningRequired     bool     `json:"signing_required"` // e.g. Is SMB Signing Required?
+	OSVersion           string   `json:"os_version"`
+	NetBIOSComputerName string   `json:"netbios_computer_name,omitempty"`
+	NetBIOSDomainName   string   `json:"netbios_domain_name,omitempty"`
+	DNSComputerName     string   `json:"dns_computer_name,omitempty"`
+	DNSDomainName       string   `json:"dns_domain_name,omitempty"`
+	ForestName          string   `json:"forest_name,omitempty"`
 }
 
 func (e ServiceSMB) Type() string { return ProtoSMB }
@@ -1262,7 +1294,10 @@ type ServiceQdrant struct {
 
 func (e ServiceQdrant) Type() string { return ProtoQdrant }
 
-type ServiceSNMP struct{}
+type ServiceSNMP struct {
+	CPEs        []string `json:"cpes,omitempty"`
+	Description string   `json:"description,omitempty"`
+}
 
 func (e ServiceSNMP) Type() string { return ProtoSNMP }
 
@@ -1492,7 +1527,8 @@ type ServiceTeamViewer struct {
 func (e ServiceTeamViewer) Type() string { return ProtoTeamViewer }
 
 type ServiceTelnet struct {
-	ServerData string `json:"server_data"`
+	CPEs       []string `json:"cpes,omitempty"`
+	ServerData string   `json:"server_data"`
 }
 
 func (e ServiceTelnet) Type() string { return ProtoTelnet }
@@ -2600,6 +2636,19 @@ type ServiceBGP struct {
 }
 
 func (e ServiceBGP) Type() string { return ProtoBGP }
+
+type ServiceBindShell struct {
+	Banner string   `json:"banner,omitempty"`
+	Kind   string   `json:"kind,omitempty"`
+	CPEs   []string `json:"cpes,omitempty"`
+}
+
+func (e ServiceBindShell) Type() string {
+	if e.Kind == "backdoor" {
+		return ProtoBackdoor
+	}
+	return ProtoBindShell
+}
 
 type ServiceSCCP struct {
 	DeviceType      string `json:"device_type,omitempty"`
