@@ -7,13 +7,14 @@ package plugins
 import (
 	"net/url"
 	"path"
+	"strings"
 )
 
 // RedirectChangesPath reports whether a 3xx Location header moves the request
 // for requestPath to a different path. Location is resolved against the request
 // (relative, scheme-less "//host/path" and absolute forms), the decoded paths
 // are cleaned of "." and ".." segments, and host, scheme, port, query string,
-// fragment and a trailing slash are ignored. A redirect that repeats the
+// fragment, letter case and a trailing slash are ignored. A redirect that repeats the
 // requested path is generic server behavior (apex to www, IP to canonical host,
 // TLS to plain HTTP, slash normalization), not product evidence. A Location
 // that does not parse returns false: there is no proof the path changed.
@@ -23,7 +24,7 @@ func RedirectChangesPath(requestPath, location string) bool {
 		return false
 	}
 	resolved := (&url.URL{Path: requestPath}).ResolveReference(ref)
-	return cleanRedirectPath(resolved.Path) != cleanRedirectPath(requestPath)
+	return !strings.EqualFold(cleanRedirectPath(resolved.Path), cleanRedirectPath(requestPath))
 }
 
 // cleanRedirectPath canonicalizes a decoded URL path for comparison. An empty

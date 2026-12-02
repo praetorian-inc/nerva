@@ -237,6 +237,18 @@ func TestEvaluateOUAF(t *testing.T) {
 			expectedUTA:  false,
 		},
 		{
+			name: "case-only redirect from lowercase-enforcing server does not trigger",
+			evidence: []ouafEvidence{
+				{
+					path:       "/ouaf/loginPage.jsp",
+					statusCode: http.StatusMovedPermanently,
+					location:   "https://www.example.com/ouaf/loginpage.jsp",
+				},
+			},
+			expectedOUAF: false,
+			expectedUTA:  false,
+		},
+		{
 			name: "ouaf cis.jsp 200 without product marker does not trigger",
 			evidence: []ouafEvidence{
 				{

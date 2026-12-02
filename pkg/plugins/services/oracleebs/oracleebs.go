@@ -34,8 +34,8 @@ Detection Strategy (best-effort, non-fatal errors):
     - A redirect (301/302/307) Location header points to
       "/OA_HTML/AppsLogin" or "/OA_HTML/AppsLocalLogin.jsp"
       A redirect counts only when it moves the request to a different path; one
-      that repeats the requested path (ignoring host, scheme, port, query string
-      and a trailing slash) is NOT counted, because generic host and HTTPS
+      that repeats the requested path (ignoring host, scheme, port, query string,
+      letter case and a trailing slash) is NOT counted, because generic host and HTTPS
       redirects preserve the path (see plugins.RedirectChangesPath).
     - The body or a Location header references "AppsLocalLogin"
     - A Set-Cookie header contains an "APPS_SSO_" cookie

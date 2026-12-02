@@ -37,8 +37,8 @@ Detection Strategy (best-effort, non-fatal errors):
       (same-path rule below)
 
   A redirect counts only when it moves the request to a different path; one
-  that repeats the requested path (ignoring host, scheme, port, query string
-  and a trailing slash) is NOT counted, because generic host and HTTPS
+  that repeats the requested path (ignoring host, scheme, port, query string,
+  letter case and a trailing slash) is NOT counted, because generic host and HTTPS
   redirects preserve the path (see plugins.RedirectChangesPath).
 
   The bare substrings "loginpage" and "cis.jsp" are deliberately NOT used as
