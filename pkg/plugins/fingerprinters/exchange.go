@@ -26,16 +26,20 @@ represent a security concern due to:
   - Often exposed without MFA
 
 Detection uses active probing:
-  - Active: Query /owa/ endpoint (OWA login page)
-  - Response headers contain X-OWA-Version or X-FEServer
-  - Body content contains OWA-specific patterns
+  - Active: Query /owa/auth/logon.aspx. The /owa/ directory itself returns 404
+    on OWA-only deployments that do not publish it, so the logon page is the
+    reliable probe path.
+  - Response headers may contain X-OWA-Version or X-FEServer
+  - The logon page references versioned asset paths such as
+    /owa/auth/15.1.1979/themes/resources/favicon.ico. When X-OWA-Version is
+    suppressed, that build is the version used for the CPE.
 
 # Response Headers
 
 Exchange OWA responses include identifying headers:
   - X-OWA-Version: 15.2.1544.11 (OWA build version)
   - X-FEServer: MAIL-SRV01 (Frontend server hostname - recon value)
-  - Server: Microsoft-IIS/10.0 (with /owa/ redirect)
+  - Server: Microsoft-IIS/10.0 (logon page or /owa/ redirect)
   - X-AspNet-Version: 4.0.30319 (ASP.NET version)
 
 # Version Mapping
@@ -77,6 +81,19 @@ type ExchangeFingerprinter struct{}
 // Accepts: 15.2.1544.11 (standard), 15.2.1544.10 (patch)
 var exchangeVersionRegex = regexp.MustCompile(`^\d+\.\d+\.\d+(\.\d+)?$`)
 
+// exchangeOwaBuildPattern extracts the OWA build from the versioned asset paths
+// the logon page references, e.g.
+//
+//	/owa/auth/15.1.1979/themes/resources/favicon.ico
+//
+// Deployments that suppress X-OWA-Version still emit these paths, so the logon
+// page is the version oracle when the response headers are silent.
+var exchangeOwaBuildPattern = regexp.MustCompile(`(?i)/owa/auth/(\d+\.\d+\.\d+(?:\.\d+)?)/`)
+
+// exchangeOwaLogonMarkers recognises OWA logon markup when the versioned asset
+// paths are absent (a custom or theme-stripped logon page).
+var exchangeOwaLogonMarkers = regexp.MustCompile(`(?i)id=["']?logonform|owalgn|outlook web app|exchange logon`)
+
 func init() {
 	Register(&ExchangeFingerprinter{})
 }
@@ -86,10 +103,14 @@ func (f *ExchangeFingerprinter) Name() string {
 }
 
 func (f *ExchangeFingerprinter) ProbeEndpoint() string {
-	return "/owa/"
+	return "/owa/auth/logon.aspx"
 }
 
 func (f *ExchangeFingerprinter) Match(resp *http.Response) bool {
+	if resp == nil {
+		return false
+	}
+
 	// Check for Exchange-specific headers (most reliable indicators)
 	if resp.Header.Get("X-OWA-Version") != "" {
 		return true
@@ -98,9 +119,10 @@ func (f *ExchangeFingerprinter) Match(resp *http.Response) bool {
 		return true
 	}
 
-	// Check for IIS Server header combined with /owa/ redirect
 	serverHeader := resp.Header.Get("Server")
 	locationHeader := resp.Header.Get("Location")
+
+	// Check for IIS Server header combined with an /owa/ redirect
 	if strings.Contains(serverHeader, "Microsoft-IIS") && strings.Contains(locationHeader, "/owa/") {
 		return true
 	}
@@ -110,10 +132,23 @@ func (f *ExchangeFingerprinter) Match(resp *http.Response) bool {
 		return true
 	}
 
+	// The logon page often carries no Exchange-specific headers at all
+	// (X-OWA-Version is frequently absent on /owa/auth/logon.aspx). Accept an
+	// IIS-served HTML page here so Fingerprint can inspect the body for the
+	// versioned asset paths; a non-Exchange IIS page returns nil there.
+	if resp.StatusCode == http.StatusOK && strings.Contains(serverHeader, "Microsoft-IIS") {
+		contentType := strings.ToLower(resp.Header.Get("Content-Type"))
+		return contentType == "" || strings.Contains(contentType, "text/html")
+	}
+
 	return false
 }
 
 func (f *ExchangeFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
+	if resp == nil {
+		return nil, nil
+	}
+
 	// Build metadata first (available regardless of version presence)
 	metadata := map[string]any{}
 
@@ -132,25 +167,56 @@ func (f *ExchangeFingerprinter) Fingerprint(resp *http.Response, body []byte) (*
 		metadata["aspnet_version"] = aspNetVersion
 	}
 
-	// Extract version from X-OWA-Version header (most precise, but optional)
+	// Exchange-specific headers are themselves evidence of the product. The
+	// /owa/ redirect and an IIS+ASP.NET pair are the header-only signals the
+	// Match pre-filter accepts; the logon page is the other.
 	owaVersion := resp.Header.Get("X-OWA-Version")
+	serverHeader := resp.Header.Get("Server")
+	locationHeader := resp.Header.Get("Location")
+	evidenced := owaVersion != "" ||
+		resp.Header.Get("X-FEServer") != "" ||
+		(strings.Contains(serverHeader, "Microsoft-IIS") && strings.Contains(locationHeader, "/owa/")) ||
+		(strings.Contains(serverHeader, "Microsoft-IIS") && resp.Header.Get("X-AspNet-Version") != "")
+	versionSource := "header"
 
-	// If version present, validate and add edition mapping
-	if owaVersion != "" {
-		// Validate version format to prevent CPE injection
-		if !exchangeVersionRegex.MatchString(owaVersion) {
-			// Invalid version format - return result without version
-			owaVersion = ""
-		} else {
-			// Valid version - map OWA version to Exchange edition
-			exchangeEdition := mapExchangeEdition(owaVersion)
-			if exchangeEdition != "" {
-				metadata["exchange_edition"] = exchangeEdition
-			}
+	// Validate the header version to prevent CPE injection. An invalid value
+	// still leaves the header as evidence, but the version is dropped.
+	if owaVersion != "" && !exchangeVersionRegex.MatchString(owaVersion) {
+		owaVersion = ""
+		versionSource = ""
+	}
+
+	// Fall back to the versioned asset paths the logon page references. This is
+	// the only version oracle on deployments that suppress X-OWA-Version.
+	if owaVersion == "" {
+		if match := exchangeOwaBuildPattern.FindSubmatch(body); match != nil {
+			owaVersion = string(match[1])
+			versionSource = "logon_page"
+			evidenced = true
 		}
 	}
 
-	// Always return a result when Fingerprint is called (Match already confirmed Exchange)
+	// A theme-stripped logon page may reference no versioned paths; recognise
+	// its markup so detection still succeeds, just without a version.
+	if owaVersion == "" && !evidenced && resp.StatusCode == http.StatusOK &&
+		exchangeOwaLogonMarkers.Match(body) {
+		evidenced = true
+		versionSource = "logon_markers"
+	}
+
+	if !evidenced {
+		// Match was a header-only pre-filter (e.g. a plain IIS page answering
+		// the logon path). Not Exchange.
+		return nil, nil
+	}
+
+	if owaVersion != "" {
+		metadata["version_source"] = versionSource
+		if exchangeEdition := mapExchangeEdition(owaVersion); exchangeEdition != "" {
+			metadata["exchange_edition"] = exchangeEdition
+		}
+	}
+
 	return &FingerprintResult{
 		Technology: "exchange_server",
 		Version:    owaVersion,
