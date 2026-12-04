@@ -10,7 +10,7 @@ concurrency:
 
 jobs:
   drift-check:
-    uses: praetorian-inc/public-workflows/.github/workflows/agents-md-drift.yml@defe609cc7ff3f7630a36928d620c29bcf3b7930  # v2.19.3
+    uses: praetorian-inc/public-workflows/.github/workflows/agents-md-drift.yml@348e1c73964ccc6a177a034ec0ec191b52bebb4f  # v2.21.28
     permissions:
       contents: read
       pull-requests: write
