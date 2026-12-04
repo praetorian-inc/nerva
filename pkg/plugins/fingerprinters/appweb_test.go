@@ -364,6 +364,12 @@ func TestBuildAppwebCPE(t *testing.T) {
 }
 
 func TestAppwebFingerprinter_Integration(t *testing.T) {
+	// Sibling tests null the global without restoring, so register explicitly.
+	saved := httpFingerprinters
+	t.Cleanup(func() { httpFingerprinters = saved })
+	httpFingerprinters = nil
+	Register(&AppwebFingerprinter{})
+
 	resp := &http.Response{
 		StatusCode: 200,
 		Header:     make(http.Header),

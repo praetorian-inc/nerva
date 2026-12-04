@@ -637,6 +637,12 @@ func TestDrayTekVigorFingerprinter_CPEInjectionGuard(t *testing.T) {
 }
 
 func TestDrayTekVigorFingerprinter_Registration(t *testing.T) {
+	// Sibling tests null the global without restoring, so register explicitly.
+	saved := httpFingerprinters
+	t.Cleanup(func() { httpFingerprinters = saved })
+	httpFingerprinters = nil
+	Register(&DrayTekVigorFingerprinter{})
+
 	found := false
 	for _, fp := range GetFingerprinters() {
 		if fp.Name() == "draytek-vigor" {
