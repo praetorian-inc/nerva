@@ -3,7 +3,7 @@
 # nerva CLI reference
 
 Every command, alias and flag below is derived from the cobra command tree, not from prose.
-Schema version 1, surface hash `sha256:3bd881e9d2100c49ad19372f7ef5c73918ac43289796e5aa7ddfa1213d1f1111`.
+Schema version 1, surface hash `sha256:336649ad2bf3ad35ae7e0b5e88dbdd42c5bb52d7d628c9e46f56f719777d7241`.
 
 Regenerate with `make cli-docs` after adding, removing or renaming a command or a flag.
 
@@ -44,8 +44,10 @@ EXAMPLES:
 | `--proxy` |  | string |  | proxy URL (e.g. socks5://127.0.0.1:1080) |
 | `--proxy-auth` |  | string |  | socks5 proxy authentication (username:password) |
 | `--rate-limit` | `-R` | float64 | `0` | max scans per second (0=unlimited) |
+| `--resume` |  | bool | `false` | resume scan from state file |
 | `--scan-depth` |  | string |  | scan depth mode: "fast" or "thorough" (default: legacy behavior governed by --fast). fast: only tries plugins whose port priority matches the target port, skipping the full plugin iteration for non-standard ports; equivalent to --fast. thorough: tries all plugins regardless of port (current default behavior); slowest but most complete. Banner-based pre-filtering is planned for a future release and is not yet implemented. Takes precedence over --fast if both are set (--fast is deprecated in that case). |
 | `--sctp` | `-S` | bool | `false` | run SCTP plugins (Linux only) |
+| `--state-file` |  | string |  | path to state file for resume |
 | `--targets` | `-t` | stringSlice | `[]` | target or comma separated target list (host:port, ip:port, or ip:port\|hostname to pin the address) |
 | `--timeout` | `-w` | int | `2000` | timeout (milliseconds) |
 | `--udp` | `-U` | bool | `false` | run UDP plugins |
