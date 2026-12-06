@@ -277,7 +277,7 @@ func (p *OHSPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Tar
 		FusionMiddleware: fusion,
 		CPEs:             buildOHSCPEs(version, iplanet),
 	}
-	service := plugins.CreateServiceFrom(target, payload, false, version, plugins.TCP)
+	service := plugins.CreateHTTPServiceFrom(target, payload, false, version, plugins.TCP)
 	// A Server header on a 401/403 is not anonymous access: only report
 	// anonymous access / the finding when the root response is a 2xx success.
 	if target.Misconfigs && isSuccessStatus(statusCode) {
@@ -307,7 +307,7 @@ func (p *OHSTLSPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.
 		FusionMiddleware: fusion,
 		CPEs:             buildOHSCPEs(version, iplanet),
 	}
-	service := plugins.CreateServiceFrom(target, payload, true, version, plugins.TCPTLS)
+	service := plugins.CreateHTTPServiceFrom(target, payload, true, version, plugins.TCPTLS)
 	if target.Misconfigs {
 		// A Server header on a 401/403 is not anonymous access: only report
 		// anonymous access / the finding when the root response is a 2xx success.

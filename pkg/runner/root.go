@@ -301,7 +301,7 @@ func init() {
 	rootCmd.SetHelpCommand(&cobra.Command{Hidden: true})
 
 	rootCmd.Flags().StringVarP(&inputFile, "list", "l", "", "input file containing targets")
-	rootCmd.Flags().StringSliceVarP(&targetList, "targets", "t", nil, "target or comma separated target list")
+	rootCmd.Flags().StringSliceVarP(&targetList, "targets", "t", nil, "target or comma separated target list (host:port, ip:port, or ip:port|hostname to pin the address)")
 	rootCmd.Flags().StringVarP(&config.outputFile, "output", "o", "", "output file")
 	rootCmd.Flags().BoolVarP(&config.outputJSON, "json", "", false, "output format in json")
 	rootCmd.Flags().BoolVarP(&config.outputCSV, "csv", "", false, "output format in csv")

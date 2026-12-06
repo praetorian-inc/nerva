@@ -344,7 +344,7 @@ func (p *SBCPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Tar
 		RestAPI: restAPI,
 		CPEs:    buildSBCCPEs(version),
 	}
-	service := plugins.CreateServiceFrom(target, payload, false, version, plugins.TCP)
+	service := plugins.CreateHTTPServiceFrom(target, payload, false, version, plugins.TCP)
 	if target.Misconfigs {
 		service.AnonymousAccess = rootAccessible
 		service.SecurityFindings = append(service.SecurityFindings, sbcFinding())
@@ -371,7 +371,7 @@ func (p *SBCTLSPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.
 		RestAPI: restAPI,
 		CPEs:    buildSBCCPEs(version),
 	}
-	service := plugins.CreateServiceFrom(target, payload, true, version, plugins.TCPTLS)
+	service := plugins.CreateHTTPServiceFrom(target, payload, true, version, plugins.TCPTLS)
 	if target.Misconfigs {
 		service.AnonymousAccess = rootAccessible
 		service.SecurityFindings = append(service.SecurityFindings, sbcFinding())

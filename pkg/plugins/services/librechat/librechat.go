@@ -337,7 +337,7 @@ func (p *LibreChatPlugin) Run(conn net.Conn, timeout time.Duration, target plugi
 		HasHealth:     hasHealth,
 		CPEs:          []string{cpe},
 	}
-	service := plugins.CreateServiceFrom(target, payload, false, version, plugins.TCP)
+	service := plugins.CreateHTTPServiceFrom(target, payload, false, version, plugins.TCP)
 	if target.Misconfigs {
 		service.AnonymousAccess = true
 		service.SecurityFindings = append(service.SecurityFindings, plugins.SecurityFinding{
@@ -402,7 +402,7 @@ func (p *LibreChatTLSPlugin) Run(conn net.Conn, timeout time.Duration, target pl
 		HasHealth:     hasHealth,
 		CPEs:          []string{cpe},
 	}
-	service := plugins.CreateServiceFrom(target, payload, true, version, plugins.TCPTLS)
+	service := plugins.CreateHTTPServiceFrom(target, payload, true, version, plugins.TCPTLS)
 	if target.Misconfigs {
 		service.AnonymousAccess = true
 		service.SecurityFindings = append(service.SecurityFindings, plugins.SecurityFinding{

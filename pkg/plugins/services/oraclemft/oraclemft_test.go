@@ -591,3 +591,50 @@ func TestServiceMFT_Type(t *testing.T) {
 	s := plugins.ServiceMFT{Title: "test"}
 	assert.Equal(t, "oracle_mft", s.Type())
 }
+
+func TestEvaluateMFT_PathPreservingRedirectDoesNotTrigger(t *testing.T) {
+	paths := []string{"/mftconsole", "/mftconsole/faces/login", "/mftapp/rest/v1/"}
+	statuses := []int{301, 302, 307, 308}
+	for _, p := range paths {
+		for _, s := range statuses {
+			t.Run(fmt.Sprintf("%s_%d", p, s), func(t *testing.T) {
+				_, detected := evaluateMFT([]mftEvidence{
+					{path: p, statusCode: s, location: "https://other.example.test" + p},
+				})
+				assert.False(t, detected)
+			})
+		}
+	}
+
+	t.Run("trailing slash added to /mftconsole", func(t *testing.T) {
+		_, detected := evaluateMFT([]mftEvidence{
+			{path: "/mftconsole", statusCode: http.StatusMovedPermanently, location: "https://other.example.test/mftconsole/"},
+		})
+		assert.False(t, detected)
+	})
+}
+
+func TestMFTPlugin_Run_NegativePathPreservingRedirect(t *testing.T) {
+	// Generic host/HTTPS redirects repeat the requested path on another host.
+	// That is not product evidence and must not detect.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://other.example.test"+r.URL.Path, http.StatusMovedPermanently)
+	}))
+	defer server.Close()
+
+	addr := parseTestServerAddr(t, server.URL)
+	conn, err := net.DialTimeout("tcp", strings.TrimPrefix(server.URL, "http://"), 5*time.Second)
+	require.NoError(t, err)
+	defer conn.Close()
+
+	target := plugins.Target{
+		Host:    addr.Addr().String(),
+		Address: addr,
+	}
+
+	plugin := &MFTPlugin{}
+	service, err := plugin.Run(conn, 5*time.Second, target)
+
+	require.NoError(t, err)
+	assert.Nil(t, service)
+}
