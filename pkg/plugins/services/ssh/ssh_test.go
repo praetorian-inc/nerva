@@ -189,6 +189,76 @@ func TestBuildSSHFindings(t *testing.T) {
 	})
 }
 
+func TestCheckOpenSSHEOL(t *testing.T) {
+	tests := []struct {
+		banner string
+		wantID string // empty => nil finding
+	}{
+		{"SSH-2.0-OpenSSH_5.6", "openssh-eol"},
+		{"SSH-2.0-OpenSSH_5.6p1 Debian-1", "openssh-eol"},
+		{"SSH-2.0-OpenSSH_10.6", ""},
+		{"SSH-2.0-OpenSSH_10.6p2", ""},
+		{"SSH-2.0-Dropbear_2019.78", ""},
+		{"", ""},
+	}
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.banner, func(t *testing.T) {
+			finding := checkOpenSSHEOL(tt.banner)
+			if tt.wantID == "" {
+				if finding != nil {
+					t.Errorf("checkOpenSSHEOL(%q) = %+v, want nil", tt.banner, finding)
+				}
+				return
+			}
+			if finding == nil {
+				t.Fatalf("checkOpenSSHEOL(%q) = nil, want ID %q", tt.banner, tt.wantID)
+			}
+			if finding.ID != tt.wantID {
+				t.Errorf("finding.ID = %q, want %q", finding.ID, tt.wantID)
+			}
+		})
+	}
+}
+
+func TestMakeSSHService_OpenSSHEOL(t *testing.T) {
+	target := plugins.Target{Host: "ssh.example", Misconfigs: true}
+	eol := makeSSHService(target, plugins.ServiceSSH{Banner: "SSH-2.0-OpenSSH_5.6"}, nil, false)
+	if eol == nil {
+		t.Fatal("makeSSHService returned nil")
+	}
+	found := false
+	for _, f := range eol.SecurityFindings {
+		if f.ID == "openssh-eol" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("OpenSSH_5.6 findings = %v, want openssh-eol", eol.SecurityFindings)
+	}
+
+	supported := makeSSHService(target, plugins.ServiceSSH{Banner: "SSH-2.0-OpenSSH_10.6"}, nil, false)
+	for _, f := range supported.SecurityFindings {
+		if f.ID == "openssh-eol" {
+			t.Fatalf("OpenSSH_10.6 emitted openssh-eol: %+v", f)
+		}
+	}
+}
+
+func TestMakeSSHService_OpenSSHEOL_MisconfigsFalse(t *testing.T) {
+	target := plugins.Target{Host: "ssh.example", Misconfigs: false}
+	svc := makeSSHService(target, plugins.ServiceSSH{Banner: "SSH-2.0-OpenSSH_5.6"}, nil, false)
+	if svc == nil {
+		t.Fatal("makeSSHService returned nil")
+	}
+	for _, f := range svc.SecurityFindings {
+		if f.ID == "openssh-eol" {
+			t.Fatalf("OpenSSH_5.6 with Misconfigs=false emitted openssh-eol: %+v", f)
+		}
+	}
+}
+
 func TestSSHPlugin_BannerFingerprintingMOVEit(t *testing.T) {
 	const moveitBanner = "SSH-2.0-MOVEit Transfer SFTP\r\n"
 	const wildCardCPE = "cpe:2.3:a:progress:moveit_transfer:*:*:*:*:*:*:*:*"
@@ -359,5 +429,29 @@ func TestSSH(t *testing.T) {
 				t.Errorf("%s", err.Error())
 			}
 		})
+	}
+}
+
+// TestCheckAlgoTruncatedAtServerToClientCipherLengthNoPanic is a regression test.
+// With the kex, host-key and C2S-cipher lengths all zero, the S2C cipher length
+// field begins at offset 34 (22 header+cookie, then three 4-byte length fields).
+// Truncating at or inside that field previously passed a wrong guard and overran.
+func TestCheckAlgoTruncatedAtServerToClientCipherLengthNoPanic(t *testing.T) {
+	const s2cBegin = 34
+	for i := s2cBegin; i <= 256; i++ {
+		func(n int) {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("checkAlgo panicked on %d-byte input: %v", n, r)
+				}
+			}()
+			// Fresh exact-size buffer so cap == len; slicing a longer buffer would
+			// read into spare capacity and mask the overrun.
+			buf := make([]byte, n) // all-zero length fields
+			_, err := checkAlgo(buf)
+			if n < s2cBegin+4 && err == nil {
+				t.Errorf("expected error for %d-byte truncated input", n)
+			}
+		}(i)
 	}
 }

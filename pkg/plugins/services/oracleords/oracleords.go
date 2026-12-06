@@ -519,7 +519,7 @@ func (p *ORDSPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Ta
 		AICapable: true,
 		CPEs:      buildORDSCPEs(res),
 	}
-	service := plugins.CreateServiceFrom(target, payload, false, res.version, plugins.TCP)
+	service := plugins.CreateHTTPServiceFrom(target, payload, false, res.version, plugins.TCP)
 	// Only flag anonymous access / the exposure finding when ORDS actually served
 	// a successful (2xx) response; an auth-challenge-only surface is detected but
 	// is not anonymously accessible.
@@ -550,7 +550,7 @@ func (p *ORDSTLSPlugin) Run(conn net.Conn, timeout time.Duration, target plugins
 		AICapable:   true,
 		CPEs:        buildORDSCPEs(res),
 	}
-	service := plugins.CreateServiceFrom(target, payload, true, res.version, plugins.TCPTLS)
+	service := plugins.CreateHTTPServiceFrom(target, payload, true, res.version, plugins.TCPTLS)
 	if target.Misconfigs {
 		// Only flag anonymous access / the exposure finding on a successful (2xx)
 		// ORDS response; an auth-challenge-only surface is detected but not

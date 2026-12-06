@@ -121,6 +121,7 @@ func TestEvaluateEBS(t *testing.T) {
 			name: "redirect Location to AppsLogin",
 			evidence: []ebsEvidence{
 				{
+					path:       "/",
 					statusCode: http.StatusFound,
 					location:   "/OA_HTML/AppsLogin",
 					body:       "",
@@ -128,6 +129,19 @@ func TestEvaluateEBS(t *testing.T) {
 			},
 			expectedTitle:   "",
 			expectedRelease: "",
+			expectedDetect:  true,
+		},
+		{
+			name: "redirect from AppsLogin to AppsLocalLogin implies R12",
+			evidence: []ebsEvidence{
+				{
+					path:       "/OA_HTML/AppsLogin",
+					statusCode: http.StatusFound,
+					location:   "/OA_HTML/AppsLocalLogin.jsp",
+				},
+			},
+			expectedTitle:   "",
+			expectedRelease: "R12",
 			expectedDetect:  true,
 		},
 		{
@@ -540,4 +554,55 @@ func TestEBSSecurityFindings(t *testing.T) {
 		assert.False(t, service.AnonymousAccess)
 		assert.Empty(t, service.SecurityFindings)
 	})
+}
+
+func TestEvaluateEBS_PathPreservingRedirectDoesNotTrigger(t *testing.T) {
+	// 301/302/307 are the statuses EBS treats as redirects.
+	for _, s := range []int{301, 302, 307} {
+		t.Run(fmt.Sprintf("AppsLogin_%d", s), func(t *testing.T) {
+			_, _, detected := evaluateEBS([]ebsEvidence{
+				{path: "/OA_HTML/AppsLogin", statusCode: s, location: "https://other.example.test/OA_HTML/AppsLogin"},
+			})
+			assert.False(t, detected)
+		})
+	}
+
+	t.Run("trailing slash added to AppsLogin", func(t *testing.T) {
+		_, _, detected := evaluateEBS([]ebsEvidence{
+			{path: "/OA_HTML/AppsLogin", statusCode: http.StatusFound, location: "https://other.example.test/OA_HTML/AppsLogin/"},
+		})
+		assert.False(t, detected)
+	})
+
+	t.Run("root redirected to root on another host", func(t *testing.T) {
+		_, _, detected := evaluateEBS([]ebsEvidence{
+			{path: "/", statusCode: http.StatusFound, location: "https://other.example.test/"},
+		})
+		assert.False(t, detected)
+	})
+}
+
+func TestEBSPlugin_Run_NegativePathPreservingRedirect(t *testing.T) {
+	// Generic host/HTTPS redirects repeat the requested path on another host.
+	// That is not product evidence and must not detect.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://other.example.test"+r.URL.Path, http.StatusMovedPermanently)
+	}))
+	defer server.Close()
+
+	addr := parseTestServerAddr(t, server.URL)
+	conn, err := net.DialTimeout("tcp", strings.TrimPrefix(server.URL, "http://"), 5*time.Second)
+	require.NoError(t, err)
+	defer conn.Close()
+
+	target := plugins.Target{
+		Host:    addr.Addr().String(),
+		Address: addr,
+	}
+
+	plugin := &EBSPlugin{}
+	service, err := plugin.Run(conn, 5*time.Second, target)
+
+	require.NoError(t, err)
+	assert.Nil(t, service)
 }

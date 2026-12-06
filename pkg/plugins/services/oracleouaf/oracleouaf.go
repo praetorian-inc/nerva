@@ -33,9 +33,13 @@ Detection Strategy (best-effort, non-fatal errors):
   are present:
     - A response under /ouaf/ contains "Oracle Utilities" or
       "j_security_check" (product-specific body markers)
-    - The /ouaf/rest endpoint returns a non-404 response containing
-      "application" (JSON REST API surface)
     - A redirect (301/302/303/307/308) Location header points to a /ouaf/ path
+      (same-path rule below)
+
+  A redirect counts only when it moves the request to a different path; one
+  that repeats the requested path (ignoring host, scheme, port, query string,
+  letter case and a trailing slash) is NOT counted, because generic host and HTTPS
+  redirects preserve the path (see plugins.RedirectChangesPath).
 
   The bare substrings "loginpage" and "cis.jsp" are deliberately NOT used as
   standalone signals; soft-404 or access-denied pages commonly echo the
@@ -44,7 +48,7 @@ Detection Strategy (best-effort, non-fatal errors):
   UTA detection — a host is classified as UTA when:
     - /uta/login.html returns a non-404 response containing
       "Testing Accelerator" (UTA-specific marker)
-    - A redirect Location header points to a /uta/ path
+    - A redirect Location header points to a /uta/ path (same-path rule above)
 
   The generic phrase "Oracle Utilities" alone on a /uta/ path is NOT
   sufficient for UTA detection; an OUAF-branded fallback page could produce
@@ -219,16 +223,8 @@ func evaluateOUAF(evs []ouafEvidence) (title string, ouafDetected bool, utaDetec
 			}
 		}
 
-		// OUAF signal: /ouaf/rest returns a JSON API surface.
-		if ev.path == "/ouaf/rest" && ev.statusCode != http.StatusNotFound {
-			if strings.Contains(bodyLower, "application") {
-				ouafDetected = true
-				matched = true
-			}
-		}
-
 		// OUAF signal: redirect to /ouaf/ context root.
-		if isRedirect(ev.statusCode) && locationPointsToOUAF(ev.location) {
+		if isRedirect(ev.statusCode) && locationPointsToOUAF(ev.location) && plugins.RedirectChangesPath(ev.path, ev.location) {
 			ouafDetected = true
 			matched = true
 		}
@@ -244,7 +240,7 @@ func evaluateOUAF(evs []ouafEvidence) (title string, ouafDetected bool, utaDetec
 		}
 
 		// UTA signal: redirect to /uta/ context root.
-		if isRedirect(ev.statusCode) && locationPointsToUTA(ev.location) {
+		if isRedirect(ev.statusCode) && locationPointsToUTA(ev.location) && plugins.RedirectChangesPath(ev.path, ev.location) {
 			utaDetected = true
 			matched = true
 		}
@@ -338,7 +334,7 @@ func (p *OUAFPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Ta
 		Title: title,
 		CPEs:  buildOUAFCPEs(ouaf, uta),
 	}
-	service := plugins.CreateServiceFrom(target, payload, false, "", plugins.TCP)
+	service := plugins.CreateHTTPServiceFrom(target, payload, false, "", plugins.TCP)
 	if target.Misconfigs {
 		// A reachable login page is not anonymous access; only flag the
 		// exposed login surface (same treatment as Oracle E-Business Suite).
@@ -372,7 +368,7 @@ func (p *OUAFTLSPlugin) Run(conn net.Conn, timeout time.Duration, target plugins
 		Title: title,
 		CPEs:  buildOUAFCPEs(ouaf, uta),
 	}
-	service := plugins.CreateServiceFrom(target, payload, true, "", plugins.TCPTLS)
+	service := plugins.CreateHTTPServiceFrom(target, payload, true, "", plugins.TCPTLS)
 	if target.Misconfigs {
 		if ouaf {
 			service.SecurityFindings = append(service.SecurityFindings, ouafFinding())

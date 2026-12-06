@@ -1061,6 +1061,20 @@ func CreateServiceFrom(target Target, m Metadata, tls bool, version string, tran
 	return &service
 }
 
+// CreateHTTPServiceFrom is CreateServiceFrom for service plugins whose product
+// rides on HTTP. It stamps Service.BaseProtocol so downstream consumers can
+// classify the port as HTTP without inferring it from the product name. The
+// plaintext base is "http"; a TLS connection (tls==true or transport==TCPTLS)
+// is recorded as "https".
+func CreateHTTPServiceFrom(target Target, m Metadata, tls bool, version string, transport Protocol) *Service {
+	service := CreateServiceFrom(target, m, tls, version, transport)
+	service.BaseProtocol = ProtoHTTP
+	if tls || transport == TCPTLS {
+		service.BaseProtocol = ProtoHTTPS
+	}
+	return service
+}
+
 type Target struct {
 	Address    netip.AddrPort
 	Host       string
@@ -1074,6 +1088,15 @@ type Target struct {
 	DialTCP func(address string, timeout time.Duration) (net.Conn, error)
 }
 
+// FollowupTCP opens a fresh TCP connection through DialTCP when the scan
+// engine provided one (proxy-aware); otherwise net.DialTimeout for unit tests.
+func (t Target) FollowupTCP(addr string, timeout time.Duration) (net.Conn, error) {
+	if t.DialTCP != nil {
+		return t.DialTCP(addr, timeout)
+	}
+	return net.DialTimeout("tcp", addr, timeout)
+}
+
 type Plugin interface {
 	Run(net.Conn, time.Duration, Target) (*Service, error)
 	PortPriority(uint16) bool
@@ -1083,14 +1106,15 @@ type Plugin interface {
 }
 
 type Service struct {
-	Host      string          `json:"host,omitempty"`
-	IP        string          `json:"ip"`
-	Port      int             `json:"port"`
-	Protocol  string          `json:"protocol"`
-	TLS       bool            `json:"tls"`
-	Transport string          `json:"transport"`
-	Version   string          `json:"version,omitempty"`
-	Raw       json.RawMessage `json:"metadata"`
+	Host         string          `json:"host,omitempty"`
+	IP           string          `json:"ip"`
+	Port         int             `json:"port"`
+	Protocol     string          `json:"protocol"`
+	TLS          bool            `json:"tls"`
+	Transport    string          `json:"transport"`
+	BaseProtocol string          `json:"base_protocol,omitempty"`
+	Version      string          `json:"version,omitempty"`
+	Raw          json.RawMessage `json:"metadata"`
 	// AnonymousAccess is the canonical top-level field for anonymous access detection.
 	// Per-service metadata types (e.g., ServiceSOCKS5) may also have their own AnonymousAccess
 	// field for protocol-specific context; the Service-level field is authoritative for reporting.
