@@ -14,6 +14,7 @@ concurrency:
 
 jobs:
   refresh:
+    name: Refresh OS lifecycle feeds
     # Never run scheduled/dispatched lifecycle refresh from a feature branch.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -81,14 +82,15 @@ jobs:
           retention-days: 1
 
   propose:
+    name: Propose OS lifecycle PR
     # Write-scoped job runs only on main after the read-only refresh detects changes.
     needs: refresh
     if: github.ref == 'refs/heads/main' && needs.refresh.outputs.changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      contents: write
-      pull-requests: write
+      contents: write  # push refreshed snapshot branch via open-pr
+      pull-requests: write  # open/update lifecycle refresh PR via open-pr
     steps:
       - name: Checkout main as the read-only baseline
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -105,218 +107,7 @@ jobs:
       - name: Validate and apply lifecycle snapshot
         run: |
           set -euo pipefail
-          python3 -I - <<'PY'
-          from datetime import datetime
-          import json
-          import os
-          from pathlib import Path
-          import re
-          import stat
-          import tempfile
-
-          MAX_BYTES = 5 * 1024 * 1024
-          RFC3339_RE = re.compile(
-              r"\A(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|([+-])(\d{2}):(\d{2}))\Z",
-              re.ASCII,
-          )
-          DATE_RE = re.compile(r"\A\d{4}-\d{2}-\d{2}\Z", re.ASCII)
-          TOP_KEYS = {"schema_version", "refreshed_at", "products"}
-          PRODUCT_KEYS = {"source", "vendor_url", "support", "releases"}
-
-
-          def fail(msg: str) -> None:
-              raise SystemExit(f"ERROR: {msg}")
-
-
-          def reject_duplicates(pairs: list[tuple[str, object]]) -> dict[str, object]:
-              result: dict[str, object] = {}
-              for key, value in pairs:
-                  if key in result:
-                      raise ValueError(f"duplicate JSON key: {key!r}")
-                  result[key] = value
-              return result
-
-
-          def reject_constant(token: str) -> None:
-              raise ValueError(f"invalid JSON constant: {token!r}")
-
-
-          def validate_https_url(value: object, label: str) -> None:
-              if not isinstance(value, str):
-                  fail(f"{label} must be a string")
-              if not value.startswith("https://") or len(value) <= len("https://"):
-                  fail(f"{label} must start with https:// and be non-empty after scheme")
-              if any(ch.isspace() or ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in value):
-                  fail(f"{label} contains whitespace or control characters")
-
-
-          def validate_rfc3339(value: object) -> None:
-              if not isinstance(value, str):
-                  fail("refreshed_at must be a string")
-              match = RFC3339_RE.match(value)
-              if match is None:
-                  fail(f"refreshed_at is not strict RFC3339: {value!r}")
-              if match.group(4) is not None:
-                  tz_hours = int(match.group(5))
-                  tz_minutes = int(match.group(6))
-                  if tz_hours > 23 or tz_minutes > 59:
-                      fail(f"refreshed_at has out-of-range timezone offset: {value!r}")
-              tz = "+00:00" if match.group(3) == "Z" else match.group(3)
-              frac = f".{match.group(2)[:6]:0<6}" if match.group(2) else ""
-              try:
-                  datetime.fromisoformat(f"{match.group(1)}{frac}{tz}")
-              except ValueError as exc:
-                  fail(f"refreshed_at is not a valid calendar date/time: {exc}")
-
-
-          def validate_snapshot(raw: bytes) -> None:
-              try:
-                  text = raw.decode("utf-8")
-              except UnicodeDecodeError as exc:
-                  fail(f"artifact is not valid UTF-8: {exc}")
-              try:
-                  data = json.loads(
-                      text,
-                      object_pairs_hook=reject_duplicates,
-                      parse_constant=reject_constant,
-                  )
-              except (json.JSONDecodeError, ValueError) as exc:
-                  fail(f"invalid lifecycle JSON: {exc}")
-
-              if not isinstance(data, dict) or set(data.keys()) != TOP_KEYS:
-                  fail("top-level JSON must be an object with exact keys: schema_version, refreshed_at, products")
-
-              schema_version = data["schema_version"]
-              if type(schema_version) is not int or schema_version != 2:
-                  fail(f"schema_version must be integer 2, got {schema_version!r}")
-
-              validate_rfc3339(data["refreshed_at"])
-
-              products = data["products"]
-              if not isinstance(products, dict) or not products:
-                  fail("products must be a non-empty object")
-
-              for product_name, product in products.items():
-                  if not isinstance(product_name, str) or not product_name:
-                      fail("product name must be a non-empty string")
-                  if not isinstance(product, dict) or set(product.keys()) != PRODUCT_KEYS:
-                      fail(f"product {product_name!r} must have exact keys: source, vendor_url, support, releases")
-
-                  validate_https_url(product["source"], f"products[{product_name!r}].source")
-                  validate_https_url(product["vendor_url"], f"products[{product_name!r}].vendor_url")
-
-                  support = product["support"]
-                  if not isinstance(support, str) or not support:
-                      fail(f"products[{product_name!r}].support must be a non-empty string")
-
-                  releases = product["releases"]
-                  if not isinstance(releases, dict) or not releases:
-                      fail(f"products[{product_name!r}].releases must be a non-empty object")
-
-                  for version, cutoff in releases.items():
-                      if not isinstance(version, str) or not version:
-                          fail(f"products[{product_name!r}] has empty release version key")
-                      if cutoff is not None:
-                          if not isinstance(cutoff, str) or DATE_RE.match(cutoff) is None:
-                              fail(f"products[{product_name!r}].releases[{version!r}] is not YYYY-MM-DD: {cutoff!r}")
-                          try:
-                              datetime.strptime(cutoff, "%Y-%m-%d")
-                          except ValueError as exc:
-                              fail(f"products[{product_name!r}].releases[{version!r}] invalid calendar date: {exc}")
-
-
-          def read_artifact() -> bytes:
-              runner_temp = os.environ.get("RUNNER_TEMP", "")
-              if not runner_temp:
-                  fail("RUNNER_TEMP is unset or empty")
-
-              artifact_dir = Path(runner_temp) / "os-lifecycle"
-              try:
-                  dir_st = os.lstat(artifact_dir)
-              except OSError as exc:
-                  fail(f"cannot stat artifact directory {artifact_dir}: {exc}")
-              if not stat.S_ISDIR(dir_st.st_mode):
-                  fail(f"artifact directory is not a real non-symlink directory: {artifact_dir}")
-
-              entries = os.listdir(artifact_dir)
-              if entries != ["lifecycle.json"]:
-                  fail(f"artifact directory must contain exactly ['lifecycle.json'], found {sorted(entries)!r}")
-
-              artifact_file = artifact_dir / "lifecycle.json"
-              try:
-                  file_st = os.lstat(artifact_file)
-              except OSError as exc:
-                  fail(f"cannot stat artifact file {artifact_file}: {exc}")
-              if not stat.S_ISREG(file_st.st_mode):
-                  fail(f"artifact file is not a regular non-symlink file: {artifact_file}")
-              if file_st.st_size > MAX_BYTES:
-                  fail(f"artifact file exceeds {MAX_BYTES} bytes ({file_st.st_size} bytes)")
-
-              flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-              fd = os.open(artifact_file, flags)
-              try:
-                  fd_st = os.fstat(fd)
-                  if not stat.S_ISREG(fd_st.st_mode):
-                      fail("opened artifact descriptor is not a regular file")
-                  with os.fdopen(fd, "rb") as handle:
-                      fd = -1
-                      raw = handle.read(MAX_BYTES + 1)
-              finally:
-                  if fd >= 0:
-                      os.close(fd)
-
-              if len(raw) > MAX_BYTES:
-                  fail(f"artifact file exceeds {MAX_BYTES} bytes")
-              return raw
-
-
-          def apply_snapshot(raw: bytes) -> None:
-              current = Path.cwd()
-              for part in ("pkg", "plugins", "oseol", "data"):
-                  current = current / part
-                  try:
-                      part_st = os.lstat(current)
-                  except OSError as exc:
-                      fail(f"cannot stat workspace component {current}: {exc}")
-                  if not stat.S_ISDIR(part_st.st_mode):
-                      fail(f"workspace component is not a real non-symlink directory: {current}")
-
-              target = current / "lifecycle.json"
-              try:
-                  target_st = os.lstat(target)
-              except FileNotFoundError:
-                  target_st = None
-              if target_st is not None and not stat.S_ISREG(target_st.st_mode):
-                  fail(f"workspace target is not a regular non-symlink file: {target}")
-
-              tmp_path = None
-              try:
-                  with tempfile.NamedTemporaryFile(
-                      mode="wb",
-                      dir=current,
-                      prefix=".lifecycle.json.",
-                      suffix=".tmp",
-                      delete=False,
-                  ) as tmp:
-                      tmp_path = tmp.name
-                      tmp.write(raw)
-                      tmp.flush()
-                      os.fsync(tmp.fileno())
-                  os.chmod(tmp_path, 0o644)
-                  os.replace(tmp_path, target)
-                  tmp_path = None
-              finally:
-                  if tmp_path is not None:
-                      try:
-                          os.unlink(tmp_path)
-                      except FileNotFoundError:
-                          pass
-
-
-          raw_bytes = read_artifact()
-          validate_snapshot(raw_bytes)
-          apply_snapshot(raw_bytes)
-          PY
+          python3 -I scripts/update_lifecycle.py --apply-artifact "${RUNNER_TEMP}/os-lifecycle"
 
       # This action commits ONLY to the bot branch and opens/updates a PR.
       # No push to main, approval, merge, or auto-merge step is permitted here.
