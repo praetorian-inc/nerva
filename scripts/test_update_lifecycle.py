@@ -413,7 +413,7 @@ class ApplyArtifactTests(unittest.TestCase):
         for bad_name in ("", "-bad", "../x", "38\u00e9", "٣٨"):
             with self.subTest(release_name=bad_name):
                 self.assert_rejected(self.snap({"fedora": self.product(releases={"38": "2024-06-01", bad_name: "2025-01-01"})}), "Invalid release name")
-        for bad_cutoff, pat in (("2026-02-30", "out of range"), ("2026-1-1", "YYYY-MM-DD"),
+        for bad_cutoff, pat in (("2026-02-30", r"day.*range"), ("2026-1-1", "YYYY-MM-DD"),
                                 ("٢٠٢٦-٠١-٠١", "YYYY-MM-DD"), (True, "YYYY-MM-DD"), (20260101, "YYYY-MM-DD")):
             with self.subTest(cutoff=bad_cutoff):
                 self.assert_rejected(self.snap({"fedora": self.product(releases={"38": bad_cutoff})}), pat)
