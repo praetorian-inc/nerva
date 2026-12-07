@@ -140,4 +140,7 @@ func TestMongoDBTLSPluginMetadata(t *testing.T) {
 	if !tlsP.PortPriority(27017) || tlsP.PortPriority(27018) {
 		t.Errorf("PortPriority should match 27017 only")
 	}
+	if tlsP.Priority() <= 1 {
+		t.Errorf("Priority() = %d, want > 1 so the TLS slow lane tries HTTPS first", tlsP.Priority())
+	}
 }

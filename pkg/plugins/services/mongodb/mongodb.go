@@ -1225,6 +1225,7 @@ func (p *MONGODBTLSPlugin) Type() plugins.Protocol {
 	return plugins.TCPTLS
 }
 
+// Runs after HTTPS in the TLS slow lane: MongoDB is client-speaks-first, so the banner pre-read cannot narrow to it (same as REDISTLSPlugin).
 func (p *MONGODBTLSPlugin) Priority() int {
-	return -1
+	return 414
 }
