@@ -316,7 +316,6 @@ def apply_artifact(
     previous: dict | None,
     output_path: Path,
 ) -> dict:
-    validate_target_path(output_path)
     raw = read_artifact(artifact_dir)
     snapshot = validate_snapshot_artifact(raw, sources, previous)
     write_snapshot(output_path, snapshot)
@@ -353,65 +352,46 @@ def validate_previous(previous, snapshot):
                 raise ValueError(f"Upstream lost date {product}/{release}; review manually")
 
 
-def _target_walk_base(candidate: Path) -> Path | None:
-    bases = [ROOT]
-    resolved_root = ROOT.resolve()
-    if resolved_root != ROOT:
-        bases.append(resolved_root)
-    temp_root = Path(tempfile.gettempdir())
-    bases.append(temp_root)
-    resolved_temp = temp_root.resolve()
-    if resolved_temp != temp_root:
-        bases.append(resolved_temp)
-    for base in bases:
-        try:
-            candidate.parent.relative_to(base)
-            return base
-        except ValueError:
-            continue
-    return None
-
-
 def validate_target_path(path: Path) -> None:
     target = Path(path)
     if ".." in target.parts:
         raise ValueError(f"Target path must not contain '..': {target}")
 
-    candidate = target if target.is_absolute() else Path.cwd().resolve() / target
-    base = _target_walk_base(candidate)
-    if base is not None:
-        current = base
-        for part in candidate.parent.relative_to(base).parts:
-            current = current / part
-            try:
-                part_st = os.lstat(current)
-            except FileNotFoundError:
-                break
-            except OSError as exc:
-                raise ValueError(f"Cannot stat target directory component {current}: {exc}") from exc
-            if stat.S_ISLNK(part_st.st_mode) or not stat.S_ISDIR(part_st.st_mode):
-                raise ValueError(
-                    f"Target directory component is not a real non-symlink directory: {current}"
-                )
-
     try:
-        parent_st = os.lstat(target.parent)
-    except FileNotFoundError:
-        parent_st = None
+        target_st = os.lstat(target)
+    except (FileNotFoundError, NotADirectoryError):
+        target_st = None
     except OSError as exc:
-        raise ValueError(f"Cannot stat target parent directory {target.parent}: {exc}") from exc
-    if parent_st is not None and (
-        stat.S_ISLNK(parent_st.st_mode) or not stat.S_ISDIR(parent_st.st_mode)
+        raise ValueError(f"Cannot stat target file {target}: {exc}") from exc
+    if target_st is not None and (
+        stat.S_ISLNK(target_st.st_mode) or not stat.S_ISREG(target_st.st_mode)
     ):
-        raise ValueError(f"Target parent is not a real non-symlink directory: {target.parent}")
+        raise ValueError(f"Target path is not a regular non-symlink file: {target}")
 
-    if os.path.lexists(target):
-        try:
-            target_st = os.lstat(target)
-        except OSError as exc:
-            raise ValueError(f"Cannot stat target file {target}: {exc}") from exc
-        if stat.S_ISLNK(target_st.st_mode) or not stat.S_ISREG(target_st.st_mode):
-            raise ValueError(f"Target path is not a regular non-symlink file: {target}")
+    existing = Path(os.path.abspath(target.parent))
+    while not os.path.lexists(existing) and existing != existing.parent:
+        existing = existing.parent
+    try:
+        parent_st = os.lstat(existing)
+    except OSError as exc:
+        raise ValueError(f"Cannot stat target parent directory {existing}: {exc}") from exc
+    if stat.S_ISLNK(parent_st.st_mode) or not stat.S_ISDIR(parent_st.st_mode):
+        raise ValueError(f"Target parent is not a real non-symlink directory: {existing}")
+
+    tmp_root = Path(tempfile.gettempdir())
+    expected = (
+        tmp_root.resolve() / existing.relative_to(tmp_root)
+        if existing.is_relative_to(tmp_root)
+        else existing
+    )
+    try:
+        resolved = existing.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"Cannot resolve target parent directory {existing}: {exc}") from exc
+    if resolved != expected:
+        raise ValueError(
+            f"Target parent resolves through a symlink (must be a real non-symlink directory): {existing}"
+        )
 
 
 def write_snapshot(path, snapshot):
