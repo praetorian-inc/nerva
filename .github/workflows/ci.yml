@@ -35,7 +35,7 @@ jobs:
       - run: python3 -m unittest discover -s scripts -p 'test_update_lifecycle.py'
 
   ci:
-    uses: praetorian-inc/public-workflows/.github/workflows/go-ci.yml@0c602372f3d0d038912dd08e159ecc83954a4995  # v2.9.3
+    uses: praetorian-inc/public-workflows/.github/workflows/go-ci.yml@a66c7d1a1e70762d840252cbfd1a025bf41cff7e  # v2.22.2
     permissions:
       contents: read
     with:
