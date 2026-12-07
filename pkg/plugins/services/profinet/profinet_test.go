@@ -16,8 +16,10 @@ package profinet
 
 import (
 	"encoding/binary"
+	"encoding/hex"
 	"net"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -40,7 +42,7 @@ func TestPROFINETType(t *testing.T) {
 	t.Parallel()
 
 	p := &PROFINETPlugin{}
-	assert.Equal(t, plugins.TCP, p.Type())
+	assert.Equal(t, plugins.UDP, p.Type())
 }
 
 // TestPROFINETPriority tests plugin priority
@@ -61,14 +63,14 @@ func TestPROFINETPortPriority(t *testing.T) {
 		expected bool
 	}{
 		{
-			name:     "port 34962 (RT_UNICAST) returns true",
+			name:     "port 34962 (RT_UNICAST) returns false",
 			port:     34962,
-			expected: true,
+			expected: false,
 		},
 		{
-			name:     "port 34963 (RT_MULTICAST) returns true",
+			name:     "port 34963 (RT_MULTICAST) returns false",
 			port:     34963,
-			expected: true,
+			expected: false,
 		},
 		{
 			name:     "port 34964 (CONTEXT_MGR) returns true",
@@ -109,9 +111,57 @@ func TestPROFINETPortPriority(t *testing.T) {
 	}
 }
 
+// Replies captured from the rt-labs p-net v0.2.0 sample device (docker, UDP 34964).
+// pnetEPMResponseHex answers the probe (sequence number 0) with one entry and its annotation.
+const pnetEPMResponseHex = "0402280010000000000000000000000000000000000000000883afe11f5dc91191a408002b14a0fabce3e666f0d2e7cfe366bddc99ed6db00000000003000000000000000200ffffffffd80000000000000000004ac5000000000010800cce6462cd80b80100000001000000000000000100000000000000000000000000000000000000030000000000000040000000502d4e65742053616d706c65204170706c69636174696f6e20203132333435204162636465666768696a6b2020202020202020332056202030202032202030004b0000004b000000050013000d0883afe11f5dc91191a408002b14a0fa03000200000013000d045d888aeb1cc9119fe808002b10486002000200000001000a02000000010008020088940100090400000000000000000000"
+
+// pnetNotRegisteredHex answers a lookup with a non-zero sequence number: a valid EPM reply with no entries.
+const pnetNotRegisteredHex = "0402280010000000000000000000000000000000000000000883afe11f5dc91191a408002b14a0faff2cebf1dd5ca101356dc46a37da492c00000000030000000c0000000200ffffffff280000000000000000000000000000000000000000000000000000000000010000000000000000000000d6a0c916"
+
+// nginxBadRequest is what nginx 1.27 sends back when the probe hits it over TCP.
+const nginxBadRequest = "HTTP/1.1 400 Bad Request\r\nServer: nginx/1.27.5\r\nDate: Mon, 30 Nov 2026 19:41:28 GMT\r\nContent-Type: text/html\r\nContent-Length: 157\r\nConnection: close\r\n\r\n<html>\r\n<head><title>400 Bad Request</title></head>\r\n<body>\r\n<center><h1>400 Bad Request</h1></center>\r\n<hr><center>nginx/1.27.5</center>\r\n</body>\r\n</html>\r\n"
+
+func mustHex(s string) []byte {
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+// epmResponse builds a little-endian EPM lookup reply whose single entry carries annotation.
+func epmResponse(annotation string) []byte {
+	resp := make([]byte, annotationStartOffset+len(annotation)+16)
+	copy(resp, dceRpcEpmLookupRequest[:dceRpcHeaderLen])
+	resp[1] = 0x02
+	binary.LittleEndian.PutUint32(resp[epmNumEntsOffset:], 1)
+	binary.LittleEndian.PutUint32(resp[annotationLenOffset:], uint32(len(annotation)))
+	copy(resp[annotationStartOffset:], annotation)
+	return resp
+}
+
+// bigEndianEPMResponse is epmResponse as a big-endian device would encode it.
+func bigEndianEPMResponse(annotation string) []byte {
+	resp := epmResponse(annotation)
+	resp[4] = 0x00
+	copy(resp[24:40], uuidInOrder(resp[24:40], binary.BigEndian))
+	copy(resp[40:56], uuidInOrder(resp[40:56], binary.BigEndian))
+	binary.BigEndian.PutUint32(resp[epmNumEntsOffset:], 1)
+	binary.BigEndian.PutUint32(resp[annotationLenOffset:], uint32(len(annotation)))
+	return resp
+}
+
 // TestExtractAnnotation tests annotation extraction
 func TestExtractAnnotation(t *testing.T) {
 	t.Parallel()
+
+	withLen := func(size int, annotationLen uint32, text string) []byte {
+		resp := epmResponse("")[:annotationStartOffset]
+		resp = append(resp, make([]byte, size-annotationStartOffset)...)
+		binary.LittleEndian.PutUint32(resp[annotationLenOffset:], annotationLen)
+		copy(resp[annotationStartOffset:], text)
+		return resp
+	}
 
 	tests := []struct {
 		name     string
@@ -119,98 +169,53 @@ func TestExtractAnnotation(t *testing.T) {
 		expected string
 	}{
 		{
-			name: "valid annotation with Siemens device",
-			response: func() []byte {
-				// Create a valid PROFINET response (>200 bytes) with annotation
-				response := make([]byte, 300)
-				// Fill first 169 bytes with dummy data
-				for i := 0; i < 169; i++ {
-					response[i] = 0x00
-				}
-				// Set annotation length at offset 169 (4 bytes, little-endian)
-				annotationText := "Siemens SCALANCE X308-2"
-				annotationLen := uint32(len(annotationText))
-				binary.LittleEndian.PutUint32(response[169:173], annotationLen)
-				// Copy annotation text starting at byte 173
-				copy(response[173:], []byte(annotationText))
-				return response
-			}(),
+			name:     "p-net device",
+			response: mustHex(pnetEPMResponseHex),
+			expected: "P-Net Sample Application  12345 Abcdefghijk        3 V  0  2  0",
+		},
+		{
+			name:     "valid annotation with Siemens device",
+			response: epmResponse("Siemens SCALANCE X308-2"),
 			expected: "Siemens SCALANCE X308-2",
 		},
 		{
-			name:     "response too short (< 173 bytes)",
-			response: make([]byte, 150),
+			name:     "big-endian reply",
+			response: bigEndianEPMResponse("Siemens SCALANCE X308-2"),
+			expected: "Siemens SCALANCE X308-2",
+		},
+		{
+			name:     "no entries",
+			response: mustHex(pnetNotRegisteredHex),
 			expected: "",
 		},
 		{
-			name: "annotation length is zero",
-			response: func() []byte {
-				response := make([]byte, 200)
-				// Set annotation length to 0 at offset 169
-				binary.LittleEndian.PutUint32(response[169:173], 0)
-				return response
-			}(),
+			name:     "response too short",
+			response: make([]byte, 120),
 			expected: "",
 		},
 		{
-			name: "annotation length exceeds limit (> 1024)",
-			response: func() []byte {
-				response := make([]byte, 200)
-				// Set annotation length to 2000 (exceeds 1024 limit)
-				binary.LittleEndian.PutUint32(response[169:173], 2000)
-				return response
-			}(),
+			name:     "annotation length is zero",
+			response: withLen(200, 0, ""),
 			expected: "",
 		},
 		{
-			name: "annotation length exceeds buffer bounds (uint32 overflow protection)",
-			response: func() []byte {
-				response := make([]byte, 200)
-				// Remaining buffer after offset 173 is only 27 bytes (200-173)
-				// Set annotation length to 1000 which exceeds remaining buffer
-				// This tests protection against uint32→int overflow on 32-bit systems
-				binary.LittleEndian.PutUint32(response[169:173], 1000)
-				copy(response[173:], []byte("Short"))
-				return response
-			}(),
+			name:     "annotation length exceeds limit (> 1024)",
+			response: withLen(2000, 2000, "Siemens"),
 			expected: "",
 		},
 		{
-			name: "annotation length exceeds response size",
-			response: func() []byte {
-				response := make([]byte, 200)
-				// Set annotation length to 100 but response only has 27 bytes after offset 173
-				// With bounds validation fix, this is now rejected to prevent overflow
-				binary.LittleEndian.PutUint32(response[169:173], 100)
-				copy(response[173:], []byte("Short text"))
-				return response
-			}(),
-			expected: "", // Changed from "Short text" - now properly rejects invalid lengths
+			name:     "annotation length exceeds response size",
+			response: withLen(200, 100, "Short text"),
+			expected: "",
 		},
 		{
-			name: "annotation with null terminator",
-			response: func() []byte {
-				response := make([]byte, 250)
-				// Set annotation with null terminator in the middle
-				annotationText := "Siemens\x00Extra"
-				annotationLen := uint32(len(annotationText))
-				binary.LittleEndian.PutUint32(response[169:173], annotationLen)
-				copy(response[173:], []byte(annotationText))
-				return response
-			}(),
+			name:     "annotation with null terminator",
+			response: epmResponse("Siemens\x00Extra"),
 			expected: "Siemens",
 		},
 		{
-			name: "annotation with non-printable characters",
-			response: func() []byte {
-				response := make([]byte, 250)
-				// Include non-printable characters (ASCII < 32 or >= 127)
-				annotationText := "Siemens\x01\x02\x03Device\x7F\x80"
-				annotationLen := uint32(len(annotationText))
-				binary.LittleEndian.PutUint32(response[169:173], annotationLen)
-				copy(response[173:], []byte(annotationText))
-				return response
-			}(),
+			name:     "annotation with non-printable characters",
+			response: epmResponse("Siemens\x01\x02\x03Device\x7F\x80"),
 			expected: "SiemensDevice",
 		},
 	}
@@ -341,193 +346,124 @@ func TestParseAnnotation(t *testing.T) {
 	}
 }
 
-// TestPROFINETValidResponse tests detection with valid DCE/RPC EPM response
-func TestPROFINETValidResponse(t *testing.T) {
-	t.Parallel()
-
-	p := &PROFINETPlugin{}
-
-	// Create pipe for mock connection
+// runPlugin answers the plugin's probe with respond(probe) over a pipe.
+func runPlugin(t *testing.T, respond func(probe []byte) []byte) (*plugins.Service, error) {
+	t.Helper()
 	server, client := net.Pipe()
+	go func() {
+		defer func() { _ = server.Close() }()
+		buf := make([]byte, 512)
+		n, err := server.Read(buf)
+		if err != nil {
+			return
+		}
+		if resp := respond(buf[:n]); len(resp) > 0 {
+			_, _ = server.Write(resp)
+		}
+	}()
+	target := plugins.Target{Host: "127.0.0.1", Address: netip.MustParseAddrPort("127.0.0.1:34964")}
+	return (&PROFINETPlugin{}).Run(client, 2*time.Second, target)
+}
 
-	// Prepare valid PROFINET response (>200 bytes) with annotation
-	response := make([]byte, 300)
-	// Fill with valid DCE/RPC response structure
-	for i := 0; i < 169; i++ {
-		response[i] = 0x00
+// echoActivity answers with resp, carrying the probe's activity UUID in resp's byte order as a device does.
+func echoActivity(resp []byte) func([]byte) []byte {
+	return func(probe []byte) []byte {
+		out := slices.Clone(resp)
+		copy(out[40:56], uuidInOrder(probe[40:56], byteOrder(out)))
+		return out
 	}
-	// Add annotation at offset 169
-	annotationText := "Siemens SCALANCE X308-2"
-	annotationLen := uint32(len(annotationText))
-	binary.LittleEndian.PutUint32(response[169:173], annotationLen)
-	copy(response[173:], []byte(annotationText))
-
-	// Write response in background
-	go func() {
-		// Read probe first (discard it)
-		buf := make([]byte, 256)
-		_, err := server.Read(buf)
-		if err != nil {
-			return
-		}
-		// Send response
-		_, _ = server.Write(response)
-		_ = server.Close()
-	}()
-
-	addr := netip.MustParseAddrPort("127.0.0.1:34962")
-	target := plugins.Target{Host: "127.0.0.1", Address: addr}
-	result, err := p.Run(client, 5*time.Second, target)
-
-	require.NoError(t, err)
-	require.NotNil(t, result)
-
-	// Check metadata
-	meta := result.Metadata()
-	profinetMeta, ok := meta.(plugins.ServicePROFINET)
-	require.True(t, ok, "metadata should be ServicePROFINET type")
-	assert.Equal(t, "Siemens", profinetMeta.DeviceName)
-	assert.Equal(t, "SCALANCE X308", profinetMeta.DeviceType) // Regex \w+ stops at hyphen
-	assert.Equal(t, "siemens", profinetMeta.Vendor)
-	assert.NotEmpty(t, profinetMeta.CPEs)
 }
 
-// TestPROFINETShortResponse tests rejection of too-short responses
-func TestPROFINETShortResponse(t *testing.T) {
-	t.Parallel()
-
-	p := &PROFINETPlugin{}
-
-	// Create pipe for mock connection
-	server, client := net.Pipe()
-
-	// Prepare short response (< 200 bytes)
-	response := make([]byte, 150)
-
-	// Write response in background
-	go func() {
-		// Read probe first (discard it)
-		buf := make([]byte, 256)
-		_, err := server.Read(buf)
-		if err != nil {
-			return
-		}
-		// Send short response
-		_, _ = server.Write(response)
-		server.Close()
-	}()
-
-	addr := netip.MustParseAddrPort("127.0.0.1:34962")
-	target := plugins.Target{Host: "127.0.0.1", Address: addr}
-	result, err := p.Run(client, 5*time.Second, target)
-
-	// Should return nil service (response too short)
-	if err != nil {
-		return // error is acceptable
-	}
-	require.Nil(t, result, "short response should not detect PROFINET")
-}
-
-// TestPROFINETNoAnnotation tests response without annotation
-func TestPROFINETNoAnnotation(t *testing.T) {
-	t.Parallel()
-
-	p := &PROFINETPlugin{}
-
-	// Create pipe for mock connection
-	server, client := net.Pipe()
-
-	// Prepare valid length response (>200 bytes) but no valid annotation
-	response := make([]byte, 250)
-	// Set annotation length to 0 at offset 169
-	binary.LittleEndian.PutUint32(response[169:173], 0)
-
-	// Write response in background
-	go func() {
-		// Read probe first (discard it)
-		buf := make([]byte, 256)
-		_, err := server.Read(buf)
-		if err != nil {
-			return
-		}
-		// Send response
-		_, _ = server.Write(response)
-		_ = server.Close()
-	}()
-
-	addr := netip.MustParseAddrPort("127.0.0.1:34962")
-	target := plugins.Target{Host: "127.0.0.1", Address: addr}
-	result, err := p.Run(client, 5*time.Second, target)
-
-	require.NoError(t, err)
-	require.NotNil(t, result, "valid DCE/RPC response should detect PROFINET even without annotation")
-
-	// Check metadata (should be empty ServicePROFINET)
-	meta := result.Metadata()
-	profinetMeta, ok := meta.(plugins.ServicePROFINET)
-	require.True(t, ok, "metadata should be ServicePROFINET type")
-	assert.Empty(t, profinetMeta.DeviceName)
-	assert.Empty(t, profinetMeta.DeviceType)
-	assert.Empty(t, profinetMeta.Vendor)
-	assert.Empty(t, profinetMeta.CPEs)
-}
-
-// TestPROFINETInvalidResponse tests invalid responses
-func TestPROFINETInvalidResponse(t *testing.T) {
+// TestPROFINETDetects tests detection of valid DCE/RPC EPM responses
+func TestPROFINETDetects(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
 		name     string
 		response []byte
+		expected plugins.ServicePROFINET
 	}{
 		{
-			name:     "empty response",
-			response: []byte{},
+			name:     "p-net device",
+			response: mustHex(pnetEPMResponseHex),
+			expected: plugins.ServicePROFINET{DeviceName: "P-Net"},
 		},
 		{
-			name:     "very short response",
-			response: []byte{0x01, 0x02, 0x03},
+			name:     "p-net device without entries",
+			response: mustHex(pnetNotRegisteredHex),
+			expected: plugins.ServicePROFINET{},
 		},
 		{
-			name:     "response at boundary (199 bytes)",
-			response: make([]byte, 199),
+			name:     "Siemens device",
+			response: epmResponse("Siemens SCALANCE X308-2"),
+			expected: plugins.ServicePROFINET{
+				DeviceName: "Siemens",
+				DeviceType: "SCALANCE X308", // Regex \w+ stops at hyphen
+				Vendor:     "siemens",
+				CPEs:       []string{"cpe:2.3:h:siemens:scalance_x308:*:*:*:*:*:*:*:*"},
+			},
+		},
+		{
+			name:     "big-endian device",
+			response: bigEndianEPMResponse("Siemens SCALANCE X308-2"),
+			expected: plugins.ServicePROFINET{
+				DeviceName: "Siemens",
+				DeviceType: "SCALANCE X308",
+				Vendor:     "siemens",
+				CPEs:       []string{"cpe:2.3:h:siemens:scalance_x308:*:*:*:*:*:*:*:*"},
+			},
 		},
 	}
-
-	p := &PROFINETPlugin{}
 
 	for _, tc := range tests {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			result, err := runPlugin(t, echoActivity(tc.response))
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			assert.Equal(t, "udp", result.Transport)
+			assert.Equal(t, tc.expected, result.Metadata())
+		})
+	}
+}
 
-			// Create pipe for mock connection
-			server, client := net.Pipe()
+// TestPROFINETRejects tests that non-PROFINET replies are not detected
+func TestPROFINETRejects(t *testing.T) {
+	t.Parallel()
 
-			// Write response in background
-			go func() {
-				// Read probe first (discard it)
-				buf := make([]byte, 256)
-				_, err := server.Read(buf)
-				if err != nil {
-					return
-				}
-				// Send response
-				if len(tc.response) > 0 {
-					_, _ = server.Write(tc.response)
-				}
-				server.Close()
-			}()
+	fixed := func(resp []byte) func([]byte) []byte { return func([]byte) []byte { return resp } }
+	modified := func(edit func(resp []byte)) func([]byte) []byte {
+		return func(probe []byte) []byte {
+			resp := echoActivity(epmResponse("Siemens SCALANCE X308-2"))(probe)
+			edit(resp)
+			return resp
+		}
+	}
 
-			addr := netip.MustParseAddrPort("127.0.0.1:34962")
-			target := plugins.Target{Host: "127.0.0.1", Address: addr}
-			result, err := p.Run(client, 5*time.Second, target)
+	tests := []struct {
+		name    string
+		respond func(probe []byte) []byte
+	}{
+		{name: "empty response", respond: fixed(nil)},
+		{name: "very short response", respond: fixed([]byte{0x01, 0x02, 0x03})},
+		{name: "300 zero bytes", respond: fixed(make([]byte, 300))},
+		{name: "nginx 400 Bad Request", respond: fixed([]byte(nginxBadRequest))},
+		{name: "DCE/RPC reject packet", respond: modified(func(r []byte) { r[1] = 0x06 })},
+		{name: "DCE/RPC version 5", respond: modified(func(r []byte) { r[0] = 0x05 })},
+		{name: "other interface UUID", respond: modified(func(r []byte) { r[24] ^= 0xff })},
+		{name: "activity UUID not echoed", respond: modified(func(r []byte) { r[40] ^= 0xff })},
+	}
 
-			// Should either error or return nil
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			result, err := runPlugin(t, tc.respond)
 			if err != nil {
 				return // error is acceptable
 			}
-			require.Nil(t, result, "invalid response should not detect PROFINET")
+			require.Nil(t, result, "non-PROFINET response should not detect PROFINET")
 		})
 	}
 }
