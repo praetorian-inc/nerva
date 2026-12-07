@@ -35,6 +35,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/praetorian-inc/nerva/pkg/plugins"
+	utils "github.com/praetorian-inc/nerva/pkg/plugins/pluginutils"
 	"github.com/praetorian-inc/nerva/pkg/test"
 )
 
@@ -430,4 +431,81 @@ func TestRecvTDSResponseConcatenatesPackets(t *testing.T) {
 	resp, err := recvTDSResponse(client, 2*time.Second)
 	require.NoError(t, err)
 	require.True(t, hasLoginAck(resp), "concatenated packets must yield LOGINACK")
+}
+
+// detectMSSQLWithReply runs DetectMSSQL against a server that reads the
+// pre-login request and answers with reply.
+func detectMSSQLWithReply(t *testing.T, reply []byte) (Data, error) {
+	t.Helper()
+	client, server := net.Pipe()
+	defer client.Close()
+
+	go func() {
+		defer server.Close()
+		if err := readMockTDSPacket(server); err != nil {
+			return
+		}
+		_, _ = server.Write(reply)
+	}()
+
+	var (
+		data Data
+		err  error
+	)
+	require.NotPanics(t, func() {
+		data, _, err = DetectMSSQL(client, 2*time.Second)
+	})
+	return data, err
+}
+
+func TestDetectMSSQLMalformedPreloginResponse(t *testing.T) {
+	tests := []struct {
+		name  string
+		reply []byte
+	}{
+		{
+			name:  "header with no option tokens",
+			reply: []byte{0x04, 0x01, 0x00, 0x08, 0x00, 0x00, 0x01, 0x00},
+		},
+		{
+			name: "truncated option token",
+			reply: []byte{
+				0x04, 0x01, 0x00, 0x0B, 0x00, 0x00, 0x01, 0x00,
+				0x00, 0x00, 0x1F,
+			},
+		},
+		{
+			name: "option list without terminator",
+			reply: []byte{
+				0x04, 0x01, 0x00, 0x0D, 0x00, 0x00, 0x01, 0x00,
+				0x00, 0x00, 0x05, 0x00, 0x00,
+			},
+		},
+		{
+			name: "VERSION data runs past the reply",
+			reply: []byte{
+				0x04, 0x01, 0x00, 0x11, 0x00, 0x00, 0x01, 0x00,
+				0x00, 0x00, 0x06, 0x00, 0x06,
+				0xFF,
+				0x0F, 0x00, 0x07,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data, err := detectMSSQLWithReply(t, tt.reply)
+			require.Error(t, err)
+			var invalid *utils.InvalidResponseErrorInfo
+			assert.ErrorAs(t, err, &invalid)
+			assert.Empty(t, data.Version)
+		})
+	}
+}
+
+func TestDetectMSSQLValidPreloginResponse(t *testing.T) {
+	data, err := detectMSSQLWithReply(t, buildMockPreloginResponse(0x02))
+	require.NoError(t, err)
+	assert.Equal(t, "15.0.2000", strings.TrimSpace(data.Version))
+	assert.Equal(t, byte(0x02), data.Encryption)
 }
