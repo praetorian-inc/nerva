@@ -152,3 +152,39 @@ func TestListservFingerprinters_RegisteredProbes(t *testing.T) {
 	assert.Equal(t, "/scripts/wa.exe?DEBUG-SHOW-VERSION", probes["listserv-wa-scripts"])
 	assert.Equal(t, "/cgi-bin/wa?DEBUG-SHOW-VERSION", probes["listserv-wa-cgi"])
 }
+
+func TestListservWAProbe_OldWAVersionNotProductVersion(t *testing.T) {
+	fp := &ListservWAScriptsFingerprinter{}
+	body := "WA version 2.3.42<br>Build date: 1 Mar 2007 (32-bit)<br>lists.example.test"
+	resp := newStatusResp(http.StatusOK, "text/html", body)
+	result, err := fp.Fingerprint(resp, []byte(body))
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.Equal(t, "listserv", result.Technology)
+	assert.Equal(t, "", result.Version)
+	require.NotEmpty(t, result.CPEs)
+	assert.Equal(t, "cpe:2.3:a:lsoft:listserv:*:*:*:*:*:*:*:*", result.CPEs[0])
+	assert.Equal(t, "2.3.42", result.Metadata["wa_version"])
+	assert.Equal(t, "1 Mar 2007", result.Metadata["build_date"])
+}
+
+func TestListservWAProbe_Version16IsProductVersion(t *testing.T) {
+	fp := &ListservWAScriptsFingerprinter{}
+	body := "WA version 16.0<br>Build date: 2 Jan 2018 (64-bit)<br>lists.example.test"
+	resp := newStatusResp(http.StatusOK, "text/html", body)
+	result, err := fp.Fingerprint(resp, []byte(body))
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.Equal(t, "16.0", result.Version)
+	require.NotEmpty(t, result.CPEs)
+	assert.Equal(t, "cpe:2.3:a:lsoft:listserv:16.0:*:*:*:*:*:*:*", result.CPEs[0])
+}
+
+func TestListservWebFingerprinter_RejectsOWAVersion(t *testing.T) {
+	fp := &ListservWebFingerprinter{}
+	body := `<html><body>OWA version 15.2<br>Build date: 6 May 2026 (64-bit)<br>mail.example.test</body></html>`
+	resp := newStatusResp(http.StatusOK, "text/html", body)
+	result, err := fp.Fingerprint(resp, []byte(body))
+	require.NoError(t, err)
+	assert.Nil(t, result)
+}

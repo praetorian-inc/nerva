@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -32,8 +33,9 @@ import (
 // The scanned page is matched passively (Powered by LISTSERV, the menu logo,
 // or that version page). Two active probes request the version page on the
 // default CGI paths and store the WA version, build date, and arch as metadata.
-// The product version (17.5) is the CPE version; the build date stays metadata
-// because several builds share one product version.
+// A WA version with major >= 16 (e.g. 17.5) is the product and CPE version;
+// older releases number WA separately, so their CPE version is a wildcard. The
+// build date stays metadata because several builds share one product version.
 
 const listservTechnology = "listserv"
 
@@ -43,7 +45,7 @@ var (
 		regexp.MustCompile(`(?i)LISTSERV email list manager`),
 		regexp.MustCompile(`(?i)\bid=["']menu-listserv["']`),
 	}
-	listservWAVersionPattern = regexp.MustCompile(`(?i)WA version:?\s*([0-9]+(?:\.[0-9]+){0,3})\b`)
+	listservWAVersionPattern = regexp.MustCompile(`(?i)\bWA version:?\s*([0-9]+(?:\.[0-9]+){0,3})\b`)
 	listservBuildDatePattern = regexp.MustCompile(`(?i)Build date:\s*([0-9]{1,2}\s+[A-Za-z]+\s+[0-9]{4})`)
 	listservArchPattern      = regexp.MustCompile(`(?i)\((32-bit|64-bit)\)`)
 	listservHostPattern      = regexp.MustCompile(`(?i)Build date:\s*[0-9]{1,2}\s+[A-Za-z]+\s+[0-9]{4}\s*\((?:32|64)-bit\)(?:\s|<br\s*/?>|\r|\n)+([A-Za-z0-9][A-Za-z0-9.-]{0,252})`)
@@ -196,12 +198,26 @@ func buildListservResult(page listservDebugPage, method, debugPath string) *Fing
 	if debugPath != "" {
 		meta["debug_path"] = debugPath
 	}
+	version := listservProductVersion(page.version)
 	return &FingerprintResult{
 		Technology: listservTechnology,
-		Version:    page.version,
-		CPEs:       []string{buildListservCPE(page.version)},
+		Version:    version,
+		CPEs:       []string{buildListservCPE(version)},
 		Metadata:   meta,
 	}
+}
+
+// listservProductVersion returns waVersion when it is also the LISTSERV
+// product version, else "". Older releases numbered the WA interface
+// separately (LISTSERV 14.5 can report WA version 2.3.42); 16 is the first
+// release known to report the product version as the WA version.
+func listservProductVersion(waVersion string) string {
+	major, _, _ := strings.Cut(waVersion, ".")
+	n, err := strconv.Atoi(major)
+	if err != nil || n < 16 {
+		return ""
+	}
+	return waVersion
 }
 
 func buildListservCPE(version string) string {
