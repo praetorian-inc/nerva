@@ -118,6 +118,7 @@ func TestExchangeFingerprinter_Fingerprint_Valid(t *testing.T) {
 		wantIISVersion   string
 		wantASPNET       string
 		wantEdition      string
+		wantSource       string
 	}{
 		{
 			name: "Full Exchange 2019 response (15.2.1544.11)",
@@ -132,6 +133,7 @@ func TestExchangeFingerprinter_Fingerprint_Valid(t *testing.T) {
 			wantIISVersion: "Microsoft-IIS/10.0",
 			wantASPNET:     "4.0.30319",
 			wantEdition:    "Exchange Server 2019",
+			wantSource:     "header",
 		},
 		{
 			name: "Exchange 2016 response (15.1.2507.6)",
@@ -142,6 +144,7 @@ func TestExchangeFingerprinter_Fingerprint_Valid(t *testing.T) {
 			wantVersion:  "15.1.2507.6",
 			wantFEServer: "EX2016-01",
 			wantEdition:  "Exchange Server 2016",
+			wantSource:   "header",
 		},
 		{
 			name: "Exchange 2013 response (15.0.1497.2)",
@@ -150,6 +153,7 @@ func TestExchangeFingerprinter_Fingerprint_Valid(t *testing.T) {
 			},
 			wantVersion: "15.0.1497.2",
 			wantEdition: "Exchange Server 2013",
+			wantSource:  "header",
 		},
 		{
 			name: "Minimal Exchange response (version only)",
@@ -158,6 +162,7 @@ func TestExchangeFingerprinter_Fingerprint_Valid(t *testing.T) {
 			},
 			wantVersion: "15.2.1118.7",
 			wantEdition: "Exchange Server 2019",
+			wantSource:  "header",
 		},
 	}
 
@@ -206,6 +211,10 @@ func TestExchangeFingerprinter_Fingerprint_Valid(t *testing.T) {
 				if edition, ok := result.Metadata["exchange_edition"].(string); !ok || edition != tt.wantEdition {
 					t.Errorf("Metadata[exchange_edition] = %v, want %v", edition, tt.wantEdition)
 				}
+			}
+
+			if src, _ := result.Metadata["version_source"].(string); src != tt.wantSource {
+				t.Errorf("Metadata[version_source] = %q, want %q", src, tt.wantSource)
 			}
 
 			// Check CPE
@@ -541,27 +550,115 @@ func TestExchangeFingerprinter_Fingerprint_LogonPageBuild(t *testing.T) {
 	}
 }
 
-// TestExchangeFingerprinter_Fingerprint_LogonPageWithoutVersion covers a
-// theme-stripped logon page: detection succeeds, version stays wildcard.
-func TestExchangeFingerprinter_Fingerprint_LogonPageWithoutVersion(t *testing.T) {
-	fp := &ExchangeFingerprinter{}
-	body := []byte(`<html><body><form action="/owa/auth.owa" method="POST" name="logonForm"><input name="username"></form></body></html>`)
-	resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}
-	resp.Header.Set("Server", "Microsoft-IIS/7.5")
-	resp.Header.Set("Content-Type", "text/html")
+// TestExchangeFingerprinter_Fingerprint_LogonMarkers covers theme-stripped
+// logon pages that reference no versioned asset path: each marker alternative
+// alone is enough for detection, the version stays wildcard, and the detection
+// path is recorded as detection_method (not version_source).
+func TestExchangeFingerprinter_Fingerprint_LogonMarkers(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+	}{
+		{"owa auth.owa form action", `<form action="/owa/auth.owa" method="POST" name="logonForm">`},
+		{"owalgn class", `<div class="owaLgnBdy">`},
+		{"Outlook Web App title", `<title>Outlook Web App</title>`},
+		{"Exchange Logon heading", `<h1>Exchange Logon</h1>`},
+	}
 
-	result, err := fp.Fingerprint(resp, body)
-	if err != nil {
-		t.Fatalf("Fingerprint() error = %v", err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fp := &ExchangeFingerprinter{}
+			resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}
+			resp.Header.Set("Server", "Microsoft-IIS/10.0")
+			resp.Header.Set("Content-Type", "text/html")
+
+			result, err := fp.Fingerprint(resp, []byte(tt.body))
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			if result.Technology != "exchange_server" {
+				t.Errorf("Technology = %q, want %q", result.Technology, "exchange_server")
+			}
+			if result.Version != "" {
+				t.Errorf("Version = %q, want empty", result.Version)
+			}
+			if len(result.CPEs) == 0 || result.CPEs[0] != "cpe:2.3:a:microsoft:exchange_server:*:*:*:*:*:*:*:*" {
+				t.Errorf("CPE = %v, want wildcard version", result.CPEs)
+			}
+			if method, _ := result.Metadata["detection_method"].(string); method != "logon_markers" {
+				t.Errorf("Metadata[detection_method] = %q, want %q", method, "logon_markers")
+			}
+			if _, ok := result.Metadata["version_source"]; ok {
+				t.Errorf("Metadata[version_source] = %v, want absent (no version)", result.Metadata["version_source"])
+			}
+		})
 	}
-	if result == nil {
-		t.Fatal("Fingerprint() returned nil for OWA logon markup")
+}
+
+// TestExchangeFingerprinter_Fingerprint_LogonMarkersNegative ensures near-miss
+// markup on an IIS page is not mistaken for OWA.
+func TestExchangeFingerprinter_Fingerprint_LogonMarkersNegative(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+	}{
+		{"Outlook without web app", `<p>Outlook</p>`},
+		{"generic logonForm", `<form name="logonForm" action="/login">`},
 	}
-	if result.Version != "" {
-		t.Errorf("Version = %q, want empty", result.Version)
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fp := &ExchangeFingerprinter{}
+			resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}
+			resp.Header.Set("Server", "Microsoft-IIS/10.0")
+			resp.Header.Set("Content-Type", "text/html")
+
+			result, err := fp.Fingerprint(resp, []byte(tt.body))
+			require.NoError(t, err)
+			if result != nil {
+				t.Errorf("Fingerprint() = %+v, want nil", result)
+			}
+		})
 	}
-	if len(result.CPEs) == 0 || result.CPEs[0] != "cpe:2.3:a:microsoft:exchange_server:*:*:*:*:*:*:*:*" {
-		t.Errorf("CPE = %v, want wildcard version", result.CPEs)
+}
+
+// TestExchangeFingerprinter_Fingerprint_HeaderEvidenceBodyVersion covers a
+// header that proves Exchange but supplies no usable version: the build comes
+// from the logon page asset path.
+func TestExchangeFingerprinter_Fingerprint_HeaderEvidenceBodyVersion(t *testing.T) {
+	tests := []struct {
+		name         string
+		header       string
+		value        string
+		wantFEServer string
+	}{
+		{"X-FEServer without X-OWA-Version", "X-FEServer", "MAIL01", "MAIL01"},
+		{"invalid X-OWA-Version", "X-OWA-Version", "not-a-version", ""},
+	}
+
+	body := []byte(`<link href="/owa/auth/15.1.1979/themes/resources/favicon.ico">`)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fp := &ExchangeFingerprinter{}
+			resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}
+			resp.Header.Set("Server", "Microsoft-IIS/10.0")
+			resp.Header.Set("Content-Type", "text/html")
+			resp.Header.Set(tt.header, tt.value)
+
+			result, err := fp.Fingerprint(resp, body)
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			if result.Version != "15.1.1979" {
+				t.Errorf("Version = %q, want %q", result.Version, "15.1.1979")
+			}
+			if src, _ := result.Metadata["version_source"].(string); src != "logon_page" {
+				t.Errorf("Metadata[version_source] = %q, want %q", src, "logon_page")
+			}
+			if tt.wantFEServer != "" {
+				if fe, _ := result.Metadata["fe_server"].(string); fe != tt.wantFEServer {
+					t.Errorf("Metadata[fe_server] = %q, want %q", fe, tt.wantFEServer)
+				}
+			}
+		})
 	}
 }
 
@@ -779,26 +876,6 @@ func TestExchangeFingerprinter_Match_NoServerHeader(t *testing.T) {
 	}
 	if src, _ := result.Metadata["version_source"].(string); src != "logon_page" {
 		t.Errorf("Metadata[version_source] = %q, want %q", src, "logon_page")
-	}
-}
-
-// TestExchangeFingerprinter_Fingerprint_LogonMarkersSource checks that
-// marker-only detection (no versioned paths) is labelled as such.
-func TestExchangeFingerprinter_Fingerprint_LogonMarkersSource(t *testing.T) {
-	fp := &ExchangeFingerprinter{}
-	body := []byte(`<form action="/owa/auth.owa" method="POST" name="logonForm">`)
-	resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}
-	resp.Header.Set("Server", "Microsoft-IIS/10.0")
-	resp.Header.Set("Content-Type", "text/html")
-
-	result, err := fp.Fingerprint(resp, body)
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	if result.Version != "" {
-		t.Errorf("Version = %q, want empty", result.Version)
-	}
-	if src, _ := result.Metadata["version_source"].(string); src != "logon_markers" {
-		t.Errorf("Metadata[version_source] = %q, want %q", src, "logon_markers")
 	}
 }
 

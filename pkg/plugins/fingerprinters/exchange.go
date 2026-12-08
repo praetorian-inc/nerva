@@ -209,11 +209,11 @@ func (f *ExchangeFingerprinter) Fingerprint(resp *http.Response, body []byte) (*
 
 	// A theme-stripped logon page may reference no versioned paths; recognise
 	// its markup so detection still succeeds, just without a version.
-	// No version is available on this path, so version_source records how
-	// Exchange was detected.
+	// No version is available on this path, so version_source is not set;
+	// detection_method records how Exchange was detected instead.
 	if owaVersion == "" && !evidenced && bodyUsable && exchangeOwaLogonMarkers.Match(body) {
 		evidenced = true
-		metadata["version_source"] = "logon_markers"
+		metadata["detection_method"] = "logon_markers"
 	}
 
 	if !evidenced {
