@@ -22,17 +22,19 @@ import (
 	"strings"
 )
 
-// ListServ's web interface is the wa CGI. Windows IIS installs it at
-// /scripts/wa.exe; the Linux kit installs it at /cgi-bin/wa. Either binary
-// answers GET <cgi>?DEBUG-SHOW-VERSION without authentication and prints:
+// ListServ's web interface is the wa CGI. Windows installs it at
+// /scripts/wa.exe (IIS) or /cgi-bin/wa.exe; the Linux kit installs it at
+// /cgi-bin/wa. Each answers GET <cgi>?DEBUG-SHOW-VERSION without
+// authentication and prints:
 //
 //	WA version 17.5
 //	Build date: 6 May 2026 (64-bit)
 //	<hostname>
 //
 // The scanned page is matched passively (Powered by LISTSERV, the menu logo,
-// or that version page). Two active probes request the version page on the
-// default CGI paths and store the WA version, build date, and arch as metadata.
+// or that version page). Three active probes request the version page on the
+// documented CGI paths and store the WA version, build date, and arch as
+// metadata.
 // A WA version with major >= 16 (e.g. 17.5) is the product and CPE version;
 // older releases number WA separately, so their CPE version is a wildcard. The
 // build date stays metadata because several builds share one product version.
@@ -48,7 +50,7 @@ var (
 	listservWAVersionPattern = regexp.MustCompile(`(?i)\bWA version:?\s*([0-9]+(?:\.[0-9]+){0,3})\b`)
 	listservBuildDatePattern = regexp.MustCompile(`(?i)Build date:\s*([0-9]{1,2}\s+[A-Za-z]+\s+[0-9]{4})`)
 	listservArchPattern      = regexp.MustCompile(`(?i)\((32-bit|64-bit)\)`)
-	listservHostPattern      = regexp.MustCompile(`(?i)Build date:\s*[0-9]{1,2}\s+[A-Za-z]+\s+[0-9]{4}\s*\((?:32|64)-bit\)(?:\s|<br\s*/?>|\r|\n)+([A-Za-z0-9][A-Za-z0-9.-]{0,252})`)
+	listservHostPattern      = regexp.MustCompile(`(?i)Build date:\s*[0-9]{1,2}\s+[A-Za-z]+\s+[0-9]{4}\s*\((?:32|64)-bit\)[ \t]*(?:<br\s*/?>|\r|\n)(?:\s|<br\s*/?>)*([A-Za-z0-9][A-Za-z0-9.-]{0,252})`)
 )
 
 // ListservWebFingerprinter matches a LISTSERV web page already in the scan
@@ -60,6 +62,7 @@ func init() {
 	Register(&ListservWebFingerprinter{})
 	Register(&ListservWAScriptsFingerprinter{})
 	Register(&ListservWACGIFingerprinter{})
+	Register(&ListservWACGIExeFingerprinter{})
 }
 
 func (f *ListservWebFingerprinter) Name() string { return listservTechnology }
@@ -116,6 +119,26 @@ func (f *ListservWACGIFingerprinter) Match(resp *http.Response) bool {
 }
 
 func (f *ListservWACGIFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
+	return fingerprintListservProbe(resp, body, f.ProbeEndpoint())
+}
+
+// ListservWACGIExeFingerprinter probes the Windows CGI under /cgi-bin, the
+// other documented Windows path.
+type ListservWACGIExeFingerprinter struct{}
+
+func (f *ListservWACGIExeFingerprinter) Name() string { return "listserv-wa-cgi-exe" }
+
+func (f *ListservWACGIExeFingerprinter) ProbeEndpoint() string {
+	return "/cgi-bin/wa.exe?DEBUG-SHOW-VERSION"
+}
+
+func (f *ListservWACGIExeFingerprinter) ProbeAccept() string { return "text/html, */*" }
+
+func (f *ListservWACGIExeFingerprinter) Match(resp *http.Response) bool {
+	return listservOK(resp)
+}
+
+func (f *ListservWACGIExeFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
 	return fingerprintListservProbe(resp, body, f.ProbeEndpoint())
 }
 

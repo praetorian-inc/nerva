@@ -95,6 +95,7 @@ func TestListservWAProbes(t *testing.T) {
 	}{
 		{"scripts", &ListservWAScriptsFingerprinter{}, "/scripts/wa.exe?DEBUG-SHOW-VERSION"},
 		{"cgi", &ListservWACGIFingerprinter{}, "/cgi-bin/wa?DEBUG-SHOW-VERSION"},
+		{"cgi-exe", &ListservWACGIExeFingerprinter{}, "/cgi-bin/wa.exe?DEBUG-SHOW-VERSION"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -148,9 +149,11 @@ func TestListservFingerprinters_RegisteredProbes(t *testing.T) {
 	httpFingerprinters = nil
 	Register(&ListservWAScriptsFingerprinter{})
 	Register(&ListservWACGIFingerprinter{})
+	Register(&ListservWACGIExeFingerprinter{})
 	probes := GetProbeEndpoints()
 	assert.Equal(t, "/scripts/wa.exe?DEBUG-SHOW-VERSION", probes["listserv-wa-scripts"])
 	assert.Equal(t, "/cgi-bin/wa?DEBUG-SHOW-VERSION", probes["listserv-wa-cgi"])
+	assert.Equal(t, "/cgi-bin/wa.exe?DEBUG-SHOW-VERSION", probes["listserv-wa-cgi-exe"])
 }
 
 func TestListservWAProbe_OldWAVersionNotProductVersion(t *testing.T) {
@@ -187,4 +190,47 @@ func TestListservWebFingerprinter_RejectsOWAVersion(t *testing.T) {
 	result, err := fp.Fingerprint(resp, []byte(body))
 	require.NoError(t, err)
 	assert.Nil(t, result)
+}
+
+func TestListservWebFingerprinter_EachMarker(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"powered-by", `<html><body><p>Powered by LISTSERV</p></body></html>`},
+		{"email-list-manager", `<html><body><p>LISTSERV email list manager</p></body></html>`},
+		{"menu-logo", `<html><body><img id="menu-listserv" /></body></html>`},
+	}
+	fp := &ListservWebFingerprinter{}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := newStatusResp(http.StatusOK, "text/html", tc.body)
+			result, err := fp.Fingerprint(resp, []byte(tc.body))
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			assert.Equal(t, "web-interface", result.Metadata["detection_method"])
+		})
+	}
+}
+
+func TestListservWebFingerprinter_MatchRejects(t *testing.T) {
+	fp := &ListservWebFingerprinter{}
+	assert.False(t, fp.Match(nil), "nil response")
+	assert.False(t, fp.Match(newStatusResp(http.StatusOK, "application/json", listservHomeHTML)), "JSON content type")
+	assert.False(t, fp.Match(newStatusResp(http.StatusInternalServerError, "text/html", listservHomeHTML)), "500 status")
+	assert.True(t, fp.Match(newStatusResp(http.StatusOK, "text/plain", listservDebugText)), "text/plain")
+	assert.True(t, fp.Match(newStatusResp(http.StatusOK, "", listservHomeHTML)), "empty Content-Type")
+}
+
+func TestListservDebugPage_NoHostname(t *testing.T) {
+	page, ok := parseListservDebugPage([]byte("WA version 17.5<br>Build date: 6 May 2026 (64-bit)<br></body>"))
+	require.True(t, ok)
+	assert.Equal(t, "17.5", page.version)
+	assert.Empty(t, page.hostname)
+}
+
+func TestListservDebugPage_HostnameMustBeOnOwnLine(t *testing.T) {
+	page, ok := parseListservDebugPage([]byte("WA version 17.5<br>Build date: 6 May 2026 (64-bit) extra<br></body>"))
+	require.True(t, ok)
+	assert.Empty(t, page.hostname, "a word on the same line as the arch is not a hostname")
 }
