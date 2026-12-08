@@ -15,6 +15,7 @@
 package fingerprinters
 
 import (
+	"bytes"
 	"net/http"
 	"strings"
 	"testing"
@@ -201,6 +202,7 @@ func TestListservFingerprinter_Fingerprint_UnsafeVersionWildcarded(t *testing.T)
 		require.NotNil(t, result, "version %q", v)
 		assert.Empty(t, result.Version, "version %q", v)
 		assert.Equal(t, []string{"cpe:2.3:a:lsoft:listserv:*:*:*:*:*:*:*:*"}, result.CPEs, "version %q", v)
+		assert.NotContains(t, result.Metadata, "wa_version", "version %q", v)
 	}
 }
 
@@ -369,6 +371,8 @@ func TestListservWebFingerprinter_Fingerprint_Detects(t *testing.T) {
 		{"powered by footer", "<html><body><p>Powered by LISTSERV</p></body></html>"},
 		{"title text", "<html><head><title>LISTSERV email list manager</title></head></html>"},
 		{"menu element id", `<html><body><img id="menu-listserv"></body></html>`},
+		{"menu element id single quotes", `<html><body><img id='menu-listserv'></body></html>`},
+		{"maestro and plain footers", "<p>Powered by LISTSERV Maestro</p>\n<p>Powered by LISTSERV</p>"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -377,7 +381,7 @@ func TestListservWebFingerprinter_Fingerprint_Detects(t *testing.T) {
 			require.NotNil(t, result)
 			assert.Equal(t, "listserv", result.Technology)
 			assert.Empty(t, result.Version)
-			assert.Equal(t, []string{"cpe:2.3:a:lsoft:listserv:*:*:*:*:*:*:*:*"}, result.CPEs)
+			assert.Empty(t, result.CPEs)
 			assert.Equal(t, "web-interface", result.Metadata["component"])
 			assert.Equal(t, "L-Soft", result.Metadata["vendor"])
 			assert.Equal(t, "LISTSERV", result.Metadata["product"])
@@ -392,10 +396,48 @@ func TestListservWebFingerprinter_Fingerprint_Rejects(t *testing.T) {
 	}{
 		{"bare LISTSERV mention", "<html><body>We run a LISTSERV for our alumni.</body></html>"},
 		{"xid attribute lookalike", `<html><body><img xid="menu-listserv"></body></html>`},
+		{"data-id attribute lookalike", `<img data-id="menu-listserv">`},
+		{"maestro footer", "Powered by LISTSERV Maestro"},
+		{"maestro footer whitespace and case variant", "Powered by  listserv\nmaestro"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			result, err := (&ListservWebFingerprinter{}).Fingerprint(listservWebResp(http.StatusOK, "text/html"), []byte(tt.body))
+			require.NoError(t, err)
+			assert.Nil(t, result)
+		})
+	}
+}
+
+func TestListservWebFingerprinter_Fingerprint_BodySizeCap(t *testing.T) {
+	const marker = "Powered by LISTSERV"
+	atCap := []byte(marker + strings.Repeat("A", listservWebMaxBodySize-len(marker)))
+	require.Len(t, atCap, listservWebMaxBodySize)
+	overCap := append(bytes.Clone(atCap), 'A')
+
+	result, err := (&ListservWebFingerprinter{}).Fingerprint(listservWebResp(http.StatusOK, "text/html"), atCap)
+	require.NoError(t, err)
+	require.NotNil(t, result, "body of exactly the cap should be scanned")
+	assert.Equal(t, "listserv", result.Technology)
+
+	result, err = (&ListservWebFingerprinter{}).Fingerprint(listservWebResp(http.StatusOK, "text/html"), overCap)
+	require.NoError(t, err)
+	assert.Nil(t, result, "body one byte over the cap should be rejected")
+}
+
+func TestListservWebFingerprinter_Fingerprint_MatchGuard(t *testing.T) {
+	const body = "<html><body><p>Powered by LISTSERV</p></body></html>"
+	tests := []struct {
+		name        string
+		status      int
+		contentType string
+	}{
+		{"404 html", http.StatusNotFound, "text/html"},
+		{"200 json", http.StatusOK, "application/json"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := (&ListservWebFingerprinter{}).Fingerprint(listservWebResp(tt.status, tt.contentType), []byte(body))
 			require.NoError(t, err)
 			assert.Nil(t, result)
 		})

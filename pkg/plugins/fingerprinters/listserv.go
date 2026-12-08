@@ -25,8 +25,9 @@ email list management server, via its web interface CGI ("wa").
   - The web interface version (for example "17.5"), its build date, the server
     hostname and, when reported, the build architecture.
   - LISTSERV web interface pages already fetched by the scan (passively), via
-    the "Powered by LISTSERV" footer, the "LISTSERV email list manager" title
-    text, or the menu-listserv element id.
+    the "Powered by LISTSERV" footer (but not "Powered by LISTSERV Maestro"),
+    the "LISTSERV email list manager" title text, or the menu-listserv
+    element id.
 
 # What We Do NOT Detect
 
@@ -55,7 +56,16 @@ merely quotes either phrase does not match.
 A passive fingerprinter also inspects ordinary pages returned by the scan
 (HTTP 200, HTML or plain text) for LISTSERV-specific web interface markers. A
 bare mention of the word "LISTSERV" is not enough; one of the specific markers
-listed above is required. Passive detections carry no version.
+listed above is required. A "Powered by LISTSERV" footer counts only when it
+is not followed by "Maestro", since LISTSERV Maestro is a separate product.
+Bodies larger than 2 MiB are not scanned.
+
+Passive detections carry no version and no CPE. The page markers reveal no
+version, so the only possible CPE would be a wildcard. The HTTP engine
+concatenates CPEs from every matching fingerprinter without reconciling them,
+so a wildcard alongside the versioned CPE from an active probe would match
+every LISTSERV CVE regardless of version. Technology and metadata still
+record the passive detection.
 
 # Version Extraction
 
@@ -86,6 +96,9 @@ operations or authentication attempts are made.
 # CPE
 
 cpe:2.3:a:lsoft:listserv:{version}:*:*:*:*:*:*:*
+
+Emitted by the active fingerprinters only; the passive fingerprinter emits no
+CPE.
 */
 package fingerprinters
 
@@ -126,13 +139,30 @@ var listservHostnameRegex = regexp.MustCompile(`\A\s*([A-Za-z0-9][A-Za-z0-9.-]{0
 // the product version; older WA versions were numbered separately.
 const listservProductMinMajor = 16
 
+// listservWebMaxBodySize caps the body scanned by ListservWebFingerprinter.
+// Larger bodies are rejected, matching the sibling passive HTML fingerprinters.
+const listservWebMaxBodySize = 2 * 1024 * 1024 // 2 MiB
+
 // listservWebMarkers are LISTSERV-specific web interface markers. Any one is
-// sufficient for passive detection; a bare "LISTSERV" mention is not.
+// sufficient for passive detection; a bare "LISTSERV" mention is not. The
+// "Powered by LISTSERV" footer is checked separately by listservPoweredByRegex.
+//
+// The id marker requires whitespace before "id=" because an HTML attribute is
+// always preceded by whitespace; this rejects data-id="menu-listserv", where
+// "-" would satisfy a \b word boundary.
 var listservWebMarkers = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)Powered by LISTSERV`),
 	regexp.MustCompile(`(?i)LISTSERV email list manager`),
-	regexp.MustCompile(`(?i)\bid=["']menu-listserv["']`),
+	regexp.MustCompile(`(?i)\sid=["']menu-listserv["']`),
 }
+
+// listservPoweredByRegex matches the "Powered by LISTSERV" footer. An
+// occurrence counts only when listservMaestroSuffixRegex does not match the
+// text after it, since Go regexp has no negative lookahead.
+var listservPoweredByRegex = regexp.MustCompile(`(?i)Powered by LISTSERV`)
+
+// listservMaestroSuffixRegex matches the "Maestro" suffix that marks the
+// separate LISTSERV Maestro product. Example: " Maestro" after the footer.
+var listservMaestroSuffixRegex = regexp.MustCompile(`(?i)\A\s*Maestro`)
 
 func init() {
 	Register(&ListservFingerprinter{})
@@ -246,13 +276,17 @@ func (f *ListservWebFingerprinter) Fingerprint(resp *http.Response, body []byte)
 	if !f.Match(resp) {
 		return nil, nil
 	}
+	if len(body) > listservWebMaxBodySize {
+		return nil, nil
+	}
 	if !listservHasWebMarker(body) {
 		return nil, nil
 	}
+	// No CPE: the markers carry no version, and a wildcard CPE would sit
+	// unreconciled beside the active probe's versioned CPE (see package doc).
 	return &FingerprintResult{
 		Technology: "listserv",
 		Version:    "",
-		CPEs:       []string{buildListservCPE("")},
 		Metadata: map[string]any{
 			"vendor":    "L-Soft",
 			"product":   "LISTSERV",
@@ -266,6 +300,18 @@ func (f *ListservWebFingerprinter) Fingerprint(resp *http.Response, body []byte)
 func listservHasWebMarker(body []byte) bool {
 	for _, re := range listservWebMarkers {
 		if re.Match(body) {
+			return true
+		}
+	}
+	return listservHasPoweredBy(body)
+}
+
+// listservHasPoweredBy reports whether body contains a "Powered by LISTSERV"
+// footer that is not "Powered by LISTSERV Maestro". Every occurrence is
+// checked, so a page naming both products still matches.
+func listservHasPoweredBy(body []byte) bool {
+	for _, loc := range listservPoweredByRegex.FindAllIndex(body, -1) {
+		if !listservMaestroSuffixRegex.Match(body[loc[1]:]) {
 			return true
 		}
 	}
