@@ -16,221 +16,213 @@ package fingerprinters
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-const listservHomeHTML = `<html><body>
-<div class="logo"><img alt="LISTSERV email list manager" title="LISTSERV email list manager" /></div>
-<a href="https://www.lsoft.com/products/listserv-powered.asp"><img alt="Powered by LISTSERV" title="Powered by LISTSERV" /></a>
-<img id="menu-listserv" alt="LISTSERV" />
-</body></html>`
+// ── Fixtures ────────────────────────────────────────────────────────────────
 
-const listservDebugHTML = `<html><body>
-WA version 17.5<br>
-Build date: 6 May 2026 (64-bit)<br>
-listserv.example.test
-</body></html>`
+// Version page as served by LISTSERV 17.5 on Windows/IIS and on Linux/Apache
+// (the two were byte-identical apart from the trailing host name).
+const listservVersionPage = "WA version 17.5<br>\nBuild date: 6 May 2026 (64-bit)<br>\nlistserv.example.org"
 
-const listservDebugText = "WA version 17.5 \r Build date: 6 May 2026 (64-bit) \r localhost"
+// Same page with CRLF line endings.
+const listservVersionPageCRLF = "WA version 17.5<br>\r\nBuild date: 6 May 2026 (64-bit)<br>\r\nlistserv.example.org"
 
-func TestListservWebFingerprinter_NotActive(t *testing.T) {
-	_, isActive := any(&ListservWebFingerprinter{}).(ActiveHTTPFingerprinter)
-	assert.False(t, isActive, "a ProbeEndpoint would make the passive pass skip the web UI")
+// A build line without the architecture suffix.
+const listservVersionPageNoArch = "WA version 16.5<br>\nBuild date: 14 Mar 2019<br>\nlists.example.org"
+
+// A build line in a shape this fingerprinter does not parse.
+const listservVersionPageOddBuild = "WA version 17.0<br>\nBuild date: sometime in 2021<br>\nlists.example.org"
+
+// An unrelated HTML page that quotes both phrases mid-document.
+const listservLookalikeHTML = `<!DOCTYPE html>
+<html><head><title>Mailing list FAQ</title></head>
+<body><p>The page shows "WA version 17.5<br>
+Build date: 6 May 2026 (64-bit)<br>" at the top.</p></body></html>`
+
+func listservResp(status int) *http.Response {
+	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": []string{"text/html"}}}
 }
 
-func TestListservWebFingerprinter_HomePage(t *testing.T) {
-	fp := &ListservWebFingerprinter{}
-	resp := newStatusResp(http.StatusOK, "text/html", listservHomeHTML)
-	require.True(t, fp.Match(resp))
-	result, err := fp.Fingerprint(resp, []byte(listservHomeHTML))
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	assert.Equal(t, "listserv", result.Technology)
-	assert.Empty(t, result.Version)
-	assert.Equal(t, "cpe:2.3:a:lsoft:listserv:*:*:*:*:*:*:*:*", result.CPEs[0])
-	assert.Equal(t, "web-interface", result.Metadata["detection_method"])
-	assert.Equal(t, "L-Soft", result.Metadata["vendor"])
-	_, hasVersion := result.Metadata["wa_version"]
-	assert.False(t, hasVersion)
+// ── Identity ────────────────────────────────────────────────────────────────
+
+func TestListservFingerprinter_Identity(t *testing.T) {
+	win := &ListservFingerprinter{}
+	cgi := &ListservCGIFingerprinter{}
+
+	assert.Equal(t, "listserv", win.Name())
+	assert.Equal(t, "listserv_cgi", cgi.Name())
+	assert.NotEqual(t, win.Name(), cgi.Name(), "registry keys probe endpoints on Name()")
+
+	assert.Equal(t, "/scripts/wa.exe?DEBUG-SHOW-VERSION", win.ProbeEndpoint())
+	assert.Equal(t, "/cgi-bin/wa?DEBUG-SHOW-VERSION", cgi.ProbeEndpoint())
+
+	assert.Equal(t, "text/html", win.ProbeAccept())
+	assert.Equal(t, "text/html", cgi.ProbeAccept())
 }
 
-func TestListservWebFingerprinter_DebugPageOnScannedURL(t *testing.T) {
-	fp := &ListservWebFingerprinter{}
-	resp := newStatusResp(http.StatusOK, "text/html", listservDebugHTML)
-	result, err := fp.Fingerprint(resp, []byte(listservDebugHTML))
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	assert.Equal(t, "17.5", result.Version)
-	assert.Equal(t, "cpe:2.3:a:lsoft:listserv:17.5:*:*:*:*:*:*:*", result.CPEs[0])
-	assert.Equal(t, "debug-show-version", result.Metadata["detection_method"])
-	assert.Equal(t, "17.5", result.Metadata["wa_version"])
-	assert.Equal(t, "6 May 2026", result.Metadata["build_date"])
-	assert.Equal(t, "64-bit", result.Metadata["arch"])
-	assert.Equal(t, "listserv.example.test", result.Metadata["hostname"])
-}
-
-func TestListservWebFingerprinter_RejectsBareName(t *testing.T) {
-	fp := &ListservWebFingerprinter{}
-	body := []byte(`<html><body><p>A comparison of LISTSERV and other mailing-list software.</p></body></html>`)
-	resp := newStatusResp(http.StatusOK, "text/html", string(body))
-	result, err := fp.Fingerprint(resp, body)
-	require.NoError(t, err)
-	assert.Nil(t, result)
-}
-
-func TestListservWAProbes(t *testing.T) {
-	cases := []struct {
-		name string
-		fp   interface {
-			Name() string
-			ProbeEndpoint() string
-			ProbeAccept() string
-			Match(*http.Response) bool
-			Fingerprint(*http.Response, []byte) (*FingerprintResult, error)
-		}
-		endpoint string
-	}{
-		{"scripts", &ListservWAScriptsFingerprinter{}, "/scripts/wa.exe?DEBUG-SHOW-VERSION"},
-		{"cgi", &ListservWACGIFingerprinter{}, "/cgi-bin/wa?DEBUG-SHOW-VERSION"},
-		{"cgi-exe", &ListservWACGIExeFingerprinter{}, "/cgi-bin/wa.exe?DEBUG-SHOW-VERSION"},
+func TestListservFingerprinter_Registered(t *testing.T) {
+	for _, name := range []string{"listserv", "listserv_cgi"} {
+		fp := GetFingerprinterByName(name)
+		require.NotNil(t, fp, "fingerprinter %q should be registered", name)
+		_, ok := fp.(ActiveHTTPFingerprinter)
+		assert.True(t, ok, "fingerprinter %q should be active", name)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.endpoint, tc.fp.ProbeEndpoint())
-			assert.Equal(t, "text/html, */*", tc.fp.ProbeAccept())
-			resp := newStatusResp(http.StatusOK, "text/html", listservDebugText)
-			require.True(t, tc.fp.Match(resp))
-			result, err := tc.fp.Fingerprint(resp, []byte(listservDebugText))
-			require.NoError(t, err)
-			require.NotNil(t, result)
-			assert.Equal(t, "listserv", result.Technology)
-			assert.Equal(t, "17.5", result.Version)
-			assert.Equal(t, "6 May 2026", result.Metadata["build_date"])
-			assert.Equal(t, "64-bit", result.Metadata["arch"])
-			assert.Equal(t, "localhost", result.Metadata["hostname"])
-			assert.Equal(t, tc.endpoint, result.Metadata["debug_path"])
-			assert.Equal(t, "debug-show-version", result.Metadata["detection_method"])
+	endpoints := GetProbeEndpoints()
+	assert.Equal(t, "/scripts/wa.exe?DEBUG-SHOW-VERSION", endpoints["listserv"])
+	assert.Equal(t, "/cgi-bin/wa?DEBUG-SHOW-VERSION", endpoints["listserv_cgi"])
+}
+
+// ── Match ───────────────────────────────────────────────────────────────────
+
+func TestListservFingerprinter_Match(t *testing.T) {
+	tests := []struct {
+		status int
+		want   bool
+	}{
+		{http.StatusOK, true},
+		{http.StatusFound, false},
+		{http.StatusForbidden, false},
+		{http.StatusNotFound, false},
+		{http.StatusInternalServerError, false},
+	}
+	for _, tt := range tests {
+		assert.Equal(t, tt.want, (&ListservFingerprinter{}).Match(listservResp(tt.status)), "status %d", tt.status)
+		assert.Equal(t, tt.want, (&ListservCGIFingerprinter{}).Match(listservResp(tt.status)), "status %d (cgi)", tt.status)
+	}
+}
+
+// ── Fingerprint: positives ──────────────────────────────────────────────────
+
+func TestListservFingerprinter_Fingerprint_Detects(t *testing.T) {
+	tests := []struct {
+		name      string
+		body      string
+		version   string
+		cpe       string
+		buildDate any
+		arch      any
+	}{
+		{
+			name:      "17.5 version page",
+			body:      listservVersionPage,
+			version:   "17.5",
+			cpe:       "cpe:2.3:a:lsoft:listserv:17.5:*:*:*:*:*:*:*",
+			buildDate: "6 May 2026",
+			arch:      "64-bit",
+		},
+		{
+			name:      "CRLF line endings",
+			body:      listservVersionPageCRLF,
+			version:   "17.5",
+			cpe:       "cpe:2.3:a:lsoft:listserv:17.5:*:*:*:*:*:*:*",
+			buildDate: "6 May 2026",
+			arch:      "64-bit",
+		},
+		{
+			name:      "leading whitespace",
+			body:      "\n  " + listservVersionPage,
+			version:   "17.5",
+			cpe:       "cpe:2.3:a:lsoft:listserv:17.5:*:*:*:*:*:*:*",
+			buildDate: "6 May 2026",
+			arch:      "64-bit",
+		},
+		{
+			name:      "no architecture suffix",
+			body:      listservVersionPageNoArch,
+			version:   "16.5",
+			cpe:       "cpe:2.3:a:lsoft:listserv:16.5:*:*:*:*:*:*:*",
+			buildDate: "14 Mar 2019",
+			arch:      nil,
+		},
+		{
+			name:      "unparsed build text is dropped, detection kept",
+			body:      listservVersionPageOddBuild,
+			version:   "17.0",
+			cpe:       "cpe:2.3:a:lsoft:listserv:17.0:*:*:*:*:*:*:*",
+			buildDate: nil,
+			arch:      nil,
+		},
+		{
+			name:      "version with release suffix",
+			body:      "WA version 17.0-2021a<br>\nBuild date: 2 Feb 2021 (64-bit)<br>\nhost",
+			version:   "17.0-2021a",
+			cpe:       "cpe:2.3:a:lsoft:listserv:17.0-2021a:*:*:*:*:*:*:*",
+			buildDate: "2 Feb 2021",
+			arch:      "64-bit",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, fp := range []HTTPFingerprinter{&ListservFingerprinter{}, &ListservCGIFingerprinter{}} {
+				result, err := fp.Fingerprint(listservResp(http.StatusOK), []byte(tt.body))
+				require.NoError(t, err)
+				require.NotNil(t, result)
+				assert.Equal(t, "listserv", result.Technology)
+				assert.Equal(t, tt.version, result.Version)
+				assert.Equal(t, []string{tt.cpe}, result.CPEs)
+				assert.Equal(t, "L-Soft", result.Metadata["vendor"])
+				assert.Equal(t, "LISTSERV", result.Metadata["product"])
+				assert.Equal(t, "wa", result.Metadata["component"])
+				assert.Equal(t, tt.buildDate, result.Metadata["build_date"])
+				assert.Equal(t, tt.arch, result.Metadata["architecture"])
+				assert.Empty(t, result.SecurityFindings)
+				assert.Empty(t, result.Severity)
+			}
 		})
 	}
 }
 
-func TestListservWAProbe_RejectsHomePage(t *testing.T) {
-	fp := &ListservWAScriptsFingerprinter{}
-	resp := newStatusResp(http.StatusOK, "text/html", listservHomeHTML)
-	result, err := fp.Fingerprint(resp, []byte(listservHomeHTML))
-	require.NoError(t, err)
-	assert.Nil(t, result, "the version probe must not treat the home page as a version page")
-}
-
-func TestListservWAProbe_RejectsNonOK(t *testing.T) {
-	fp := &ListservWACGIFingerprinter{}
-	resp := newStatusResp(http.StatusNotFound, "text/html", listservDebugHTML)
-	assert.False(t, fp.Match(resp))
-	result, err := fp.Fingerprint(resp, []byte(listservDebugHTML))
-	require.NoError(t, err)
-	assert.Nil(t, result)
-}
-
-func TestListservDebugPage_32Bit(t *testing.T) {
-	body := []byte("WA version: 16.5<br>Build date: 2 Jan 2020 (32-bit)<br>")
-	page, ok := parseListservDebugPage(body)
-	require.True(t, ok)
-	assert.Equal(t, "16.5", page.version)
-	assert.Equal(t, "2 Jan 2020", page.buildDate)
-	assert.Equal(t, "32-bit", page.arch)
-}
-
-func TestListservFingerprinters_RegisteredProbes(t *testing.T) {
-	saved := httpFingerprinters
-	t.Cleanup(func() { httpFingerprinters = saved })
-	httpFingerprinters = nil
-	Register(&ListservWAScriptsFingerprinter{})
-	Register(&ListservWACGIFingerprinter{})
-	Register(&ListservWACGIExeFingerprinter{})
-	probes := GetProbeEndpoints()
-	assert.Equal(t, "/scripts/wa.exe?DEBUG-SHOW-VERSION", probes["listserv-wa-scripts"])
-	assert.Equal(t, "/cgi-bin/wa?DEBUG-SHOW-VERSION", probes["listserv-wa-cgi"])
-	assert.Equal(t, "/cgi-bin/wa.exe?DEBUG-SHOW-VERSION", probes["listserv-wa-cgi-exe"])
-}
-
-func TestListservWAProbe_OldWAVersionNotProductVersion(t *testing.T) {
-	fp := &ListservWAScriptsFingerprinter{}
-	body := "WA version 2.3.42<br>Build date: 1 Mar 2007 (32-bit)<br>lists.example.test"
-	resp := newStatusResp(http.StatusOK, "text/html", body)
-	result, err := fp.Fingerprint(resp, []byte(body))
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	assert.Equal(t, "listserv", result.Technology)
-	assert.Equal(t, "", result.Version)
-	require.NotEmpty(t, result.CPEs)
-	assert.Equal(t, "cpe:2.3:a:lsoft:listserv:*:*:*:*:*:*:*:*", result.CPEs[0])
-	assert.Equal(t, "2.3.42", result.Metadata["wa_version"])
-	assert.Equal(t, "1 Mar 2007", result.Metadata["build_date"])
-}
-
-func TestListservWAProbe_Version16IsProductVersion(t *testing.T) {
-	fp := &ListservWAScriptsFingerprinter{}
-	body := "WA version 16.0<br>Build date: 2 Jan 2018 (64-bit)<br>lists.example.test"
-	resp := newStatusResp(http.StatusOK, "text/html", body)
-	result, err := fp.Fingerprint(resp, []byte(body))
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	assert.Equal(t, "16.0", result.Version)
-	require.NotEmpty(t, result.CPEs)
-	assert.Equal(t, "cpe:2.3:a:lsoft:listserv:16.0:*:*:*:*:*:*:*", result.CPEs[0])
-}
-
-func TestListservWebFingerprinter_RejectsOWAVersion(t *testing.T) {
-	fp := &ListservWebFingerprinter{}
-	body := `<html><body>OWA version 15.2<br>Build date: 6 May 2026 (64-bit)<br>mail.example.test</body></html>`
-	resp := newStatusResp(http.StatusOK, "text/html", body)
-	result, err := fp.Fingerprint(resp, []byte(body))
-	require.NoError(t, err)
-	assert.Nil(t, result)
-}
-
-func TestListservWebFingerprinter_EachMarker(t *testing.T) {
-	cases := []struct {
-		name string
-		body string
-	}{
-		{"powered-by", `<html><body><p>Powered by LISTSERV</p></body></html>`},
-		{"email-list-manager", `<html><body><p>LISTSERV email list manager</p></body></html>`},
-		{"menu-logo", `<html><body><img id="menu-listserv" /></body></html>`},
+// A version string that could alter the CPE is not emitted; detection stands.
+func TestListservFingerprinter_Fingerprint_UnsafeVersionWildcarded(t *testing.T) {
+	for _, v := range []string{"17.5:*:evil", "17.5 beta", "v17", "17", "1.2.3.4", "17.5*"} {
+		body := "WA version " + v + "<br>\nBuild date: 6 May 2026 (64-bit)<br>\nhost"
+		result, err := (&ListservFingerprinter{}).Fingerprint(listservResp(http.StatusOK), []byte(body))
+		require.NoError(t, err)
+		require.NotNil(t, result, "version %q", v)
+		assert.Empty(t, result.Version, "version %q", v)
+		assert.Equal(t, []string{"cpe:2.3:a:lsoft:listserv:*:*:*:*:*:*:*:*"}, result.CPEs, "version %q", v)
 	}
-	fp := &ListservWebFingerprinter{}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			resp := newStatusResp(http.StatusOK, "text/html", tc.body)
-			result, err := fp.Fingerprint(resp, []byte(tc.body))
-			require.NoError(t, err)
-			require.NotNil(t, result)
-			assert.Equal(t, "web-interface", result.Metadata["detection_method"])
+}
+
+// ── Fingerprint: negatives ──────────────────────────────────────────────────
+
+func TestListservFingerprinter_Fingerprint_Rejects(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"empty body", http.StatusOK, ""},
+		{"non-200 with version page", http.StatusNotFound, listservVersionPage},
+		{"phrases quoted mid-document", http.StatusOK, listservLookalikeHTML},
+		{"version line only", http.StatusOK, "WA version 17.5<br>\nlistserv.example.org"},
+		{"build line only", http.StatusOK, "Build date: 6 May 2026 (64-bit)<br>\nlistserv.example.org"},
+		{"lines in the wrong order", http.StatusOK, "Build date: 6 May 2026<br>\nWA version 17.5<br>\n"},
+		{"generic IIS 200 page", http.StatusOK, "<html><head><title>IIS Windows Server</title></head><body></body></html>"},
+		{"soft-404 that echoes the query", http.StatusOK, "<html><body>Not found: /scripts/wa.exe?DEBUG-SHOW-VERSION</body></html>"},
+		{"different product banner", http.StatusOK, "WAF version 17.5<br>\nBuild date: 6 May 2026<br>\n"},
+		{"oversized body", http.StatusOK, listservVersionPage + strings.Repeat("A", listservMaxBodySize)},
+		{"overlong version field", http.StatusOK, "WA version " + strings.Repeat("1", 64) + "<br>\nBuild date: 6 May 2026<br>\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, fp := range []HTTPFingerprinter{&ListservFingerprinter{}, &ListservCGIFingerprinter{}} {
+				result, err := fp.Fingerprint(listservResp(tt.status), []byte(tt.body))
+				require.NoError(t, err)
+				assert.Nil(t, result)
+			}
 		})
 	}
 }
 
-func TestListservWebFingerprinter_MatchRejects(t *testing.T) {
-	fp := &ListservWebFingerprinter{}
-	assert.False(t, fp.Match(nil), "nil response")
-	assert.False(t, fp.Match(newStatusResp(http.StatusOK, "application/json", listservHomeHTML)), "JSON content type")
-	assert.False(t, fp.Match(newStatusResp(http.StatusInternalServerError, "text/html", listservHomeHTML)), "500 status")
-	assert.True(t, fp.Match(newStatusResp(http.StatusOK, "text/plain", listservDebugText)), "text/plain")
-	assert.True(t, fp.Match(newStatusResp(http.StatusOK, "", listservHomeHTML)), "empty Content-Type")
-}
-
-func TestListservDebugPage_NoHostname(t *testing.T) {
-	page, ok := parseListservDebugPage([]byte("WA version 17.5<br>Build date: 6 May 2026 (64-bit)<br></body>"))
-	require.True(t, ok)
-	assert.Equal(t, "17.5", page.version)
-	assert.Empty(t, page.hostname)
-}
-
-func TestListservDebugPage_HostnameMustBeOnOwnLine(t *testing.T) {
-	page, ok := parseListservDebugPage([]byte("WA version 17.5<br>Build date: 6 May 2026 (64-bit) extra<br></body>"))
-	require.True(t, ok)
-	assert.Empty(t, page.hostname, "a word on the same line as the arch is not a hostname")
+func TestBuildListservCPE(t *testing.T) {
+	assert.Equal(t, "cpe:2.3:a:lsoft:listserv:17.5:*:*:*:*:*:*:*", buildListservCPE("17.5"))
+	assert.Equal(t, "cpe:2.3:a:lsoft:listserv:*:*:*:*:*:*:*:*", buildListservCPE(""))
 }
