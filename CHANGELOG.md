@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CLI-surface drift gate: `make cli-docs` regenerates `docs/CLI.md` and `docs/cli-surface.json` from the live cobra tree; CI fails when documentation drifts (ENG-8010).
 - Citrix ADC management-plane HTTP fingerprinters: `/menu/neo` GUI and `/nitro/v1/config` NITRO API, distinct from Gateway/AAA (`citrix-netscaler`). Emits `citrix-adc-admin-panel-exposed` (Medium) when the admin plane is reachable.
 - L-Soft LISTSERV HTTP fingerprinter: detects the web interface CGI at `/scripts/wa.exe` (Windows/IIS) and `/cgi-bin/wa` (Unix) via its unauthenticated version page; reports version in the CPE and build date/architecture as metadata.
+- Squid HTTP proxy fingerprinter (ENG-9235): passive detection on the `GET /` error page (400 `ERR_INVALID_URL`) via `Server: squid[/x]` or `X-Squid-Error`; a `Via (squid/x)` header alone does not fire. Version from Server, then Via, then the page footer; wildcard CPE when `httpd_suppress_version_string` is on (`cpe:2.3:a:squid-cache:squid`).
 - Nextcloud / ownCloud HTTP fingerprinter via unauthenticated `GET /status.php`. Uses `productname` plus `version`/`versionstring` for CPE (not favicon-only).
 
 - Azure App Service Kudu (SCM) HTTP fingerprinter: detects `/DebugConsole` via Basic `realm="site"`, App Service AAD SSO, or unauthenticated Kudu console markup. Emits `kudu-unauthenticated-console` (Critical) and `kudu-unauthenticated-api` for unauthenticated `/api/processes` (the attach path for Visual Studio remote debugging).

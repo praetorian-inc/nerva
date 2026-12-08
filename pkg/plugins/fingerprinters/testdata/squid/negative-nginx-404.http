@@ -1,0 +1,14 @@
+HTTP/1.1 404 Not Found
+Server: nginx/1.30.6
+Date: Tue, 08 Dec 2026 17:24:22 GMT
+Content-Type: text/html
+Content-Length: 153
+Connection: keep-alive
+
+<html>
+<head><title>404 Not Found</title></head>
+<body>
+<center><h1>404 Not Found</h1></center>
+<hr><center>nginx/1.30.6</center>
+</body>
+</html>
