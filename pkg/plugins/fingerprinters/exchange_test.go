@@ -56,12 +56,12 @@ func TestExchangeFingerprinter_Match(t *testing.T) {
 			want: true,
 		},
 		{
-			name: "IIS with /owa/ redirect returns true",
+			name: "IIS with /owa/ redirect alone returns false",
 			headers: map[string]string{
 				"Server":   "Microsoft-IIS/10.0",
 				"Location": "https://mail.example.com/owa/",
 			},
-			want: true,
+			want: false,
 		},
 		{
 			name: "IIS with X-AspNet-Version returns false",
@@ -422,17 +422,6 @@ func TestExchangeFingerprinter_Fingerprint_NoVersionHeader(t *testing.T) {
 			wantFEServer:   "DA1P-ITS-EXH001",
 			wantIISVersion: "Microsoft-IIS/10.0",
 		},
-		{
-			name: "IIS with /owa/ redirect without X-OWA-Version should return result",
-			headers: map[string]string{
-				"Server":   "Microsoft-IIS/10.0",
-				"Location": "https://mail.example.com/owa/",
-			},
-			wantNonNil:     true,
-			wantTechnology: "exchange_server",
-			wantVersion:    "",
-			wantIISVersion: "Microsoft-IIS/10.0",
-		},
 	}
 
 	for _, tt := range tests {
@@ -525,7 +514,7 @@ func TestExchangeFingerprinter_Fingerprint_LogonPageBuild(t *testing.T) {
 	fp := &ExchangeFingerprinter{}
 	body := []byte(`<html><head><title>Outlook</title>
 <link rel="shortcut icon" href="/owa/auth/15.1.1979/themes/resources/favicon.ico" />
-</head><body><form id="logonForm" action="/"></form></body></html>`)
+</head><body><form action="/owa/auth.owa" method="POST" name="logonForm"></form></body></html>`)
 	resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}
 	resp.Header.Set("Server", "Microsoft-IIS/7.5")
 	resp.Header.Set("Content-Type", "text/html; charset=utf-8")
@@ -556,7 +545,7 @@ func TestExchangeFingerprinter_Fingerprint_LogonPageBuild(t *testing.T) {
 // theme-stripped logon page: detection succeeds, version stays wildcard.
 func TestExchangeFingerprinter_Fingerprint_LogonPageWithoutVersion(t *testing.T) {
 	fp := &ExchangeFingerprinter{}
-	body := []byte(`<html><body><form id="logonForm"><input name="username"></form></body></html>`)
+	body := []byte(`<html><body><form action="/owa/auth.owa" method="POST" name="logonForm"><input name="username"></form></body></html>`)
 	resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}
 	resp.Header.Set("Server", "Microsoft-IIS/7.5")
 	resp.Header.Set("Content-Type", "text/html")
@@ -598,14 +587,16 @@ func TestExchangeFingerprinter_Fingerprint_NonExchangeIIS(t *testing.T) {
 // used to be evidence: IIS plus X-AspNet-Version with no Exchange signal.
 func TestExchangeFingerprinter_IISWithAspNetOnly_NotExchange(t *testing.T) {
 	fp := &ExchangeFingerprinter{}
-	resp := &http.Response{Header: make(http.Header)}
+	resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}
 	resp.Header.Set("Server", "Microsoft-IIS/10.0")
 	resp.Header.Set("X-AspNet-Version", "4.0.30319")
 
-	if fp.Match(resp) {
-		t.Error("Match() = true for IIS + X-AspNet-Version only, want false")
+	// A 200 with no Content-Type passes the Match pre-filter, but a non-Exchange
+	// body must still yield no result.
+	if !fp.Match(resp) {
+		t.Error("Match() = false for 200 IIS response, want true (pre-filter)")
 	}
-	result, err := fp.Fingerprint(resp, []byte{})
+	result, err := fp.Fingerprint(resp, []byte("<html><body>Welcome</body></html>"))
 	require.NoError(t, err)
 	if result != nil {
 		t.Errorf("Fingerprint() = %+v, want nil", result)
@@ -635,7 +626,7 @@ func TestExchangeFingerprinter_IIS404WithAspNet_NotExchange(t *testing.T) {
 func TestExchangeFingerprinter_Fingerprint_Non200BodyIgnored(t *testing.T) {
 	fp := &ExchangeFingerprinter{}
 	body := []byte(`<html><link href="/owa/auth/15.1.1979/themes/resources/favicon.ico" />
-<form id="logonForm"></form></html>`)
+<form action="/owa/auth.owa" method="POST" name="logonForm"></form></html>`)
 	resp := &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header)}
 	resp.Header.Set("Server", "Microsoft-IIS/10.0")
 	resp.Header.Set("Content-Type", "text/html")
@@ -698,10 +689,122 @@ func TestExchangeFingerprinter_Fingerprint_Exchange2007LogonPage(t *testing.T) {
 }
 
 // TestExchangeFingerprinters_Registered checks the probe is registered with its
-// endpoint and that the removed /owa/ root probe is gone. GetProbeEndpoints only
+// endpoint . GetProbeEndpoints only
 // reads the registry, so no global state is modified.
 func TestExchangeFingerprinters_Registered(t *testing.T) {
 	endpoints := GetProbeEndpoints()
 	require.Equal(t, "/owa/auth/logon.aspx", endpoints["exchange"])
-	require.NotContains(t, endpoints, "exchange_owa_root")
+}
+
+// TestExchangeFingerprinter_IISOwaRedirect_NotExchange covers redirects that
+// merely mention /owa/ in Location: IIS plus such a Location is not evidence.
+func TestExchangeFingerprinter_IISOwaRedirect_NotExchange(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  int
+		headers map[string]string
+	}{
+		{
+			name:   "HTTP to HTTPS redirect to OWA logon",
+			status: http.StatusMovedPermanently,
+			headers: map[string]string{
+				"Server":   "Microsoft-IIS/10.0",
+				"Location": "https://host.example/owa/auth/logon.aspx",
+			},
+		},
+		{
+			name:   "customErrors redirect carrying OWA path",
+			status: http.StatusFound,
+			headers: map[string]string{
+				"Server":           "Microsoft-IIS/10.0",
+				"X-AspNet-Version": "4.0.30319",
+				"Location":         "/Error.aspx?aspxerrorpath=/owa/auth/logon.aspx",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fp := &ExchangeFingerprinter{}
+			resp := &http.Response{StatusCode: tt.status, Header: make(http.Header)}
+			for k, v := range tt.headers {
+				resp.Header.Set(k, v)
+			}
+
+			if fp.Match(resp) {
+				t.Error("Match() = true, want false")
+			}
+			result, err := fp.Fingerprint(resp, []byte{})
+			require.NoError(t, err)
+			if result != nil {
+				t.Errorf("Fingerprint() = %+v, want nil", result)
+			}
+		})
+	}
+}
+
+// TestExchangeFingerprinter_Fingerprint_GenericLogonForm ensures a generic
+// login page with id="logonForm" is not mistaken for OWA.
+func TestExchangeFingerprinter_Fingerprint_GenericLogonForm(t *testing.T) {
+	fp := &ExchangeFingerprinter{}
+	body := []byte(`<form id="logonForm" action="/login" method="post">`)
+	resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}
+	resp.Header.Set("Server", "Microsoft-IIS/10.0")
+	resp.Header.Set("Content-Type", "text/html")
+
+	result, err := fp.Fingerprint(resp, body)
+	require.NoError(t, err)
+	if result != nil {
+		t.Errorf("Fingerprint() = %+v, want nil for generic login form", result)
+	}
+}
+
+// TestExchangeFingerprinter_Match_NoServerHeader covers fronted deployments
+// (proxy/WAF) that strip the Server header: the versioned asset path alone
+// is enough.
+func TestExchangeFingerprinter_Match_NoServerHeader(t *testing.T) {
+	fp := &ExchangeFingerprinter{}
+	body := []byte(`<link rel="shortcut icon" href="/owa/auth/15.1.1979/themes/resources/favicon.ico" />`)
+	resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}
+	resp.Header.Set("Content-Type", "text/html")
+
+	if !fp.Match(resp) {
+		t.Fatal("Match() = false for 200 text/html without Server header, want true")
+	}
+	result, err := fp.Fingerprint(resp, body)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	if result.Version != "15.1.1979" {
+		t.Errorf("Version = %q, want %q", result.Version, "15.1.1979")
+	}
+	if src, _ := result.Metadata["version_source"].(string); src != "logon_page" {
+		t.Errorf("Metadata[version_source] = %q, want %q", src, "logon_page")
+	}
+}
+
+// TestExchangeFingerprinter_Fingerprint_LogonMarkersSource checks that
+// marker-only detection (no versioned paths) is labelled as such.
+func TestExchangeFingerprinter_Fingerprint_LogonMarkersSource(t *testing.T) {
+	fp := &ExchangeFingerprinter{}
+	body := []byte(`<form action="/owa/auth.owa" method="POST" name="logonForm">`)
+	resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}
+	resp.Header.Set("Server", "Microsoft-IIS/10.0")
+	resp.Header.Set("Content-Type", "text/html")
+
+	result, err := fp.Fingerprint(resp, body)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	if result.Version != "" {
+		t.Errorf("Version = %q, want empty", result.Version)
+	}
+	if src, _ := result.Metadata["version_source"].(string); src != "logon_markers" {
+		t.Errorf("Metadata[version_source] = %q, want %q", src, "logon_markers")
+	}
+}
+
+func TestExchangeFingerprinter_ProbeAccept(t *testing.T) {
+	fp := &ExchangeFingerprinter{}
+	if got := fp.ProbeAccept(); got != "text/html" {
+		t.Errorf("ProbeAccept() = %q, want %q", got, "text/html")
+	}
 }
