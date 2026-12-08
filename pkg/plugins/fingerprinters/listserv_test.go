@@ -106,8 +106,9 @@ func TestListservFingerprinter_Match(t *testing.T) {
 		{http.StatusInternalServerError, false},
 	}
 	for _, tt := range tests {
-		assert.Equal(t, tt.want, (&ListservFingerprinter{}).Match(listservResp(tt.status)), "status %d", tt.status)
-		assert.Equal(t, tt.want, (&ListservCGIFingerprinter{}).Match(listservResp(tt.status)), "status %d (cgi)", tt.status)
+		for _, fp := range listservActiveFingerprinters() {
+			assert.Equal(t, tt.want, fp.Match(listservResp(tt.status)), "status %d (%s)", tt.status, fp.Name())
+		}
 	}
 }
 
@@ -252,7 +253,10 @@ func TestListservProductVersion(t *testing.T) {
 	}{
 		{"17.5", "17.5"},
 		{"16.0", "16.0"},
-		{"15.9", ""},
+		{"15.9", "15.9"},
+		{"14.5", "14.5"},
+		{"14.0", "14.0"},
+		{"13.9", ""},
 		{"2.3.42", ""},
 		{"17.0-2021a", "17.0-2021a"},
 		{"", ""},
@@ -398,7 +402,7 @@ func TestListservWebFingerprinter_Fingerprint_Rejects(t *testing.T) {
 		{"xid attribute lookalike", `<html><body><img xid="menu-listserv"></body></html>`},
 		{"data-id attribute lookalike", `<img data-id="menu-listserv">`},
 		{"maestro footer", "Powered by LISTSERV Maestro"},
-		{"maestro footer whitespace and case variant", "Powered by  listserv\nmaestro"},
+		{"maestro footer whitespace and case variant", "Powered by listserv\nMAESTRO"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -74,11 +74,12 @@ pattern. A value that fails validation still counts as a detection, with the
 CPE version wildcarded. A validated value is always reported as the
 "wa_version" metadata field.
 
-Older LISTSERV releases numbered the WA web interface separately from the
-product (LISTSERV 14.5 can report "WA version 2.3.42"); from 16.0 the WA
-version is the product version. The WA version is therefore used as the
-product version and CPE version only when its major number is 16 or greater;
-otherwise the version is left empty and the CPE version wildcarded.
+LISTSERV renumbered from 1.8e straight to 14.0, so every product release
+before 14.0 is 1.x, and the separately numbered WA versions seen on older
+releases are low numbers (LISTSERV 14.5 can report "WA version 2.3.42"). A WA
+major number of 14 or more can therefore only be a product-aligned version, and
+is used as the product version and CPE version. Anything lower is ambiguous:
+the version is left empty and the CPE version wildcarded.
 
 The build date is reported as metadata only; it is not part of the CPE. The
 line following the build date, when it is exactly a hostname, is reported as
@@ -135,9 +136,13 @@ var listservBuildRegex = regexp.MustCompile(`^([0-9]{1,2} [A-Za-z]{3,9} [0-9]{4}
 // line following the build-date line. Example: "\nlistserv.example.org<br>".
 var listservHostnameRegex = regexp.MustCompile(`\A\s*([A-Za-z0-9][A-Za-z0-9.-]{0,252})[ \t]*(?:<|\r|\n|\z)`)
 
-// listservProductMinMajor is the first LISTSERV release whose WA version is
-// the product version; older WA versions were numbered separately.
-const listservProductMinMajor = 16
+// listservProductMinMajor is the lowest WA major number treated as the
+// LISTSERV product version. LISTSERV renumbered from 1.8e straight to 14.0, so
+// every product release before 14.0 is 1.x, and separately numbered WA
+// versions on older releases are low numbers such as 2.3.42 (LISTSERV 14.5).
+// A WA major of 14 or more can only be product-aligned; anything lower is
+// ambiguous and gets a wildcard CPE.
+const listservProductMinMajor = 14
 
 // listservWebMaxBodySize caps the body scanned by ListservWebFingerprinter.
 // Larger bodies are rejected, matching the sibling passive HTML fingerprinters.
@@ -375,7 +380,7 @@ func fingerprintListserv(resp *http.Response, body []byte) (*FingerprintResult, 
 }
 
 // listservProductVersion returns waVersion when it is also the LISTSERV
-// product version (major number >= 16), and "" otherwise. Example: "17.0-2021a"
+// product version (major number >= 14), and "" otherwise. Example: "17.0-2021a"
 // returns "17.0-2021a"; "2.3.42" returns "".
 func listservProductVersion(waVersion string) string {
 	majorStr, _, _ := strings.Cut(waVersion, ".")
