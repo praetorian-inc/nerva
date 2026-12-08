@@ -21,9 +21,12 @@ email list management server, via its web interface CGI ("wa").
   - The LISTSERV web interface CGI on Windows/IIS, where the installer
     publishes it as /scripts/wa.exe.
   - The LISTSERV web interface CGI on Unix/Apache, where it is conventionally
-    installed as /cgi-bin/wa.
-  - The web interface version (for example "17.5"), its build date and, when
-    reported, the build architecture.
+    installed as /cgi-bin/wa, or as /cgi-bin/wa.exe on some installs.
+  - The web interface version (for example "17.5"), its build date, the server
+    hostname and, when reported, the build architecture.
+  - LISTSERV web interface pages already fetched by the scan (passively), via
+    the "Powered by LISTSERV" footer, the "LISTSERV email list manager" title
+    text, or the menu-listserv element id.
 
 # What We Do NOT Detect
 
@@ -49,19 +52,36 @@ followed immediately by the "Build date:" line. Both lines are required and
 the match is anchored to the start of the body, so an unrelated page that
 merely quotes either phrase does not match.
 
+A passive fingerprinter also inspects ordinary pages returned by the scan
+(HTTP 200, HTML or plain text) for LISTSERV-specific web interface markers. A
+bare mention of the word "LISTSERV" is not enough; one of the specific markers
+listed above is required. Passive detections carry no version.
+
 # Version Extraction
 
 The version is taken from the "WA version" line and validated against a strict
-pattern before it is placed in a CPE. A value that fails validation still
-counts as a detection, with the CPE version wildcarded. The build date is
-reported as metadata only; it is not part of the CPE.
+pattern. A value that fails validation still counts as a detection, with the
+CPE version wildcarded. A validated value is always reported as the
+"wa_version" metadata field.
+
+Older LISTSERV releases numbered the WA web interface separately from the
+product (LISTSERV 14.5 can report "WA version 2.3.42"); from 16.0 the WA
+version is the product version. The WA version is therefore used as the
+product version and CPE version only when its major number is 16 or greater;
+otherwise the version is left empty and the CPE version wildcarded.
+
+The build date is reported as metadata only; it is not part of the CPE. The
+line following the build date, when it is exactly a hostname, is reported as
+the "hostname" metadata field.
 
 # Deployment Shapes and Probe Safety
 
-Two fingerprinters share the detection logic, one per conventional CGI path.
-Both report the same Technology ("listserv") because they describe the same
-product reached by a different path. Each sends a single unauthenticated GET
-with no request body. No write operations or authentication attempts are made.
+Three active fingerprinters share the detection logic, one per conventional
+CGI path (/scripts/wa.exe, /cgi-bin/wa, /cgi-bin/wa.exe). All report the same
+Technology ("listserv") because they describe the same product reached by a
+different path. Each sends a single unauthenticated GET with no request body.
+The passive web interface fingerprinter sends no requests of its own. No write
+operations or authentication attempts are made.
 
 # CPE
 
@@ -73,6 +93,8 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strconv"
+	"strings"
 )
 
 // listservMaxBodySize caps the body scanned by fingerprintListserv. The version
@@ -96,9 +118,27 @@ var listservVersionValidateRegex = regexp.MustCompile(`^[0-9]{1,3}(?:\.[0-9]{1,3
 // optional architecture in bits (2). Example: "6 May 2026 (64-bit)".
 var listservBuildRegex = regexp.MustCompile(`^([0-9]{1,2} [A-Za-z]{3,9} [0-9]{4})(?: \(([0-9]{2})-bit\))?$`)
 
+// listservHostnameRegex captures the server hostname (1) when it is the whole
+// line following the build-date line. Example: "\nlistserv.example.org<br>".
+var listservHostnameRegex = regexp.MustCompile(`\A\s*([A-Za-z0-9][A-Za-z0-9.-]{0,252})[ \t]*(?:<|\r|\n|\z)`)
+
+// listservProductMinMajor is the first LISTSERV release whose WA version is
+// the product version; older WA versions were numbered separately.
+const listservProductMinMajor = 16
+
+// listservWebMarkers are LISTSERV-specific web interface markers. Any one is
+// sufficient for passive detection; a bare "LISTSERV" mention is not.
+var listservWebMarkers = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)Powered by LISTSERV`),
+	regexp.MustCompile(`(?i)LISTSERV email list manager`),
+	regexp.MustCompile(`(?i)\bid=["']menu-listserv["']`),
+}
+
 func init() {
 	Register(&ListservFingerprinter{})
 	Register(&ListservCGIFingerprinter{})
+	Register(&ListservCGIExeFingerprinter{})
+	Register(&ListservWebFingerprinter{})
 }
 
 // ── FP1: ListservFingerprinter (Windows/IIS, /scripts/wa.exe) ─────────────────
@@ -154,6 +194,84 @@ func (f *ListservCGIFingerprinter) Fingerprint(resp *http.Response, body []byte)
 	return fingerprintListserv(resp, body)
 }
 
+// ── FP3: ListservCGIExeFingerprinter (/cgi-bin/wa.exe) ────────────────────────
+
+// ListservCGIExeFingerprinter detects the LISTSERV web interface published
+// under /cgi-bin with the Windows executable name.
+//
+// Name is distinct from the other active fingerprinters' because the registry
+// keys probe endpoints on Name(); Technology is "listserv" for all of them.
+type ListservCGIExeFingerprinter struct{}
+
+// Name returns the fingerprinter identifier.
+func (f *ListservCGIExeFingerprinter) Name() string { return "listserv_cgi_exe" }
+
+// ProbeEndpoint returns the /cgi-bin/wa.exe path with the version query.
+func (f *ListservCGIExeFingerprinter) ProbeEndpoint() string {
+	return "/cgi-bin/wa.exe" + listservVersionQuery
+}
+
+// ProbeAccept requests HTML; the version page is served as text/html.
+func (f *ListservCGIExeFingerprinter) ProbeAccept() string { return "text/html" }
+
+// Match is a fast pre-filter shared with the other active fingerprinters.
+func (f *ListservCGIExeFingerprinter) Match(resp *http.Response) bool { return matchListserv(resp) }
+
+// Fingerprint performs LISTSERV detection, shared with the other active
+// fingerprinters.
+func (f *ListservCGIExeFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
+	return fingerprintListserv(resp, body)
+}
+
+// ── FP4: ListservWebFingerprinter (passive web interface markers) ────────────
+
+// ListservWebFingerprinter passively detects LISTSERV web interface pages
+// already fetched by the scan. It sends no probe of its own.
+type ListservWebFingerprinter struct{}
+
+// Name returns the fingerprinter identifier.
+func (f *ListservWebFingerprinter) Name() string { return "listserv_web" }
+
+// Match accepts HTTP 200 responses that are HTML, plain text, or untyped.
+func (f *ListservWebFingerprinter) Match(resp *http.Response) bool {
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	return ct == "" || strings.Contains(ct, "html") || strings.Contains(ct, "text/plain")
+}
+
+// Fingerprint reports LISTSERV when the body carries a web interface marker.
+func (f *ListservWebFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
+	if !f.Match(resp) {
+		return nil, nil
+	}
+	if !listservHasWebMarker(body) {
+		return nil, nil
+	}
+	return &FingerprintResult{
+		Technology: "listserv",
+		Version:    "",
+		CPEs:       []string{buildListservCPE("")},
+		Metadata: map[string]any{
+			"vendor":    "L-Soft",
+			"product":   "LISTSERV",
+			"component": "web-interface",
+		},
+	}, nil
+}
+
+// listservHasWebMarker reports whether body contains any LISTSERV web
+// interface marker.
+func listservHasWebMarker(body []byte) bool {
+	for _, re := range listservWebMarkers {
+		if re.Match(body) {
+			return true
+		}
+	}
+	return false
+}
+
 // ── Shared detection logic ────────────────────────────────────────────────────
 
 // matchListserv is the pre-filter: the version page is always an HTTP 200.
@@ -186,6 +304,10 @@ func fingerprintListserv(resp *http.Response, body []byte) (*FingerprintResult, 
 	if !listservVersionValidateRegex.MatchString(version) {
 		version = ""
 	}
+	if version != "" {
+		metadata["wa_version"] = version
+	}
+	version = listservProductVersion(version)
 
 	if b := listservBuildRegex.FindStringSubmatch(string(m[2])); b != nil {
 		metadata["build_date"] = b[1]
@@ -194,12 +316,28 @@ func fingerprintListserv(resp *http.Response, body []byte) (*FingerprintResult, 
 		}
 	}
 
+	if h := listservHostnameRegex.FindSubmatch(body[len(m[0]):]); h != nil {
+		metadata["hostname"] = string(h[1])
+	}
+
 	return &FingerprintResult{
 		Technology: "listserv",
 		Version:    version,
 		CPEs:       []string{buildListservCPE(version)},
 		Metadata:   metadata,
 	}, nil
+}
+
+// listservProductVersion returns waVersion when it is also the LISTSERV
+// product version (major number >= 16), and "" otherwise. Example: "17.0-2021a"
+// returns "17.0-2021a"; "2.3.42" returns "".
+func listservProductVersion(waVersion string) string {
+	majorStr, _, _ := strings.Cut(waVersion, ".")
+	major, err := strconv.Atoi(majorStr)
+	if err != nil || major < listservProductMinMajor {
+		return ""
+	}
+	return waVersion
 }
 
 // buildListservCPE returns the LISTSERV CPE, wildcarding an unknown version.
