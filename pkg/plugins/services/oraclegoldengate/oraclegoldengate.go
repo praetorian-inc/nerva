@@ -213,7 +213,7 @@ func (p *Plugin) Run(conn net.Conn, timeout time.Duration, target plugins.Target
 		Edition: "microservices",
 		CPEs:    []string{buildGoldenGateCPE(version)},
 	}
-	return plugins.CreateServiceFrom(target, payload, false, version, plugins.TCP), nil
+	return plugins.CreateHTTPServiceFrom(target, payload, false, version, plugins.TCP), nil
 }
 
 func (p *Plugin) PortPriority(port uint16) bool {
@@ -241,7 +241,7 @@ func (p *TLSPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Tar
 		Edition: "microservices",
 		CPEs:    []string{buildGoldenGateCPE(version)},
 	}
-	service := plugins.CreateServiceFrom(target, payload, true, version, plugins.TCPTLS)
+	service := plugins.CreateHTTPServiceFrom(target, payload, true, version, plugins.TCPTLS)
 	if target.Misconfigs {
 		service.SecurityFindings = append(service.SecurityFindings, plugins.CheckTLS(conn)...)
 	}

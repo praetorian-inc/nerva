@@ -237,6 +237,18 @@ func TestEvaluateOUAF(t *testing.T) {
 			expectedUTA:  false,
 		},
 		{
+			name: "case-only redirect from lowercase-enforcing server does not trigger",
+			evidence: []ouafEvidence{
+				{
+					path:       "/ouaf/loginPage.jsp",
+					statusCode: http.StatusMovedPermanently,
+					location:   "https://www.example.com/ouaf/loginpage.jsp",
+				},
+			},
+			expectedOUAF: false,
+			expectedUTA:  false,
+		},
+		{
 			name: "ouaf cis.jsp 200 without product marker does not trigger",
 			evidence: []ouafEvidence{
 				{
@@ -273,6 +285,30 @@ func TestEvaluateOUAF(t *testing.T) {
 			expectedUTA:  false,
 		},
 		{
+			name: "ouaf rest SPA shell with application/javascript script does not trigger",
+			evidence: []ouafEvidence{
+				{
+					path:       "/ouaf/rest",
+					statusCode: http.StatusOK,
+					body:       `<html><head><script type="application/javascript" src="/static/app.js"></script></head><body><div id="root"></div></body></html>`,
+				},
+			},
+			expectedOUAF: false,
+			expectedUTA:  false,
+		},
+		{
+			name: "ouaf rest generic JSON with application field does not trigger",
+			evidence: []ouafEvidence{
+				{
+					path:       "/ouaf/rest",
+					statusCode: http.StatusOK,
+					body:       `{"application":"my-service","status":"ok"}`,
+				},
+			},
+			expectedOUAF: false,
+			expectedUTA:  false,
+		},
+		{
 			name: "ouaf rest endpoint 404 does not trigger",
 			evidence: []ouafEvidence{
 				{
@@ -282,6 +318,19 @@ func TestEvaluateOUAF(t *testing.T) {
 				},
 			},
 			expectedOUAF: false,
+			expectedUTA:  false,
+		},
+		{
+			name: "redirect from cis.jsp to loginPage.jsp",
+			evidence: []ouafEvidence{
+				{
+					path:       "/ouaf/cis.jsp",
+					statusCode: http.StatusFound,
+					location:   "/ouaf/loginPage.jsp",
+					body:       "",
+				},
+			},
+			expectedOUAF: true,
 			expectedUTA:  false,
 		},
 		{
@@ -846,4 +895,45 @@ func TestServiceOracleOUAF_Type(t *testing.T) {
 		s := plugins.ServiceOracleOUAF{OUAF: false, UTA: false}
 		assert.Equal(t, "oracle_ouaf", s.Type())
 	})
+}
+
+func TestEvaluateOUAF_PathPreservingRedirectDoesNotTrigger(t *testing.T) {
+	paths := []string{"/ouaf/loginPage.jsp", "/ouaf/cis.jsp", "/ouaf/rest", "/uta/login.html"}
+	statuses := []int{301, 302, 307, 308}
+	for _, p := range paths {
+		for _, s := range statuses {
+			t.Run(fmt.Sprintf("%s_%d", p, s), func(t *testing.T) {
+				_, ouaf, uta := evaluateOUAF([]ouafEvidence{
+					{path: p, statusCode: s, location: "https://other.example.test" + p},
+				})
+				assert.False(t, ouaf)
+				assert.False(t, uta)
+			})
+		}
+	}
+}
+
+func TestOUAFPlugin_Run_NegativePathPreservingRedirect(t *testing.T) {
+	// Generic host/HTTPS redirects repeat the requested path on another host.
+	// That is not product evidence and must not detect.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://other.example.test"+r.URL.Path, http.StatusMovedPermanently)
+	}))
+	defer server.Close()
+
+	addr := parseTestServerAddr(t, server.URL)
+	conn, err := net.DialTimeout("tcp", strings.TrimPrefix(server.URL, "http://"), 5*time.Second)
+	require.NoError(t, err)
+	defer conn.Close()
+
+	target := plugins.Target{
+		Host:    addr.Addr().String(),
+		Address: addr,
+	}
+
+	plugin := &OUAFPlugin{}
+	service, err := plugin.Run(conn, 5*time.Second, target)
+
+	require.NoError(t, err)
+	assert.Nil(t, service)
 }

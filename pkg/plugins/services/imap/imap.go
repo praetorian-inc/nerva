@@ -164,7 +164,16 @@ func detectIMAP(conn net.Conn, timeout time.Duration) (string, []string, bool, e
 		}
 	}
 	caps, notIMAP, err := checkCapability(conn, timeout)
-	return string(response[5:]), caps, notIMAP, err
+
+	/* Strip the "* OK " greeting prefix to recover the banner. checkGreeting
+	/* accepts the 4-byte greeting "* OK", so guard the slice: a short greeting
+	/* (e.g. a hostile server sending exactly "* OK") would otherwise panic with
+	/* "slice bounds out of range". */
+	banner := ""
+	if len(response) > 5 {
+		banner = string(response[5:])
+	}
+	return banner, caps, notIMAP, err
 }
 
 func (p *IMAPPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Target) (*plugins.Service, error) {

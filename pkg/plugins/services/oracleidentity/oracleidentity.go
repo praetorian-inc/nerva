@@ -374,7 +374,7 @@ func (p *OAMPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Tar
 		OpenSSO: openSSO,
 		CPEs:    []string{buildOAMCPE()},
 	}
-	service := plugins.CreateServiceFrom(target, payload, false, "", plugins.TCP)
+	service := plugins.CreateHTTPServiceFrom(target, payload, false, "", plugins.TCP)
 	if target.Misconfigs {
 		service.AnonymousAccess = true
 		service.SecurityFindings = append(service.SecurityFindings, oamFinding())
@@ -400,7 +400,7 @@ func (p *OAMTLSPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.
 		OpenSSO: openSSO,
 		CPEs:    []string{buildOAMCPE()},
 	}
-	service := plugins.CreateServiceFrom(target, payload, true, "", plugins.TCPTLS)
+	service := plugins.CreateHTTPServiceFrom(target, payload, true, "", plugins.TCPTLS)
 	if target.Misconfigs {
 		service.AnonymousAccess = true
 		service.SecurityFindings = append(service.SecurityFindings, oamFinding())
@@ -429,7 +429,7 @@ func (p *OIMPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Tar
 		Legacy: legacy,
 		CPEs:   []string{buildOIMCPE()},
 	}
-	service := plugins.CreateServiceFrom(target, payload, false, "", plugins.TCP)
+	service := plugins.CreateHTTPServiceFrom(target, payload, false, "", plugins.TCP)
 	if target.Misconfigs {
 		service.AnonymousAccess = true
 		service.SecurityFindings = append(service.SecurityFindings, oimFinding())
@@ -455,7 +455,7 @@ func (p *OIMTLSPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.
 		Legacy: legacy,
 		CPEs:   []string{buildOIMCPE()},
 	}
-	service := plugins.CreateServiceFrom(target, payload, true, "", plugins.TCPTLS)
+	service := plugins.CreateHTTPServiceFrom(target, payload, true, "", plugins.TCPTLS)
 	if target.Misconfigs {
 		service.AnonymousAccess = true
 		service.SecurityFindings = append(service.SecurityFindings, oimFinding())
