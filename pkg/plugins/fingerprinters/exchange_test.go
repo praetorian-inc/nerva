@@ -64,12 +64,12 @@ func TestExchangeFingerprinter_Match(t *testing.T) {
 			want: true,
 		},
 		{
-			name: "IIS with X-AspNet-Version returns true",
+			name: "IIS with X-AspNet-Version returns false",
 			headers: map[string]string{
 				"Server":           "Microsoft-IIS/10.0",
 				"X-AspNet-Version": "4.0.30319",
 			},
-			want: true,
+			want: false,
 		},
 		{
 			name: "Plain IIS without Exchange indicators returns false",
@@ -330,6 +330,21 @@ func TestMapExchangeEdition(t *testing.T) {
 			want:       "Exchange Server 2013",
 		},
 		{
+			name:       "Exchange 2010 (14.3.x)",
+			owaVersion: "14.3.123.4",
+			want:       "Exchange Server 2010",
+		},
+		{
+			name:       "Exchange 2010 (14.0.x)",
+			owaVersion: "14.0.639.21",
+			want:       "Exchange Server 2010",
+		},
+		{
+			name:       "Exchange 2007 (8.3.x)",
+			owaVersion: "8.3.83.6",
+			want:       "Exchange Server 2007",
+		},
+		{
 			name:       "Unknown version",
 			owaVersion: "16.0.1000.0",
 			want:       "",
@@ -412,17 +427,6 @@ func TestExchangeFingerprinter_Fingerprint_NoVersionHeader(t *testing.T) {
 			headers: map[string]string{
 				"Server":   "Microsoft-IIS/10.0",
 				"Location": "https://mail.example.com/owa/",
-			},
-			wantNonNil:     true,
-			wantTechnology: "exchange_server",
-			wantVersion:    "",
-			wantIISVersion: "Microsoft-IIS/10.0",
-		},
-		{
-			name: "IIS with ASP.NET without X-OWA-Version should return result",
-			headers: map[string]string{
-				"Server":           "Microsoft-IIS/10.0",
-				"X-AspNet-Version": "4.0.30319",
 			},
 			wantNonNil:     true,
 			wantTechnology: "exchange_server",
@@ -588,4 +592,116 @@ func TestExchangeFingerprinter_Fingerprint_NonExchangeIIS(t *testing.T) {
 	if result != nil {
 		t.Fatalf("Fingerprint() = %+v, want nil for non-Exchange IIS page", result)
 	}
+}
+
+// TestExchangeFingerprinter_IISWithAspNetOnly_NotExchange covers the case that
+// used to be evidence: IIS plus X-AspNet-Version with no Exchange signal.
+func TestExchangeFingerprinter_IISWithAspNetOnly_NotExchange(t *testing.T) {
+	fp := &ExchangeFingerprinter{}
+	resp := &http.Response{Header: make(http.Header)}
+	resp.Header.Set("Server", "Microsoft-IIS/10.0")
+	resp.Header.Set("X-AspNet-Version", "4.0.30319")
+
+	if fp.Match(resp) {
+		t.Error("Match() = true for IIS + X-AspNet-Version only, want false")
+	}
+	result, err := fp.Fingerprint(resp, []byte{})
+	require.NoError(t, err)
+	if result != nil {
+		t.Errorf("Fingerprint() = %+v, want nil", result)
+	}
+}
+
+// TestExchangeFingerprinter_IIS404WithAspNet_NotExchange is the regression for
+// ASP.NET sending X-AspNet-Version on a 404 for a path that does not exist.
+func TestExchangeFingerprinter_IIS404WithAspNet_NotExchange(t *testing.T) {
+	fp := &ExchangeFingerprinter{}
+	resp := &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header)}
+	resp.Header.Set("Server", "Microsoft-IIS/10.0")
+	resp.Header.Set("X-AspNet-Version", "4.0.30319")
+
+	if fp.Match(resp) {
+		t.Error("Match() = true for IIS 404 with X-AspNet-Version, want false")
+	}
+	result, err := fp.Fingerprint(resp, []byte("<html>Not Found</html>"))
+	require.NoError(t, err)
+	if result != nil {
+		t.Errorf("Fingerprint() = %+v, want nil", result)
+	}
+}
+
+// TestExchangeFingerprinter_Fingerprint_Non200BodyIgnored ensures a 404 that
+// echoes versioned asset paths and logon markers is not treated as Exchange.
+func TestExchangeFingerprinter_Fingerprint_Non200BodyIgnored(t *testing.T) {
+	fp := &ExchangeFingerprinter{}
+	body := []byte(`<html><link href="/owa/auth/15.1.1979/themes/resources/favicon.ico" />
+<form id="logonForm"></form></html>`)
+	resp := &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header)}
+	resp.Header.Set("Server", "Microsoft-IIS/10.0")
+	resp.Header.Set("Content-Type", "text/html")
+
+	result, err := fp.Fingerprint(resp, body)
+	require.NoError(t, err)
+	if result != nil {
+		t.Errorf("Fingerprint() = %+v, want nil for 404 body", result)
+	}
+}
+
+// TestExchangeFingerprinter_Fingerprint_Exchange2010LogonPage covers the
+// Exchange 2010 asset path, which has no auth/ segment.
+func TestExchangeFingerprinter_Fingerprint_Exchange2010LogonPage(t *testing.T) {
+	fp := &ExchangeFingerprinter{}
+	body := []byte(`<html><head><link href="/owa/14.3.123.4/themes/resources/favicon.ico"></head></html>`)
+	resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}
+	resp.Header.Set("Server", "Microsoft-IIS/7.5")
+	resp.Header.Set("Content-Type", "text/html")
+
+	result, err := fp.Fingerprint(resp, body)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	if result.Version != "14.3.123.4" {
+		t.Errorf("Version = %q, want %q", result.Version, "14.3.123.4")
+	}
+	if edition, _ := result.Metadata["exchange_edition"].(string); edition != "Exchange Server 2010" {
+		t.Errorf("Metadata[exchange_edition] = %q, want %q", edition, "Exchange Server 2010")
+	}
+	expectedCPE := "cpe:2.3:a:microsoft:exchange_server:14.3.123.4:*:*:*:*:*:*:*"
+	if len(result.CPEs) == 0 || result.CPEs[0] != expectedCPE {
+		t.Errorf("CPE = %v, want %q", result.CPEs, expectedCPE)
+	}
+	if src, _ := result.Metadata["version_source"].(string); src != "logon_page" {
+		t.Errorf("Metadata[version_source] = %q, want %q", src, "logon_page")
+	}
+}
+
+// TestExchangeFingerprinter_Fingerprint_Exchange2007LogonPage covers the
+// Exchange 2007 asset path (8.x build numbers).
+func TestExchangeFingerprinter_Fingerprint_Exchange2007LogonPage(t *testing.T) {
+	fp := &ExchangeFingerprinter{}
+	body := []byte(`<link href="/owa/8.3.83.6/themes/base/favicon.ico">`)
+	resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}
+	resp.Header.Set("Server", "Microsoft-IIS/7.5")
+	resp.Header.Set("Content-Type", "text/html")
+
+	result, err := fp.Fingerprint(resp, body)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	if result.Version != "8.3.83.6" {
+		t.Errorf("Version = %q, want %q", result.Version, "8.3.83.6")
+	}
+	if edition, _ := result.Metadata["exchange_edition"].(string); edition != "Exchange Server 2007" {
+		t.Errorf("Metadata[exchange_edition] = %q, want %q", edition, "Exchange Server 2007")
+	}
+	if src, _ := result.Metadata["version_source"].(string); src != "logon_page" {
+		t.Errorf("Metadata[version_source] = %q, want %q", src, "logon_page")
+	}
+}
+
+// TestExchangeFingerprinters_Registered checks the probe is registered with its
+// endpoint and that the removed /owa/ root probe is gone. GetProbeEndpoints only
+// reads the registry, so no global state is modified.
+func TestExchangeFingerprinters_Registered(t *testing.T) {
+	endpoints := GetProbeEndpoints()
+	require.Equal(t, "/owa/auth/logon.aspx", endpoints["exchange"])
+	require.NotContains(t, endpoints, "exchange_owa_root")
 }
