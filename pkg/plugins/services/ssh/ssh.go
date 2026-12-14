@@ -101,8 +101,8 @@ func checkOpenSSHEOL(banner string) *plugins.SecurityFinding {
 // buildSSHFindings returns no findings, making this helper safe to use for
 // partial-state early returns as well.
 func makeSSHService(target plugins.Target, payload plugins.ServiceSSH, algo map[string]string, passwordAuth bool) *plugins.Service {
-	applySSHBannerFingerprinting(&payload, payload.Banner)
-	service := plugins.CreateServiceFrom(target, payload, false, "", plugins.TCP)
+	productVersion := applySSHBannerFingerprinting(&payload, payload.Banner)
+	service := plugins.CreateServiceFrom(target, payload, false, productVersion, plugins.TCP)
 	service.SecurityFindings = buildSSHFindings(algo, passwordAuth)
 	if target.Misconfigs {
 		if finding := checkOpenSSHEOL(payload.Banner); finding != nil {
@@ -575,17 +575,24 @@ func (p *SSHPlugin) Priority() int {
 	return 2
 }
 
-// applySSHBannerFingerprinting enriches the payload with product-level
-// fingerprinting derived from the SSH version-exchange banner (e.g., MOVEit
-// Transfer SFTP). Mutates payload in place. No-op when the banner doesn't
-// match any known product.
-func applySSHBannerFingerprinting(payload *plugins.ServiceSSH, banner string) {
-	if r := fingerprinters.FingerprintMOVEitSSHBanner(banner); r != nil {
+func applySSHBannerFingerprinting(payload *plugins.ServiceSSH, banner string) (productVersion string) {
+	results := []*fingerprinters.FingerprintResult{
+		fingerprinters.FingerprintMOVEitSSHBanner(banner),
+		fingerprinters.FingerprintSSHProductBanner(banner),
+	}
+	for _, r := range results {
+		if r == nil {
+			continue
+		}
 		payload.Technologies = append(payload.Technologies, r.Technology)
 		payload.CPEs = append(payload.CPEs, r.CPEs...)
 		if payload.FingerprintMetadata == nil {
 			payload.FingerprintMetadata = map[string]map[string]any{}
 		}
 		payload.FingerprintMetadata[r.Technology] = r.Metadata
+		if r.Version != "" {
+			productVersion = r.Version
+		}
 	}
+	return productVersion
 }
