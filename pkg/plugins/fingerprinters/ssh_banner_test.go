@@ -144,19 +144,20 @@ func TestFingerprintSSHProductBannerFirstLine(t *testing.T) {
 
 func TestFingerprintSSHProductBannerLength(t *testing.T) {
 	const prefix = "SSH-2.0-OpenSSH_9.5 "
-	at := prefix + strings.Repeat("a", 255-len(prefix))
-	over := prefix + strings.Repeat("a", 256-len(prefix))
+	at := prefix + strings.Repeat("a", 253-len(prefix))
+	over := prefix + strings.Repeat("a", 254-len(prefix))
 
-	if len(at) != 255 || len(over) != 256 {
-		t.Fatalf("fixture lengths = %d, %d, want 255, 256", len(at), len(over))
+	if len(at+"\r\n") != 255 || len(over+"\r\n") != 256 {
+		t.Fatalf("fixture lengths with CRLF = %d, %d, want 255, 256", len(at+"\r\n"), len(over+"\r\n"))
 	}
-	if got := FingerprintSSHProductBanner(at); got == nil {
-		t.Error("255-byte first line did not match")
+	for _, banner := range []string{at, at + "\r\n", at + "\n"} {
+		if got := FingerprintSSHProductBanner(banner); got == nil {
+			t.Errorf("253-byte first line (%d bytes read) did not match", len(banner))
+		}
 	}
-	if got := FingerprintSSHProductBanner(over); got != nil {
-		t.Errorf("256-byte first line matched: %+v", got)
-	}
-	if got := FingerprintSSHProductBanner(over + "\r\n"); got != nil {
-		t.Errorf("256-byte first line with CRLF matched: %+v", got)
+	for _, banner := range []string{over, over + "\r\n", over + "\n"} {
+		if got := FingerprintSSHProductBanner(banner); got != nil {
+			t.Errorf("254-byte first line (%d bytes read) matched: %+v", len(banner), got)
+		}
 	}
 }

@@ -20,7 +20,7 @@ import (
 	"strings"
 )
 
-const sshIdentificationLineMaxBytes = 255
+const sshIdentificationLineMaxBytes = 255 - len("\r\n")
 
 var (
 	dropbearSSHBannerRegex = regexp.MustCompile(
