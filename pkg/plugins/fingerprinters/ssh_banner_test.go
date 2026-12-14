@@ -119,6 +119,7 @@ func TestFingerprintSSHProductBannerFirstLine(t *testing.T) {
 	}{
 		{"binary_after_crlf", "SSH-2.0-OpenSSH_10.6\r\n\x00\x00\x01", "openssh", "SSH-2.0-OpenSSH_10.6"},
 		{"bare_lf", "SSH-1.99-OpenSSH_6.6.1p1\n\x00", "openssh", "SSH-1.99-OpenSSH_6.6.1p1"},
+		{"control_and_bidi_in_first_line", "SSH-2.0-OpenSSH_9.6p1 \x1b[31mred\u202e\r\n", "openssh", "SSH-2.0-OpenSSH_9.6p1 [31mred"},
 		{"dropbear_kexinit_follows", "SSH-2.0-dropbear_2026.95\r\n\x00\x00\x02\x04\x14sntrup761x25519-sha512@openssh.com", "dropbear", "SSH-2.0-dropbear_2026.95"},
 	}
 	for _, tt := range tests {

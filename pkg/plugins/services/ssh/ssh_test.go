@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -307,7 +308,7 @@ func TestSSHPlugin_BannerFingerprintingMOVEit(t *testing.T) {
 	if len(openssh.Technologies) != 1 || openssh.Technologies[0] != "openssh" {
 		t.Errorf("Technologies = %v, want [openssh]", openssh.Technologies)
 	}
-	if !containsString(openssh.CPEs, "cpe:2.3:a:openbsd:openssh:8.9:p1:*:*:*:*:*:*") {
+	if !slices.Contains(openssh.CPEs, "cpe:2.3:a:openbsd:openssh:8.9:p1:*:*:*:*:*:*") {
 		t.Errorf("CPEs = %v, want to include the openssh 8.9 p1 CPE", openssh.CPEs)
 	}
 	opensshMeta := openssh.FingerprintMetadata["openssh"]
@@ -333,6 +334,10 @@ func TestMakeSSHService_AppliesBannerFingerprinting(t *testing.T) {
 	service := makeSSHService(target, payload, nil, false)
 	if service == nil {
 		t.Fatal("makeSSHService returned nil, want *plugins.Service")
+	}
+
+	if service.Version != "" {
+		t.Errorf("Version = %q, want none for MOVEit", service.Version)
 	}
 
 	var got plugins.ServiceSSH
@@ -370,7 +375,7 @@ func TestMakeSSHService_AppliesBannerFingerprinting(t *testing.T) {
 	if len(openssh.Technologies) != 1 || openssh.Technologies[0] != "openssh" {
 		t.Errorf("Technologies = %v, want [openssh]", openssh.Technologies)
 	}
-	if !containsString(openssh.CPEs, "cpe:2.3:a:openbsd:openssh:8.9:p1:*:*:*:*:*:*") {
+	if !slices.Contains(openssh.CPEs, "cpe:2.3:a:openbsd:openssh:8.9:p1:*:*:*:*:*:*") {
 		t.Errorf("CPEs = %v, want to include the openssh 8.9 p1 CPE", openssh.CPEs)
 	}
 	opensshMeta := openssh.FingerprintMetadata["openssh"]
@@ -479,15 +484,6 @@ func decodeSSHService(t *testing.T, service *plugins.Service) plugins.ServiceSSH
 	return got
 }
 
-func containsString(values []string, want string) bool {
-	for _, v := range values {
-		if v == want {
-			return true
-		}
-	}
-	return false
-}
-
 func hasProductCPE(cpes []string) bool {
 	for _, cpe := range cpes {
 		if strings.HasPrefix(cpe, "cpe:2.3:a:openbsd:openssh:") || strings.HasPrefix(cpe, "cpe:2.3:a:dropbear_ssh_project:") {
@@ -540,7 +536,7 @@ func TestSSHRecordedOpenSSHMatches(t *testing.T) {
 		t.Errorf("Technologies = %v, want [openssh]", got.Technologies)
 	}
 	const wantCPE = "cpe:2.3:a:openbsd:openssh:10.3:*:*:*:*:*:*:*"
-	if !containsString(got.CPEs, wantCPE) {
+	if !slices.Contains(got.CPEs, wantCPE) {
 		t.Errorf("CPEs = %v, want to include %q", got.CPEs, wantCPE)
 	}
 	assertProductMetadata(t, got, "openssh", map[string]any{
@@ -581,7 +577,7 @@ func TestSSHRecordedDropbearMatches(t *testing.T) {
 		t.Errorf("Technologies = %v, want [dropbear]", got.Technologies)
 	}
 	const wantCPE = "cpe:2.3:a:dropbear_ssh_project:dropbear_ssh:2026.95:*:*:*:*:*:*:*"
-	if !containsString(got.CPEs, wantCPE) {
+	if !slices.Contains(got.CPEs, wantCPE) {
 		t.Errorf("CPEs = %v, want to include %q", got.CPEs, wantCPE)
 	}
 	assertProductMetadata(t, got, "dropbear", map[string]any{
@@ -597,34 +593,39 @@ func TestMakeSSHService_ProductBannerFingerprinting(t *testing.T) {
 	tests := []struct {
 		banner          string
 		technology      string
+		version         string
 		cpe             string
 		vendor          string
 		product         string
 		protocolVersion string
 		bannerMetadata  string
 	}{
-		{"SSH-2.0-dropbear_2026.95", "dropbear", "cpe:2.3:a:dropbear_ssh_project:dropbear_ssh:2026.95:*:*:*:*:*:*:*", "Matt Johnston", "Dropbear SSH", "2.0", "SSH-2.0-dropbear_2026.95"},
-		{"SSH-2.0-dropbear_2022.83", "dropbear", "cpe:2.3:a:dropbear_ssh_project:dropbear_ssh:2022.83:*:*:*:*:*:*:*", "Matt Johnston", "Dropbear SSH", "2.0", "SSH-2.0-dropbear_2022.83"},
-		{"SSH-2.0-dropbear_0.52", "dropbear", "cpe:2.3:a:dropbear_ssh_project:dropbear_ssh:0.52:*:*:*:*:*:*:*", "Matt Johnston", "Dropbear SSH", "2.0", "SSH-2.0-dropbear_0.52"},
-		{"SSH-2.0-Dropbear_2019.78", "dropbear", "cpe:2.3:a:dropbear_ssh_project:dropbear_ssh:2019.78:*:*:*:*:*:*:*", "Matt Johnston", "Dropbear SSH", "2.0", "SSH-2.0-Dropbear_2019.78"},
-		{"SSH-2.0-dropbear_2022.83-1", "dropbear", "cpe:2.3:a:dropbear_ssh_project:dropbear_ssh:2022.83:*:*:*:*:*:*:*", "Matt Johnston", "Dropbear SSH", "2.0", "SSH-2.0-dropbear_2022.83-1"},
-		{"SSH-2.0-OpenSSH_10.6", "openssh", "cpe:2.3:a:openbsd:openssh:10.6:*:*:*:*:*:*:*", "OpenBSD", "OpenSSH", "2.0", "SSH-2.0-OpenSSH_10.6"},
-		{"SSH-2.0-OpenSSH_9.5 FreeBSD-20240318", "openssh", "cpe:2.3:a:openbsd:openssh:9.5:*:*:*:*:*:*:*", "OpenBSD", "OpenSSH", "2.0", "SSH-2.0-OpenSSH_9.5 FreeBSD-20240318"},
-		{"SSH-2.0-OpenSSH_10.0p2 Debian-7+deb13u4", "openssh", "cpe:2.3:a:openbsd:openssh:10.0:p2:*:*:*:*:*:*", "OpenBSD", "OpenSSH", "2.0", "SSH-2.0-OpenSSH_10.0p2 Debian-7+deb13u4"},
-		{"SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.20", "openssh", "cpe:2.3:a:openbsd:openssh:9.6:p1:*:*:*:*:*:*", "OpenBSD", "OpenSSH", "2.0", "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.20"},
-		{"SSH-1.99-OpenSSH_6.6.1p1", "openssh", "cpe:2.3:a:openbsd:openssh:6.6.1:p1:*:*:*:*:*:*", "OpenBSD", "OpenSSH", "1.99", "SSH-1.99-OpenSSH_6.6.1p1"},
+		{"SSH-2.0-dropbear_2026.95", "dropbear", "2026.95", "cpe:2.3:a:dropbear_ssh_project:dropbear_ssh:2026.95:*:*:*:*:*:*:*", "Matt Johnston", "Dropbear SSH", "2.0", "SSH-2.0-dropbear_2026.95"},
+		{"SSH-2.0-dropbear_2022.83", "dropbear", "2022.83", "cpe:2.3:a:dropbear_ssh_project:dropbear_ssh:2022.83:*:*:*:*:*:*:*", "Matt Johnston", "Dropbear SSH", "2.0", "SSH-2.0-dropbear_2022.83"},
+		{"SSH-2.0-dropbear_0.52", "dropbear", "0.52", "cpe:2.3:a:dropbear_ssh_project:dropbear_ssh:0.52:*:*:*:*:*:*:*", "Matt Johnston", "Dropbear SSH", "2.0", "SSH-2.0-dropbear_0.52"},
+		{"SSH-2.0-Dropbear_2019.78", "dropbear", "2019.78", "cpe:2.3:a:dropbear_ssh_project:dropbear_ssh:2019.78:*:*:*:*:*:*:*", "Matt Johnston", "Dropbear SSH", "2.0", "SSH-2.0-Dropbear_2019.78"},
+		{"SSH-2.0-dropbear_2022.83-1", "dropbear", "2022.83", "cpe:2.3:a:dropbear_ssh_project:dropbear_ssh:2022.83:*:*:*:*:*:*:*", "Matt Johnston", "Dropbear SSH", "2.0", "SSH-2.0-dropbear_2022.83-1"},
+		{"SSH-2.0-OpenSSH_10.6", "openssh", "10.6", "cpe:2.3:a:openbsd:openssh:10.6:*:*:*:*:*:*:*", "OpenBSD", "OpenSSH", "2.0", "SSH-2.0-OpenSSH_10.6"},
+		{"SSH-2.0-OpenSSH_9.5 FreeBSD-20240318", "openssh", "9.5", "cpe:2.3:a:openbsd:openssh:9.5:*:*:*:*:*:*:*", "OpenBSD", "OpenSSH", "2.0", "SSH-2.0-OpenSSH_9.5 FreeBSD-20240318"},
+		{"SSH-2.0-OpenSSH_10.0p2 Debian-7+deb13u4", "openssh", "10.0p2", "cpe:2.3:a:openbsd:openssh:10.0:p2:*:*:*:*:*:*", "OpenBSD", "OpenSSH", "2.0", "SSH-2.0-OpenSSH_10.0p2 Debian-7+deb13u4"},
+		{"SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.20", "openssh", "9.6p1", "cpe:2.3:a:openbsd:openssh:9.6:p1:*:*:*:*:*:*", "OpenBSD", "OpenSSH", "2.0", "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.20"},
+		{"SSH-1.99-OpenSSH_6.6.1p1", "openssh", "6.6.1p1", "cpe:2.3:a:openbsd:openssh:6.6.1:p1:*:*:*:*:*:*", "OpenBSD", "OpenSSH", "1.99", "SSH-1.99-OpenSSH_6.6.1p1"},
 	}
 
 	for _, tt := range tests {
 		for _, misconfigs := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/misconfigs=%t", tt.banner, misconfigs), func(t *testing.T) {
 				target := plugins.Target{Host: "product.local", Misconfigs: misconfigs}
-				got := decodeSSHService(t, makeSSHService(target, plugins.ServiceSSH{Banner: tt.banner}, nil, false))
+				service := makeSSHService(target, plugins.ServiceSSH{Banner: tt.banner}, nil, false)
+				got := decodeSSHService(t, service)
 
+				if service.Version != tt.version {
+					t.Errorf("Version = %q, want %q", service.Version, tt.version)
+				}
 				if len(got.Technologies) != 1 || got.Technologies[0] != tt.technology {
 					t.Errorf("Technologies = %v, want [%s]", got.Technologies, tt.technology)
 				}
-				if !containsString(got.CPEs, tt.cpe) {
+				if !slices.Contains(got.CPEs, tt.cpe) {
 					t.Errorf("CPEs = %v, want to include %q", got.CPEs, tt.cpe)
 				}
 				assertProductMetadata(t, got, tt.technology, map[string]any{
@@ -658,8 +659,12 @@ func TestMakeSSHService_ProductBannerNoMatch(t *testing.T) {
 		for _, misconfigs := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/misconfigs=%t", banner, misconfigs), func(t *testing.T) {
 				target := plugins.Target{Host: "product.local", Misconfigs: misconfigs}
-				got := decodeSSHService(t, makeSSHService(target, plugins.ServiceSSH{Banner: banner}, nil, false))
+				service := makeSSHService(target, plugins.ServiceSSH{Banner: banner}, nil, false)
+				got := decodeSSHService(t, service)
 
+				if service.Version != "" {
+					t.Errorf("Version = %q, want none", service.Version)
+				}
 				if len(got.Technologies) != 0 {
 					t.Errorf("Technologies = %v, want none", got.Technologies)
 				}
