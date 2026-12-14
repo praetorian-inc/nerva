@@ -98,7 +98,7 @@ jobs:
       # This action commits ONLY to the bot branch and opens/updates a PR.
       # No push to main, approval, merge, or auto-merge step is permitted here.
       - name: Propose lifecycle changes for human review
-        uses: praetorian-inc/public-workflows/.github/actions/open-pr@a66c7d1a1e70762d840252cbfd1a025bf41cff7e  # v2.22.2
+        uses: praetorian-inc/public-workflows/.github/actions/open-pr@615200de4e6446ba9eed485e5f19ac8b2a524547  # v2.22.8
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           base: main
