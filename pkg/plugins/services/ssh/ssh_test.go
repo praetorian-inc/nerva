@@ -649,7 +649,7 @@ func TestMakeSSHService_ProductBannerNoMatch(t *testing.T) {
 		"SSH-2.0-OpenSSH_for_Windows_9.5",
 		"SSH-1.5-OpenSSH_7.4",
 		"SSH-2.0-Foo OpenSSH_9.5",
-		"SSH-2.0-libssh_0.9.6",
+		"SSH-2.0-libssh2_1.11.0",
 		"SSH-2.0-dropbear_2022.83p1",
 		"SSH-2.0-OpenSSH_9.5.",
 		"SSH-2.0-OpenSSH_9.5p",
@@ -693,5 +693,91 @@ func TestMakeSSHService_ProductBannerNoFindings(t *testing.T) {
 				t.Errorf("SecurityFindings = %+v, want none", service.SecurityFindings)
 			}
 		})
+	}
+}
+
+func TestSSHRecordedMinaSSHDMatches(t *testing.T) {
+	service, got := recordedSSHService(t, "apache_mina_sshd_2.19.0_first_read.bin")
+
+	if service.Protocol != plugins.ProtoSSH {
+		t.Errorf("Protocol = %q, want %q", service.Protocol, plugins.ProtoSSH)
+	}
+	if service.Version != "2.19.0" {
+		t.Errorf("Version = %q, want 2.19.0", service.Version)
+	}
+	if len(got.Technologies) != 1 || got.Technologies[0] != "apache-mina-sshd" {
+		t.Errorf("Technologies = %v, want [apache-mina-sshd]", got.Technologies)
+	}
+	wantCPEs := []string{"cpe:2.3:a:apache:mina_sshd:2.19.0:*:*:*:*:*:*:*"}
+	if !slices.Equal(got.CPEs, wantCPEs) {
+		t.Errorf("CPEs = %v, want %v", got.CPEs, wantCPEs)
+	}
+	assertProductMetadata(t, got, "apache-mina-sshd", map[string]any{
+		"vendor":               "Apache",
+		"product":              "MINA SSHD",
+		"detection_method":     "ssh_banner",
+		"ssh_protocol_version": "2.0",
+		"banner":               "SSH-2.0-APACHE-SSHD-2.19.0",
+	})
+}
+
+func TestSSHRecordedGerritRejected(t *testing.T) {
+	service, got := recordedSSHService(t, "gerrit_3.9.1_first_read.bin")
+
+	if service.Protocol != plugins.ProtoSSH {
+		t.Errorf("Protocol = %q, want %q", service.Protocol, plugins.ProtoSSH)
+	}
+	if service.Version != "" {
+		t.Errorf("Version = %q, want none", service.Version)
+	}
+	if len(got.Technologies) != 0 || len(got.CPEs) != 0 || got.FingerprintMetadata != nil {
+		t.Errorf("unrecognised recorded banner populated fingerprint fields: tech=%v cpes=%v meta=%v",
+			got.Technologies, got.CPEs, got.FingerprintMetadata)
+	}
+}
+
+func TestMakeSSHService_MoreProductBanners(t *testing.T) {
+	tests := []struct {
+		banner     string
+		technology string
+		version    string
+		cpe        string
+		vendor     string
+		product    string
+	}{
+		{"SSH-2.0-mod_sftp/0.9.9", "proftpd", "", "cpe:2.3:a:proftpd:proftpd:*:*:*:*:*:*:*:*", "ProFTPD Project", "ProFTPD mod_sftp"},
+		{"SSH-2.0-ROSSSH", "mikrotik-routeros", "", "cpe:2.3:o:mikrotik:routeros:*:*:*:*:*:*:*:*", "MikroTik", "RouterOS"},
+		{"SSH-2.0-Serv-U_15.2.1.446", "serv-u", "15.2.1.446", "cpe:2.3:a:solarwinds:serv-u:15.2.1:*:*:*:*:*:*:*", "SolarWinds", "Serv-U"},
+		{"SSH-2.0-NetScreen", "juniper-screenos", "", "cpe:2.3:o:juniper:screenos:*:*:*:*:*:*:*:*", "Juniper", "ScreenOS"},
+	}
+
+	for _, tt := range tests {
+		for _, misconfigs := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/misconfigs=%t", tt.banner, misconfigs), func(t *testing.T) {
+				target := plugins.Target{Host: "product.local", Misconfigs: misconfigs}
+				service := makeSSHService(target, plugins.ServiceSSH{Banner: tt.banner}, nil, false)
+				got := decodeSSHService(t, service)
+
+				if service.Version != tt.version {
+					t.Errorf("Version = %q, want %q", service.Version, tt.version)
+				}
+				if len(got.Technologies) != 1 || got.Technologies[0] != tt.technology {
+					t.Errorf("Technologies = %v, want [%s]", got.Technologies, tt.technology)
+				}
+				if !slices.Equal(got.CPEs, []string{tt.cpe}) {
+					t.Errorf("CPEs = %v, want [%q]", got.CPEs, tt.cpe)
+				}
+				assertProductMetadata(t, got, tt.technology, map[string]any{
+					"vendor":               tt.vendor,
+					"product":              tt.product,
+					"detection_method":     "ssh_banner",
+					"ssh_protocol_version": "2.0",
+					"banner":               tt.banner,
+				})
+				if len(service.SecurityFindings) != 0 {
+					t.Errorf("SecurityFindings = %+v, want none", service.SecurityFindings)
+				}
+			})
+		}
 	}
 }
