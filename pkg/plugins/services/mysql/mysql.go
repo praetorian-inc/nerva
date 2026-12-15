@@ -486,7 +486,7 @@ func CheckInitialHandshakePacket(response []byte) (string, error) {
 	// If we skip the connection id and auth-plugin-data-part-1 fields the spec says
 	// there is a filler byte that should always be zero at this position
 	fillerPos := position + 13
-	if position >= len(response) {
+	if fillerPos >= len(response) {
 		return "", &utils.InvalidResponseErrorInfo{
 			Service: MYSQL,
 			Info:    "buffer is too small to be a valid initial handshake packet",
