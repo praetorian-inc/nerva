@@ -25,12 +25,14 @@ import (
 	"math/big"
 	"net"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/quic-go/quic-go"
 
 	"github.com/praetorian-inc/nerva/pkg/plugins"
+	"github.com/praetorian-inc/nerva/pkg/plugins/quichandshake/quictest"
 )
 
 func TestPlugin_Metadata(t *testing.T) {
@@ -129,7 +131,6 @@ func TestPlugin_RunWithMockServer(t *testing.T) {
 		NextProtos:   []string{alpnSMB},
 	}
 
-	// Listen on a random port
 	listener, err := quic.ListenAddr("127.0.0.1:0", tlsConf, nil)
 	if err != nil {
 		t.Fatalf("failed to start QUIC listener: %v", err)
@@ -138,8 +139,6 @@ func TestPlugin_RunWithMockServer(t *testing.T) {
 
 	addr := listener.Addr().(*net.UDPAddr)
 
-	// Mock server: accept one connection then close. Bound Accept so a missed
-	// handshake cannot hang the package's 10m test timeout (CI: nerva#468).
 	serverDone := make(chan struct{})
 	acceptCtx, acceptCancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer acceptCancel()
@@ -149,18 +148,15 @@ func TestPlugin_RunWithMockServer(t *testing.T) {
 		if err != nil {
 			return
 		}
-		// Keep connection alive briefly so plugin can extract metadata
 		time.Sleep(500 * time.Millisecond)
 		conn.CloseWithError(0, "")
 	}()
 
-	// Run the plugin against the mock server
 	p := &Plugin{}
 	target := plugins.Target{
 		Address: netip.MustParseAddrPort(addr.String()),
 	}
 
-	// Use a dummy conn (smbudp ignores it and dials its own)
 	dummyConn, err := net.Dial("udp", addr.String())
 	if err != nil {
 		t.Fatal(err)
@@ -178,7 +174,6 @@ func TestPlugin_RunWithMockServer(t *testing.T) {
 		t.Errorf("expected protocol smbudp, got %s", service.Protocol)
 	}
 
-	// Verify metadata contains certificate and QUIC version info
 	var meta plugins.ServiceSMBUDP
 	if err := json.Unmarshal(service.Raw, &meta); err != nil {
 		t.Fatalf("failed to unmarshal metadata: %v", err)
@@ -193,8 +188,43 @@ func TestPlugin_RunWithMockServer(t *testing.T) {
 		t.Error("expected at least one QUIC version in metadata")
 	}
 
-	select {
-	case <-serverDone:
-	case <-acceptCtx.Done():
+	acceptCancel()
+	<-serverDone
+}
+
+func TestPlugin_Run_KeyExchange(t *testing.T) {
+	cases := []struct {
+		name       string
+		host       string
+		misconfigs bool
+		wantSNI    string
+		wantDials  int32
+		wantIDs    []string
+	}{
+		{name: "classical only", host: "smb.example.test", misconfigs: true, wantSNI: "smb.example.test", wantDials: 2, wantIDs: []string{plugins.FindingTLSNoPQC}},
+		{name: "without misconfigs", host: "smb.example.test", wantSNI: "smb.example.test", wantDials: 1},
+		{name: "ip host sends no sni", host: "192.0.2.10", wantDials: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := quictest.Start(t, alpnSMB, quictest.FixedGroups(tls.X25519, tls.CurveP256))
+			service, err := (&Plugin{}).Run(nil, 3*time.Second, srv.PlaceholderTarget(tc.host, tc.misconfigs))
+			if err != nil || service == nil {
+				t.Fatalf("Run() = %v, %v, want an smbudp service", service, err)
+			}
+			var ids []string
+			for _, f := range service.SecurityFindings {
+				ids = append(ids, f.ID)
+			}
+			if !slices.Equal(ids, tc.wantIDs) {
+				t.Errorf("finding ids = %v, want %v", ids, tc.wantIDs)
+			}
+			if dials, hellos := srv.Dials(), srv.Hellos(); dials != tc.wantDials || hellos != dials {
+				t.Errorf("dials = %d, server hellos = %d, want %d of each", dials, hellos, tc.wantDials)
+			}
+			if names := srv.ServerNames(); slices.ContainsFunc(names, func(n string) bool { return n != tc.wantSNI }) {
+				t.Errorf("server names = %q, want only %q", names, tc.wantSNI)
+			}
+		})
 	}
 }

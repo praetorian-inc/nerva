@@ -16,6 +16,7 @@ package quic
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/praetorian-inc/nerva/pkg/plugins"
 	utils "github.com/praetorian-inc/nerva/pkg/plugins/pluginutils"
+	"github.com/praetorian-inc/nerva/pkg/plugins/quichandshake"
 )
 
 // QUIC Version Negotiation detection plugin (RFC 9000, RFC 8999).
@@ -38,6 +40,8 @@ const (
 	dcidLen      = 8    // Destination Connection ID length
 	minDatagram  = 1200 // RFC 9000 Section 14.1: minimum UDP datagram size
 )
+
+var http3ALPNs = []string{"h3", "h3-29"}
 
 // Well-known QUIC version numbers.
 var knownVersions = map[uint32]string{
@@ -68,7 +72,6 @@ func (p *Plugin) Name() string {
 	return "quic"
 }
 
-// Run sends a QUIC Version Negotiation probe and parses the response.
 func (p *Plugin) Run(conn net.Conn, timeout time.Duration, target plugins.Target) (*plugins.Service, error) {
 	dcid := make([]byte, dcidLen)
 	if _, err := rand.Read(dcid); err != nil {
@@ -90,7 +93,26 @@ func (p *Plugin) Run(conn net.Conn, timeout time.Duration, target plugins.Target
 		return nil, nil
 	}
 
-	return plugins.CreateServiceFrom(target, metadata, false, "", plugins.UDP), nil
+	service := plugins.CreateServiceFrom(target, metadata, true, "", plugins.UDP)
+	if target.Misconfigs {
+		service.SecurityFindings = keyExchangeFindings(timeout, target)
+	}
+	return service, nil
+}
+
+func keyExchangeFindings(timeout time.Duration, target plugins.Target) []plugins.SecurityFinding {
+	dial := func() (net.Conn, error) {
+		return target.FollowupUDP(target.Address.String(), timeout)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	state, err := quichandshake.Handshake(ctx, dial, target.Host, http3ALPNs)
+	if err != nil {
+		return nil
+	}
+	probeCtx, cancelProbe := context.WithTimeout(context.Background(), timeout)
+	defer cancelProbe()
+	return quichandshake.PQCFindings(probeCtx, dial, target.Host, state.TLS)
 }
 
 // buildVersionNegotiationProbe constructs a 1200-byte QUIC long-header packet
