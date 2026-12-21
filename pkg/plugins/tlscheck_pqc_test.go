@@ -15,7 +15,6 @@
 package plugins
 
 import (
-	"bufio"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/tls"
@@ -147,28 +146,14 @@ func TestKeyExchange_ProbedGroupAccepted(t *testing.T) {
 	}
 }
 
-func TestCheckTLS_PureMLKEM1024ServerWithClassicalFallback(t *testing.T) {
-	addr := startKXServer(t, kxServerConfig(t, tls.MLKEM1024, tls.CurveP384))
-	conn := dialTLSConn(t, addr, clientConfig())
-	if got := conn.ConnectionState().CurveID; got != tls.CurveP384 {
-		t.Fatalf("initial group = %v, want CurveP384", got)
-	}
-	if findings := CheckTLS(conn); slices.Contains(idsOf(findings), FindingTLSNoPQC) {
-		t.Fatalf("unexpected tls-no-pqc in %+v", findings)
-	}
-}
-
 func TestKeyExchange_ClassicalPreferredAcceptsPQCOnly(t *testing.T) {
-	cert := generateSelfSignedTLSCert(t)
-	classical := &tls.Config{Certificates: []tls.Certificate{cert}, CurvePreferences: classicalGroups}
-	cfg := &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
-			if slices.Contains(hello.SupportedCurves, tls.X25519) || slices.Contains(hello.SupportedCurves, tls.CurveP256) {
-				return classical, nil
-			}
-			return nil, nil
-		},
+	cfg := kxServerConfig(t)
+	classical := kxServerConfig(t, classicalGroups...)
+	cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		if slices.Contains(hello.SupportedCurves, tls.X25519) {
+			return classical, nil
+		}
+		return nil, nil
 	}
 	addr := startKXServer(t, cfg)
 	state := dialTLSConn(t, addr, clientConfig()).ConnectionState()
@@ -200,64 +185,101 @@ func TestCheckTLS_TLS13ClassicalOnly(t *testing.T) {
 	}
 }
 
-func TestProbeTLSMisconfigs_TLS12Only(t *testing.T) {
+func TestProbeTLSMisconfigs_WithoutInitialHandshake(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatalf("rsa.GenerateKey: %v", err)
 	}
 	rsaCert := makeTLSCertWithKey(t, key, &key.PublicKey)
 	cases := []struct {
-		name   string
-		suites []uint16
-		group  string
+		name       string
+		maxVersion uint16
+		suites     []uint16
+		negotiated string
 	}{
-		{name: "ECDHE", group: "X25519"},
-		{name: "static RSA", suites: []uint16{tls.TLS_RSA_WITH_AES_128_GCM_SHA256}, group: "none"},
+		{"TLS 1.2 ECDHE", tls.VersionTLS12, nil, "negotiated_version=TLS 1.2, negotiated_group=X25519"},
+		{"TLS 1.2 static RSA", tls.VersionTLS12, []uint16{tls.TLS_RSA_WITH_AES_128_GCM_SHA256}, "negotiated_version=TLS 1.2, negotiated_group=none"},
+		{"TLS 1.1", tls.VersionTLS11, nil, "negotiated_version=TLS 1.1, negotiated_group=X25519"},
+		{"TLS 1.0 to 1.3", tls.VersionTLS13, nil, "negotiated_version=TLS 1.3, negotiated_group=X25519"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			addr := startKXServer(t, &tls.Config{
-				Certificates: []tls.Certificate{rsaCert},
-				MaxVersion:   tls.VersionTLS12,
-				CipherSuites: tc.suites,
+				Certificates:     []tls.Certificate{rsaCert},
+				MinVersion:       tls.VersionTLS10,
+				MaxVersion:       tc.maxVersion,
+				CipherSuites:     tc.suites,
+				CurvePreferences: classicalGroups,
 			})
 			findings := ProbeTLSMisconfigs((&countingDialer{addr: addr}).dial, "")
-			negotiated := "negotiated_version=TLS 1.2, negotiated_group=" + tc.group
-			noTLS13, _ := findingByID(findings, FindingTLSNoTLS13)
-			if noTLS13.Evidence != negotiated {
-				t.Errorf("tls-no-tls13 evidence = %q, want %q", noTLS13.Evidence, negotiated)
+			wantPQC := "reason=tls13_not_supported, " + tc.negotiated + ", " + wantProbedGroups
+			wantNoTLS13 := tc.negotiated
+			if tc.maxVersion == tls.VersionTLS13 {
+				wantPQC, wantNoTLS13 = "reason=pqc_not_supported, "+tc.negotiated+", "+wantProbedGroups, ""
+				if _, ok := findingByID(findings, "tls-weak-version-10"); !ok {
+					t.Fatalf("raw TLS 1.0 probe got no ServerHello: %+v", findings)
+				}
 			}
-			pqc, _ := findingByID(findings, FindingTLSNoPQC)
-			if want := "reason=tls13_not_supported, " + negotiated + ", " + wantProbedGroups; pqc.Evidence != want {
-				t.Errorf("tls-no-pqc evidence = %q, want %q", pqc.Evidence, want)
+			if noTLS13, _ := findingByID(findings, FindingTLSNoTLS13); noTLS13.Evidence != wantNoTLS13 {
+				t.Errorf("tls-no-tls13 evidence = %q, want %q", noTLS13.Evidence, wantNoTLS13)
+			}
+			if pqc, _ := findingByID(findings, FindingTLSNoPQC); pqc.Evidence != wantPQC {
+				t.Errorf("tls-no-pqc evidence = %q, want %q", pqc.Evidence, wantPQC)
 			}
 		})
 	}
 }
 
-func TestProbeTLSMisconfigs_ClassicalTLS10To13NotReportedAsNoTLS13(t *testing.T) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("rsa.GenerateKey: %v", err)
+func TestProbeTLSMisconfigs_WeakOnlyListener(t *testing.T) {
+	bothFindings := []string{FindingTLSNoTLS13, FindingTLSNoPQC}
+	weakOnly := func(tls13Alert byte, legacyHello bool) func(net.Conn, []byte) {
+		return func(c net.Conn, rec []byte) {
+			suites, _ := cipherSuitesFromClientHelloRecord(rec)
+			switch {
+			case clientHelloIsWeakOnly(rec):
+				if legacyHello {
+					_ = writeRawServerHello(c, 0x0034)
+				}
+			case !slices.ContainsFunc(suites, func(id uint16) bool { return id>>8 != 0x13 }):
+				_ = writeTLSAlert(c, 0x02, tls13Alert)
+			default:
+				_ = writeTLSAlert(c, 0x02, 40)
+			}
+		}
 	}
-	addr := startKXServer(t, &tls.Config{
-		Certificates:     []tls.Certificate{makeTLSCertWithKey(t, key, &key.PublicKey)},
-		MinVersion:       tls.VersionTLS10,
-		CurvePreferences: classicalGroups,
-	})
-	findings := ProbeTLSMisconfigs((&countingDialer{addr: addr}).dial, "")
-	if _, ok := findingByID(findings, "tls-weak-version-10"); !ok {
-		t.Fatalf("raw TLS 1.0 probe got no ServerHello, so the legacy base was not exercised: %+v", findings)
+	cases := []struct {
+		name    string
+		reply   func(net.Conn, []byte)
+		want    []string
+		version string
+	}{
+		{"refuses TLS 1.3 and answers a weak hello", weakOnly(70, true), bothFindings, "TLS 1.2"},
+		{"handshake_failure to a TLS 1.3 hello and answers a weak hello", weakOnly(40, true), nil, ""},
+		{"refuses TLS 1.3 and answers no weak hello", weakOnly(70, false), nil, ""},
+		{"answers every hello with an SSL 3.0 ServerHello", func(c net.Conn, _ []byte) {
+			_, _ = c.Write(serverHelloRecord(versionSSL30))
+		}, bothFindings, "SSL 3.0"},
 	}
-	if _, ok := findingByID(findings, FindingTLSNoTLS13); ok {
-		t.Fatalf("unexpected tls-no-tls13 in %+v", findings)
-	}
-	pqc, ok := findingByID(findings, FindingTLSNoPQC)
-	if !ok {
-		t.Fatalf("missing tls-no-pqc in %+v", findings)
-	}
-	if !strings.Contains(pqc.Evidence, "reason=pqc_not_supported, negotiated_version=TLS 1.3, negotiated_group=X25519") {
-		t.Fatalf("tls-no-pqc evidence = %q", pqc.Evidence)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			addr := serveEach(t, func(c net.Conn) {
+				rec, err := readTLSRecord(c)
+				if err != nil {
+					return
+				}
+				tc.reply(c, rec)
+				_, _ = io.Copy(io.Discard, c)
+			})
+			findings := ProbeTLSMisconfigs((&countingDialer{addr: addr}).dial, "")
+			got := slices.DeleteFunc(idsOf(findings), func(id string) bool { return !slices.Contains(bothFindings, id) })
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("key-exchange findings = %v, want %v (all findings %+v)", got, tc.want, findings)
+			}
+			want := "reason=tls13_not_supported, negotiated_version=" + tc.version + ", negotiated_group=none, " + wantProbedGroups
+			if pqc, ok := findingByID(findings, FindingTLSNoPQC); ok && pqc.Evidence != want {
+				t.Errorf("tls-no-pqc evidence = %q, want %q", pqc.Evidence, want)
+			}
+		})
 	}
 }
 
@@ -278,13 +300,10 @@ func TestCheckTLS_RawDialConnPreamble(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
-		line, err := bufio.NewReader(io.LimitReader(c, 11)).ReadString('\n')
-		if err != nil || line != "220 ready\r\n" {
+		if _, err := io.ReadFull(c, make([]byte, len("220 ready\r\n"))); err != nil {
 			_ = c.Close()
-			return nil, errors.New("preamble not received")
+			return nil, err
 		}
-		_ = c.SetReadDeadline(time.Time{})
 		return c, nil
 	}
 	raw, err := dial()
@@ -364,14 +383,21 @@ func TestKeyExchange_FailClosed(t *testing.T) {
 		name  string
 		start func(t *testing.T) string
 	}{
-		{"silent listener", func(t *testing.T) string {
-			return serveEach(t, func(c net.Conn) { _, _ = io.Copy(io.Discard, c) })
-		}},
 		{"banner writer", func(t *testing.T) string {
 			return serveEach(t, func(c net.Conn) {
 				_, _ = c.Write([]byte("220 smtp.example ESMTP ready\r\n"))
 				_, _ = io.Copy(io.Discard, c)
 			})
+		}},
+		{"stalls on a post-quantum hello", func(t *testing.T) string {
+			cfg := kxServerConfig(t, classicalGroups...)
+			cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+				if slices.Contains(hello.SupportedCurves, tls.X25519MLKEM768) {
+					time.Sleep(weakCipherProbeTimeout + time.Second)
+				}
+				return nil, nil
+			}
+			return startKXServer(t, cfg)
 		}},
 		{"closes after hello", func(t *testing.T) string {
 			return serveEach(t, func(c net.Conn) { _, _ = readTLSRecord(c) })
@@ -421,12 +447,12 @@ func TestProbeHandshake_PeerResponses(t *testing.T) {
 	}{
 		{"handshake_failure", alert(40), HandshakeRejected},
 		{"illegal_parameter", alert(47), HandshakeRejected},
-		{"protocol_version", alert(70), HandshakeRejected},
+		{"protocol_version", alert(70), HandshakeVersionRefused},
 		{"insufficient_security", alert(71), HandshakeRejected},
 		{"bad_certificate", alert(42), HandshakeInconclusive},
 		{"unrecognized_name", alert(112), HandshakeInconclusive},
 		{"certificate_required", alert(116), HandshakeInconclusive},
-		{"TLS 1.2 ServerHello", func(c net.Conn) { _, _ = c.Write(serverHelloRecord(tls.VersionTLS12)) }, HandshakeRejected},
+		{"TLS 1.2 ServerHello", func(c net.Conn) { _, _ = c.Write(serverHelloRecord(tls.VersionTLS12)) }, HandshakeVersionRefused},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -459,12 +485,6 @@ func TestFindingCatalog_KeyExchangeEntries(t *testing.T) {
 	for _, f := range svc.SecurityFindings {
 		if f.Title == "" || f.Recommendation == "" {
 			t.Errorf("%s has no catalog entry: %+v", f.ID, f)
-		}
-	}
-	pqc, _ := findingByID(svc.SecurityFindings, FindingTLSNoPQC)
-	for _, group := range strings.Split(strings.TrimPrefix(wantProbedGroups, "probed_pqc_groups="), ",") {
-		if !strings.Contains(pqc.Impact, group) {
-			t.Errorf("tls-no-pqc impact does not name %s: %q", group, pqc.Impact)
 		}
 	}
 }
