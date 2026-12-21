@@ -208,42 +208,39 @@ func (p *SMTPPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Ta
 					})
 				}
 			}
-			if ehloHasToken(data.AuthMethods, "STARTTLS") && smtpSTARTTLSCommand(conn, timeout) {
+			cleartext := plugins.SecurityFinding{
+				ID:          "smtp-cleartext",
+				Severity:    plugins.SeverityLow,
+				Description: "SMTP transmits data including credentials in cleartext",
+				Evidence:    data.Banner,
+			}
+			var findings []plugins.SecurityFinding
+			if ehloHasToken(data.AuthMethods, "STARTTLS") {
 				var dial func() (net.Conn, error)
 				if addr := conn.RemoteAddr(); addr != nil {
 					a := addr.String()
 					dial = func() (net.Conn, error) { return dialSMTPReadyForTLS(target, a, timeout) }
 				}
-				cfg := &tls.Config{InsecureSkipVerify: true, ServerName: target.Host} // #nosec G402 -- scanner
-				tconn := tls.Client(conn, cfg)
-				var findings []plugins.SecurityFinding
-				tlsOK := false
-				if err := tconn.Handshake(); err == nil {
-					findings = plugins.CheckTLS(&plugins.RawDialConn{Conn: tconn, Dial: dial})
-					tlsOK = true
+				var tlsBaseConn net.Conn
+				if smtpSTARTTLSCommand(conn, timeout) {
+					tlsBaseConn = conn
 				} else if dial != nil {
-					findings = plugins.ProbeTLSMisconfigs(dial, target.Host)
-					tlsOK = len(findings) > 0
+					if fallbackConn, dialErr := dial(); dialErr == nil {
+						defer fallbackConn.Close()
+						tlsBaseConn = fallbackConn
+					}
 				}
-				cleartext := plugins.SecurityFinding{
-					ID:          "smtp-cleartext",
-					Severity:    plugins.SeverityLow,
-					Description: "SMTP transmits data including credentials in cleartext",
-					Evidence:    data.Banner,
+				if tlsBaseConn != nil {
+					cfg := &tls.Config{InsecureSkipVerify: true, ServerName: target.Host} // #nosec G402 -- scanner
+					tconn := tls.Client(tlsBaseConn, cfg)
+					if err := tconn.Handshake(); err == nil {
+						findings = plugins.CheckTLS(&plugins.RawDialConn{Conn: tconn, Dial: dial})
+					} else if dial != nil {
+						findings = plugins.ProbeTLSMisconfigs(dial, target.Host)
+					}
 				}
-				if tlsOK {
-					service.SecurityFindings = append(append([]plugins.SecurityFinding{cleartext}, service.SecurityFindings...), findings...)
-				} else {
-					service.SecurityFindings = append([]plugins.SecurityFinding{cleartext}, service.SecurityFindings...)
-				}
-			} else {
-				service.SecurityFindings = append([]plugins.SecurityFinding{{
-					ID:          "smtp-cleartext",
-					Severity:    plugins.SeverityLow,
-					Description: "SMTP transmits data including credentials in cleartext",
-					Evidence:    data.Banner,
-				}}, service.SecurityFindings...)
 			}
+			service.SecurityFindings = append(append([]plugins.SecurityFinding{cleartext}, service.SecurityFindings...), findings...)
 		}
 		return service, nil
 	} else if err != nil && check {

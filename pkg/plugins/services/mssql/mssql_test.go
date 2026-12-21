@@ -23,10 +23,12 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/binary"
+	"errors"
 	"io"
 	"math/big"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -240,6 +242,7 @@ const (
 	directTLSAnsweredWithTDS directTLSReply = iota
 	directTLSClosed
 	directTLSAccepted
+	directTLSAlert
 )
 
 func startMockTDSWithTLS(t *testing.T, unauth bool, expectLogin bool, encryption byte, serverTLS *tls.Config, directTLS directTLSReply) (string, func()) {
@@ -262,9 +265,21 @@ func startMockTDSWithTLS(t *testing.T, unauth bool, expectLogin bool, encryption
 					return
 				}
 				if buf[0] == 0x16 && directTLS != directTLSAnsweredWithTDS {
-					if directTLS == directTLSAccepted {
-						direct := tls.Server(&prefixedConn{Conn: conn, r: io.MultiReader(bytes.NewReader(buf[:n]), conn)}, serverTLS)
+					switch directTLS {
+					case directTLSAccepted:
+						directCfg := serverTLS.Clone()
+						directCfg.NextProtos = []string{"tds/8.0"}
+						directCfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+							if !slices.Contains(hello.SupportedProtos, "tds/8.0") {
+								_ = conn.Close()
+								return nil, errors.New("missing tds/8.0 ALPN")
+							}
+							return nil, nil
+						}
+						direct := tls.Server(&prefixedConn{Conn: conn, r: io.MultiReader(bytes.NewReader(buf[:n]), conn)}, directCfg)
 						_ = direct.Handshake()
+					case directTLSAlert:
+						_, _ = conn.Write([]byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 112})
 					}
 					return
 				}
@@ -464,10 +479,14 @@ func TestMSSQL_KeyExchangeFindingsKeptWhenDirectTLSRefused(t *testing.T) {
 }
 
 func TestMSSQL_KeyExchangeFindingsDroppedWhenDirectTLSAccepted(t *testing.T) {
-	addr, cleanup := startMockTDSWithTLS(t, false, true, encryptOn, tls12OnlyServerConfig(t), directTLSAccepted)
-	defer cleanup()
+	for name, reply := range map[string]directTLSReply{"accepted": directTLSAccepted, "TLS alert": directTLSAlert} {
+		t.Run(name, func(t *testing.T) {
+			addr, cleanup := startMockTDSWithTLS(t, false, true, encryptOn, tls12OnlyServerConfig(t), reply)
+			defer cleanup()
 
-	assert.Empty(t, keyExchangeIDs(runMSSQLWithMisconfigs(t, addr)))
+			assert.Empty(t, keyExchangeIDs(runMSSQLWithMisconfigs(t, addr)))
+		})
+	}
 }
 
 func TestRecvTDSResponseConcatenatesPackets(t *testing.T) {
