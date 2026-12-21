@@ -226,7 +226,7 @@ var findingCatalog = map[string]FindingMeta{
 	"tls-no-pqc": {
 		Title:          "No Post-Quantum Key Exchange",
 		Severity:       SeverityInfo,
-		Impact:         "The endpoint cannot negotiate any of the probed ML-KEM key exchange groups (X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM1024). Traffic recorded today can be decrypted once a cryptographically relevant quantum computer exists.",
+		Impact:         "The endpoint cannot negotiate any of the ML-KEM key exchange groups listed in the evidence. Unless it supports a post-quantum group outside that list, traffic recorded today can be decrypted once a cryptographically relevant quantum computer exists.",
 		Recommendation: "Enable TLS 1.3 with an ML-KEM group such as X25519MLKEM768 or MLKEM1024 on the server or its TLS terminator.",
 		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:N",
 	},

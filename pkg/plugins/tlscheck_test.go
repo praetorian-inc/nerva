@@ -918,23 +918,11 @@ func startWeakOnlyTLSServer(t *testing.T, weakSuite uint16) string {
 
 func dialTLSClient(t *testing.T, addr string) *tls.Conn {
 	t.Helper()
-	cfg := &tls.Config{
-		InsecureSkipVerify: true, //nolint:gosec // test-only self-signed cert
+	return dialTLSConn(t, addr, &tls.Config{
+		InsecureSkipVerify: true, //nolint:gosec
 		MinVersion:         tls.VersionTLS12,
 		MaxVersion:         tls.VersionTLS12,
-	}
-	d := &net.Dialer{Timeout: 3 * time.Second}
-	raw, err := d.Dial("tcp", addr)
-	if err != nil {
-		t.Fatalf("dial %s: %v", addr, err)
-	}
-	cli := tls.Client(raw, cfg)
-	if err := cli.Handshake(); err != nil {
-		_ = raw.Close()
-		t.Fatalf("handshake %s: %v", addr, err)
-	}
-	t.Cleanup(func() { _ = cli.Close() })
-	return cli
+	})
 }
 
 func TestCheckTLS_WeakCipherAccepted(t *testing.T) {

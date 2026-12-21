@@ -231,10 +231,18 @@ func startMockTDS(t *testing.T, unauth bool, expectLogin bool, encryption byte) 
 	if encryption != encryptNotSup {
 		serverTLS = &tls.Config{Certificates: []tls.Certificate{generateMockTLSCert(t)}}
 	}
-	return startMockTDSWithTLS(t, unauth, expectLogin, encryption, serverTLS, false)
+	return startMockTDSWithTLS(t, unauth, expectLogin, encryption, serverTLS, directTLSAnsweredWithTDS)
 }
 
-func startMockTDSWithTLS(t *testing.T, unauth bool, expectLogin bool, encryption byte, serverTLS *tls.Config, acceptDirectTLS bool) (string, func()) {
+type directTLSReply int
+
+const (
+	directTLSAnsweredWithTDS directTLSReply = iota
+	directTLSClosed
+	directTLSAccepted
+)
+
+func startMockTDSWithTLS(t *testing.T, unauth bool, expectLogin bool, encryption byte, serverTLS *tls.Config, directTLS directTLSReply) (string, func()) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -253,9 +261,11 @@ func startMockTDSWithTLS(t *testing.T, unauth bool, expectLogin bool, encryption
 				if err != nil {
 					return
 				}
-				if acceptDirectTLS && buf[0] == 0x16 {
-					direct := tls.Server(&prefixedConn{Conn: conn, r: io.MultiReader(bytes.NewReader(buf[:n]), conn)}, serverTLS)
-					_ = direct.Handshake()
+				if buf[0] == 0x16 && directTLS != directTLSAnsweredWithTDS {
+					if directTLS == directTLSAccepted {
+						direct := tls.Server(&prefixedConn{Conn: conn, r: io.MultiReader(bytes.NewReader(buf[:n]), conn)}, serverTLS)
+						_ = direct.Handshake()
+					}
 					return
 				}
 				if _, err := conn.Write(buildMockPreloginResponse(encryption)); err != nil {
@@ -443,14 +453,18 @@ func tls12OnlyServerConfig(t *testing.T) *tls.Config {
 }
 
 func TestMSSQL_KeyExchangeFindingsKeptWhenDirectTLSRefused(t *testing.T) {
-	addr, cleanup := startMockTDSWithTLS(t, false, true, encryptOn, tls12OnlyServerConfig(t), false)
-	defer cleanup()
+	for name, reply := range map[string]directTLSReply{"connection closed": directTLSClosed, "answered with TDS": directTLSAnsweredWithTDS} {
+		t.Run(name, func(t *testing.T) {
+			addr, cleanup := startMockTDSWithTLS(t, false, true, encryptOn, tls12OnlyServerConfig(t), reply)
+			defer cleanup()
 
-	assert.ElementsMatch(t, []string{plugins.FindingTLSNoTLS13, plugins.FindingTLSNoPQC}, keyExchangeIDs(runMSSQLWithMisconfigs(t, addr)))
+			assert.ElementsMatch(t, []string{plugins.FindingTLSNoTLS13, plugins.FindingTLSNoPQC}, keyExchangeIDs(runMSSQLWithMisconfigs(t, addr)))
+		})
+	}
 }
 
 func TestMSSQL_KeyExchangeFindingsDroppedWhenDirectTLSAccepted(t *testing.T) {
-	addr, cleanup := startMockTDSWithTLS(t, false, true, encryptOn, tls12OnlyServerConfig(t), true)
+	addr, cleanup := startMockTDSWithTLS(t, false, true, encryptOn, tls12OnlyServerConfig(t), directTLSAccepted)
 	defer cleanup()
 
 	assert.Empty(t, keyExchangeIDs(runMSSQLWithMisconfigs(t, addr)))

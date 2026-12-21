@@ -60,12 +60,7 @@ func IsPQCGroup(g tls.CurveID) bool {
 }
 
 func IsPQCRejectionAlert(desc uint8) bool {
-	switch desc {
-	case alertHandshakeFailure, alertIllegalParameter, alertProtocolVersion, alertInsufficientSecurity:
-		return true
-	default:
-		return false
-	}
+	return desc == alertHandshakeFailure || desc == alertIllegalParameter || desc == alertInsufficientSecurity
 }
 
 func NoPQCFindings(version string, tls13 bool, group tls.CurveID) []SecurityFinding {
@@ -111,6 +106,7 @@ type HandshakeOutcome int
 const (
 	HandshakeCompleted HandshakeOutcome = iota
 	HandshakeRejected
+	HandshakeVersionRefused
 	HandshakeAbrupt
 	HandshakeInconclusive
 )
@@ -119,14 +115,17 @@ func ClassifyHandshakeError(err error) HandshakeOutcome {
 	if err == nil {
 		return HandshakeCompleted
 	}
-	if alert, ok := remoteAlert(err); ok {
-		if IsPQCRejectionAlert(alert) {
+	if alert, ok := RemoteTLSAlert(err); ok {
+		switch {
+		case alert == alertProtocolVersion:
+			return HandshakeVersionRefused
+		case IsPQCRejectionAlert(alert):
 			return HandshakeRejected
 		}
 		return HandshakeInconclusive
 	}
 	if strings.Contains(err.Error(), unofferedVersionSelected) {
-		return HandshakeRejected
+		return HandshakeVersionRefused
 	}
 	if slices.ContainsFunc(abruptCloseErrors, func(target error) bool { return errors.Is(err, target) }) {
 		return HandshakeAbrupt
@@ -134,7 +133,7 @@ func ClassifyHandshakeError(err error) HandshakeOutcome {
 	return HandshakeInconclusive
 }
 
-func remoteAlert(err error) (uint8, bool) {
+func RemoteTLSAlert(err error) (uint8, bool) {
 	var opErr *net.OpError
 	if !errors.As(err, &opErr) || opErr.Op != "remote error" || opErr.Err == nil {
 		return 0, false
@@ -156,19 +155,20 @@ func pqcOnlyProbeConfig(sni string) *tls.Config {
 	}
 }
 
-func classicalControlConfig(sni string) *tls.Config {
+func AllCipherSuiteIDs() []uint16 {
 	var suites []uint16
-	for _, s := range tls.CipherSuites() {
+	for _, s := range slices.Concat(tls.CipherSuites(), tls.InsecureCipherSuites()) {
 		suites = append(suites, s.ID)
 	}
-	for _, s := range tls.InsecureCipherSuites() {
-		suites = append(suites, s.ID)
-	}
+	return suites
+}
+
+func classicalControlConfig(sni string) *tls.Config {
 	return &tls.Config{
 		InsecureSkipVerify: true, //nolint:gosec
 		ServerName:         sni,
 		MinVersion:         tls.VersionTLS10,
-		CipherSuites:       suites,
+		CipherSuites:       AllCipherSuiteIDs(),
 		CurvePreferences:   ClassicalTLSGroups(),
 	}
 }
@@ -203,26 +203,18 @@ func keyExchangeFindings(initial *tls.ConnectionState, legacyVersion uint16, dia
 		return nil
 	}
 	_, pqc := probeHandshake(dial, pqcOnlyProbeConfig(sni))
-	switch pqc {
-	case HandshakeRejected:
-		if initial != nil {
-			return findingsForHandshake(*initial)
-		}
-		control, outcome := probeHandshake(dial, classicalControlConfig(sni))
-		if outcome == HandshakeCompleted {
-			return findingsForHandshake(control)
-		}
-		if outcome == HandshakeRejected && isLegacyServerHelloVersion(legacyVersion) {
-			return NoPQCFindings(TLSVersionName(legacyVersion), false, 0)
-		}
-		return nil
-	case HandshakeAbrupt:
-		control, outcome := probeHandshake(dial, classicalControlConfig(sni))
-		if outcome == HandshakeCompleted {
-			return findingsForHandshake(control)
-		}
-		return nil
-	default:
+	if pqc == HandshakeCompleted || pqc == HandshakeInconclusive {
 		return nil
 	}
+	if initial != nil && pqc != HandshakeAbrupt {
+		return findingsForHandshake(*initial)
+	}
+	control, outcome := probeHandshake(dial, classicalControlConfig(sni))
+	if outcome == HandshakeCompleted {
+		return findingsForHandshake(control)
+	}
+	if pqc == HandshakeVersionRefused && isLegacyServerHelloVersion(legacyVersion) {
+		return NoPQCFindings(TLSVersionName(legacyVersion), false, 0)
+	}
+	return nil
 }

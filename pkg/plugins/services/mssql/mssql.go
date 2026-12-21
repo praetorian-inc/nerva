@@ -481,17 +481,10 @@ func directTLSRefused(target plugins.Target, addr string, timeout time.Duration)
 }
 
 func probeTLSConfig(host string) *tls.Config {
-	suites := make([]uint16, 0, len(tls.CipherSuites())+len(tls.InsecureCipherSuites()))
-	for _, s := range tls.CipherSuites() {
-		suites = append(suites, s.ID)
-	}
-	for _, s := range tls.InsecureCipherSuites() {
-		suites = append(suites, s.ID)
-	}
 	return &tls.Config{
 		InsecureSkipVerify: true, //nolint:gosec
 		ServerName:         host,
-		CipherSuites:       suites,
+		CipherSuites:       plugins.AllCipherSuiteIDs(),
 		MinVersion:         tls.VersionTLS10,
 		Renegotiation:      tls.RenegotiateFreelyAsClient,
 	}
