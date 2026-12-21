@@ -417,7 +417,6 @@ func unknownTLSService(target plugins.Target, findings []plugins.SecurityFinding
 	return svc
 }
 
-// This will attempt to close the provided Conn after running the plugin.
 func simplePluginRunner(
 	conn net.Conn,
 	target plugins.Target,
@@ -426,7 +425,6 @@ func simplePluginRunner(
 ) (*plugins.Service, error) {
 	defer conn.Close()
 
-	// Log probe start.
 	if config.Verbose {
 		log.Printf("%v %v-> scanning %v\n",
 			target.Address.String(),
@@ -441,12 +439,14 @@ func simplePluginRunner(
 	target.DialTCP = func(_ string, _ time.Duration) (net.Conn, error) {
 		return config.DialTCP(scanTarget)
 	}
+	target.DialUDP = func(_ string, _ time.Duration) (net.Conn, error) {
+		return config.DialUDP(scanTarget)
+	}
 	result, err := plugin.Run(conn, config.DefaultTimeout, target)
 	if err == nil {
 		oseol.Enrich(result, config.Misconfigs)
 	}
 
-	// Log probe completion.
 	if config.Verbose {
 		log.Printf(
 			"%v %v-> completed %v\n",
