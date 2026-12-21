@@ -184,9 +184,8 @@ func TestSimpleScanTarget_WeakOnlyTLSEmitsCipherFindings(t *testing.T) {
 			if len(services) != 1 {
 				t.Fatalf("SimpleScanTarget returned %d services, want 1 with %s", len(services), tc.id)
 			}
-			ids := findingIDs(services[0])
 			for _, want := range []string{tc.id, plugins.FindingTLSNoTLS13, plugins.FindingTLSNoPQC} {
-				if !slices.Contains(ids, want) {
+				if !slices.ContainsFunc(services[0].SecurityFindings, func(f plugins.SecurityFinding) bool { return f.ID == want }) {
 					t.Errorf("missing %s in %+v", want, services[0].SecurityFindings)
 				}
 			}

@@ -439,9 +439,6 @@ func runClickHouse(conn net.Conn, timeout time.Duration, target plugins.Target, 
 	}
 
 	service := plugins.CreateServiceFrom(target, payload, isTLS, version, transport)
-	if target.Misconfigs && isTLS {
-		service.SecurityFindings = append(service.SecurityFindings, plugins.CheckTLS(conn)...)
-	}
 	return service, nil
 }
 
