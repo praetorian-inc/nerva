@@ -24,7 +24,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 	"unicode/utf16"
 
@@ -357,10 +356,8 @@ func (p *MSSQLPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.T
 		return nil, err
 	}
 
-	// Generate CPE for vulnerability tracking
 	cpe := buildMSSQLCPE(data.Version)
 
-	// Create service payload with CPE
 	payload := plugins.ServiceMSSQL{
 		CPEs: []string{cpe},
 	}
@@ -480,7 +477,7 @@ func directTLSRefused(target plugins.Target, addr string, timeout time.Duration)
 		CurvePreferences:   plugins.ClassicalTLSGroups(),
 	}).Handshake()
 	var notTLS tls.RecordHeaderError
-	return errors.As(err, &notTLS) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET)
+	return errors.As(err, &notTLS) || plugins.ClassifyHandshakeError(err) == plugins.HandshakeAbrupt
 }
 
 func probeTLSConfig(host string) *tls.Config {

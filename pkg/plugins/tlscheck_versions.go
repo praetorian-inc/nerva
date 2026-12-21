@@ -49,7 +49,6 @@ var offeredVersions = []uint16{
 	tls.VersionTLS11,
 }
 
-// ProbeTLSMisconfigs runs offered-version and weak-cipher probes on the same dialer.
 func ProbeTLSMisconfigs(dial func() (net.Conn, error), sni string) []SecurityFinding {
 	versions, versionsHighest := probeOfferedTLSVersions(dial, sni)
 	ciphers, ciphersHighest := probeWeakCipherClasses(dial, sni)
@@ -57,10 +56,6 @@ func ProbeTLSMisconfigs(dial func() (net.Conn, error), sni string) []SecurityFin
 	return mergeFindingsByID(findings, keyExchangeFindings(nil, max(versionsHighest, ciphersHighest), dial, sni))
 }
 
-// ProbeOfferedTLSVersions dials via dial and sends a ClientHello whose
-// client_version is SSL 3.0, TLS 1.0, or TLS 1.1. A ServerHello is enough to
-// record that the version is offered, including mixed stacks that also speak
-// TLS 1.2. Probe errors emit nothing.
 func ProbeOfferedTLSVersions(dial func() (net.Conn, error), sni string) []SecurityFinding {
 	findings, _ := probeOfferedTLSVersions(dial, sni)
 	return findings

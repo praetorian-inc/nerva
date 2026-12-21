@@ -193,10 +193,6 @@ func resolveProbeSNI(conn net.Conn) string {
 	return ""
 }
 
-// ProbeWeakCiphers dials via dial and offers only anonymous, NULL, or EXPORT
-// suites — one ClientHello per class. Go's stdlib handshake cannot do this.
-// Used when a peer TLS alert proves the port is TLS but no *tls.Conn exists
-// (the server offers only weak suites). Probe errors emit nothing.
 func ProbeWeakCiphers(dial func() (net.Conn, error), sni string) []SecurityFinding {
 	findings, _ := probeWeakCipherClasses(dial, sni)
 	return findings

@@ -38,18 +38,25 @@ const (
 	alertInsufficientSecurity uint8 = 71
 )
 
+const (
+	wsaeConnAborted = syscall.Errno(10053)
+	wsaeConnReset   = syscall.Errno(10054)
+)
+
 const unofferedVersionSelected = "server selected unsupported protocol version"
 
-func PQCHybridGroups() []tls.CurveID {
-	return []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024}
+var abruptCloseErrors = []error{io.EOF, io.ErrUnexpectedEOF, syscall.ECONNRESET, syscall.EPIPE, wsaeConnReset, wsaeConnAborted}
+
+func PQCGroups() []tls.CurveID {
+	return []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024, tls.MLKEM1024}
 }
 
 func ClassicalTLSGroups() []tls.CurveID {
 	return []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384, tls.CurveP521}
 }
 
-func IsPQCHybridGroup(g tls.CurveID) bool {
-	return slices.Contains(PQCHybridGroups(), g)
+func IsPQCGroup(g tls.CurveID) bool {
+	return slices.Contains(PQCGroups(), g)
 }
 
 func IsPQCRejectionAlert(desc uint8) bool {
@@ -61,17 +68,12 @@ func IsPQCRejectionAlert(desc uint8) bool {
 	}
 }
 
-func IsPQCIntolerantHandshakeError(err error) bool {
-	outcome := classifyHandshakeError(err)
-	return outcome == handshakeRejected || outcome == handshakeAbrupt
-}
-
 func NoPQCFindings(version string, tls13 bool, group tls.CurveID) []SecurityFinding {
 	negotiated := "negotiated_version=" + version + ", negotiated_group=" + keyExchangeGroupName(group)
 	noPQC := SecurityFinding{
 		ID:          FindingTLSNoPQC,
 		Severity:    SeverityInfo,
-		Description: "Server does not negotiate a hybrid post-quantum (ML-KEM) key exchange group",
+		Description: "Server does not negotiate any of the probed post-quantum (ML-KEM) key exchange groups",
 	}
 	probed := ", probed_pqc_groups=" + probedPQCGroupNames()
 	if tls13 {
@@ -96,7 +98,7 @@ func keyExchangeGroupName(group tls.CurveID) string {
 }
 
 func probedPQCGroupNames() string {
-	groups := PQCHybridGroups()
+	groups := PQCGroups()
 	names := make([]string, len(groups))
 	for i, g := range groups {
 		names[i] = g.String()
@@ -104,33 +106,32 @@ func probedPQCGroupNames() string {
 	return strings.Join(names, ",")
 }
 
-type handshakeOutcome int
+type HandshakeOutcome int
 
 const (
-	handshakeCompleted handshakeOutcome = iota
-	handshakeRejected
-	handshakeAbrupt
-	handshakeInconclusive
+	HandshakeCompleted HandshakeOutcome = iota
+	HandshakeRejected
+	HandshakeAbrupt
+	HandshakeInconclusive
 )
 
-func classifyHandshakeError(err error) handshakeOutcome {
+func ClassifyHandshakeError(err error) HandshakeOutcome {
 	if err == nil {
-		return handshakeCompleted
+		return HandshakeCompleted
 	}
 	if alert, ok := remoteAlert(err); ok {
 		if IsPQCRejectionAlert(alert) {
-			return handshakeRejected
+			return HandshakeRejected
 		}
-		return handshakeInconclusive
+		return HandshakeInconclusive
 	}
 	if strings.Contains(err.Error(), unofferedVersionSelected) {
-		return handshakeRejected
+		return HandshakeRejected
 	}
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
-		return handshakeAbrupt
+	if slices.ContainsFunc(abruptCloseErrors, func(target error) bool { return errors.Is(err, target) }) {
+		return HandshakeAbrupt
 	}
-	return handshakeInconclusive
+	return HandshakeInconclusive
 }
 
 func remoteAlert(err error) (uint8, bool) {
@@ -151,7 +152,7 @@ func pqcOnlyProbeConfig(sni string) *tls.Config {
 		ServerName:         sni,
 		MinVersion:         tls.VersionTLS13,
 		MaxVersion:         tls.VersionTLS13,
-		CurvePreferences:   PQCHybridGroups(),
+		CurvePreferences:   PQCGroups(),
 	}
 }
 
@@ -172,18 +173,18 @@ func classicalControlConfig(sni string) *tls.Config {
 	}
 }
 
-func probeHandshake(dial func() (net.Conn, error), cfg *tls.Config) (tls.ConnectionState, handshakeOutcome) {
+func probeHandshake(dial func() (net.Conn, error), cfg *tls.Config) (tls.ConnectionState, HandshakeOutcome) {
 	raw, err := dial()
 	if err != nil {
-		return tls.ConnectionState{}, handshakeInconclusive
+		return tls.ConnectionState{}, HandshakeInconclusive
 	}
 	defer raw.Close()
 	_ = raw.SetDeadline(time.Now().Add(weakCipherProbeTimeout))
 	conn := tls.Client(raw, cfg)
 	if err := conn.Handshake(); err != nil {
-		return tls.ConnectionState{}, classifyHandshakeError(err)
+		return tls.ConnectionState{}, ClassifyHandshakeError(err)
 	}
-	return conn.ConnectionState(), handshakeCompleted
+	return conn.ConnectionState(), HandshakeCompleted
 }
 
 func findingsForHandshake(state tls.ConnectionState) []SecurityFinding {
@@ -195,7 +196,7 @@ func isLegacyServerHelloVersion(v uint16) bool {
 }
 
 func keyExchangeFindings(initial *tls.ConnectionState, legacyVersion uint16, dial func() (net.Conn, error), sni string) []SecurityFinding {
-	if initial != nil && initial.Version == tls.VersionTLS13 && IsPQCHybridGroup(initial.CurveID) {
+	if initial != nil && initial.Version == tls.VersionTLS13 && IsPQCGroup(initial.CurveID) {
 		return nil
 	}
 	if dial == nil {
@@ -203,21 +204,21 @@ func keyExchangeFindings(initial *tls.ConnectionState, legacyVersion uint16, dia
 	}
 	_, pqc := probeHandshake(dial, pqcOnlyProbeConfig(sni))
 	switch pqc {
-	case handshakeRejected:
+	case HandshakeRejected:
 		if initial != nil {
 			return findingsForHandshake(*initial)
 		}
 		control, outcome := probeHandshake(dial, classicalControlConfig(sni))
-		if outcome == handshakeCompleted {
+		if outcome == HandshakeCompleted {
 			return findingsForHandshake(control)
 		}
-		if outcome == handshakeRejected && isLegacyServerHelloVersion(legacyVersion) {
+		if outcome == HandshakeRejected && isLegacyServerHelloVersion(legacyVersion) {
 			return NoPQCFindings(TLSVersionName(legacyVersion), false, 0)
 		}
 		return nil
-	case handshakeAbrupt:
+	case HandshakeAbrupt:
 		control, outcome := probeHandshake(dial, classicalControlConfig(sni))
-		if outcome == handshakeCompleted {
+		if outcome == HandshakeCompleted {
 			return findingsForHandshake(control)
 		}
 		return nil
