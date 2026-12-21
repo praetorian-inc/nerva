@@ -15,7 +15,6 @@
 package smbudp
 
 import (
-	"context"
 	"fmt"
 	"net"
 	"time"
@@ -63,18 +62,11 @@ func (p *Plugin) Name() string {
 }
 
 func (p *Plugin) Run(conn net.Conn, timeout time.Duration, target plugins.Target) (*plugins.Service, error) {
-	addr := target.Address.String()
-	if addr == "" {
+	if !target.Address.IsValid() {
 		return nil, nil
 	}
-	dial := func() (net.Conn, error) {
-		return target.FollowupUDP(addr, timeout)
-	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-
-	state, err := quichandshake.Handshake(ctx, dial, target.Host, []string{alpnSMB})
+	state, err := quichandshake.Handshake(target, timeout, []string{alpnSMB})
 	if err != nil {
 		return nil, nil
 	}
@@ -96,9 +88,7 @@ func (p *Plugin) Run(conn net.Conn, timeout time.Duration, target plugins.Target
 
 	service := plugins.CreateServiceFrom(target, metadata, true, "", plugins.UDP)
 	if target.Misconfigs {
-		probeCtx, cancelProbe := context.WithTimeout(context.Background(), timeout)
-		defer cancelProbe()
-		service.SecurityFindings = quichandshake.PQCFindings(probeCtx, dial, target.Host, tlsState)
+		service.SecurityFindings = quichandshake.PQCFindings(target, timeout, tlsState)
 	}
 	return service, nil
 }

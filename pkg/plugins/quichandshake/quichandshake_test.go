@@ -15,46 +15,20 @@
 package quichandshake
 
 import (
-	"bytes"
-	"context"
 	"crypto/tls"
-	"log"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go"
+
 	"github.com/praetorian-inc/nerva/pkg/plugins/quichandshake/quictest"
 )
 
-const testSNI = "quic.example.test"
-
-func testContext(t *testing.T) context.Context {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	t.Cleanup(cancel)
-	return ctx
-}
-
-func startServer(t *testing.T, alpn string, groupsFor func(*tls.ClientHelloInfo) []tls.CurveID) *quictest.Server {
-	t.Helper()
-	srv := quictest.Start(t, alpn, groupsFor)
-	var logs bytes.Buffer
-	previous := log.Writer()
-	log.SetOutput(&logs)
-	t.Cleanup(func() {
-		log.SetOutput(previous)
-		if logs.Len() > 0 {
-			t.Errorf("handshakes logged %q", logs.String())
-		}
-	})
-	return srv
-}
-
-func assertDials(t *testing.T, srv *quictest.Server, want int32) {
-	t.Helper()
-	if dials, hellos := srv.Dials(), srv.Hellos(); dials != want || hellos != want {
-		t.Fatalf("dials = %d, server hellos = %d, want %d of each", dials, hellos, want)
-	}
-}
+const (
+	testSNI     = "quic.example.test"
+	testTimeout = 3 * time.Second
+)
 
 func TestPQCFindings(t *testing.T) {
 	cases := []struct {
@@ -64,20 +38,15 @@ func TestPQCFindings(t *testing.T) {
 		wantDials   int32
 		want        []string
 	}{
-		{
-			name:        "classical only",
-			groups:      []tls.CurveID{tls.X25519, tls.CurveP256},
-			wantInitial: tls.X25519,
-			wantDials:   2,
-			want:        []string{"tls-no-pqc: reason=pqc_not_supported, negotiated_version=TLS 1.3, negotiated_group=X25519, probed_pqc_groups=X25519MLKEM768,SecP256r1MLKEM768,SecP384r1MLKEM1024,MLKEM1024"},
-		},
-		{name: "post-quantum initial handshake", groups: []tls.CurveID{tls.X25519MLKEM768}, wantInitial: tls.X25519MLKEM768, wantDials: 1},
-		{name: "ML-KEM-1024 beside a classical group", groups: []tls.CurveID{tls.MLKEM1024, tls.CurveP384}, wantInitial: tls.CurveP384, wantDials: 2},
+		{"classical only", []tls.CurveID{tls.X25519}, tls.X25519, 2, []string{"tls-no-pqc: reason=pqc_not_supported, negotiated_version=TLS 1.3, negotiated_group=X25519, probed_pqc_groups=X25519MLKEM768,SecP256r1MLKEM768,SecP384r1MLKEM1024,MLKEM1024"}},
+		{"post-quantum initial handshake", []tls.CurveID{tls.X25519MLKEM768}, tls.X25519MLKEM768, 1, nil},
+		{"ML-KEM-1024 beside a classical group", []tls.CurveID{tls.MLKEM1024, tls.CurveP384}, tls.CurveP384, 2, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := startServer(t, "h3", quictest.FixedGroups(tc.groups...))
-			state, err := Handshake(testContext(t), srv.Dial, testSNI, []string{"h3"})
+			srv := quictest.Start(t, "h3", quictest.FixedGroups(tc.groups...))
+			target := srv.Target(testSNI, true)
+			state, err := Handshake(target, testTimeout, []string{"h3"})
 			if err != nil {
 				t.Fatalf("Handshake: %v", err)
 			}
@@ -85,45 +54,88 @@ func TestPQCFindings(t *testing.T) {
 				t.Fatalf("initial group = %v, want %v", state.TLS.CurveID, tc.wantInitial)
 			}
 			var got []string
-			for _, f := range PQCFindings(testContext(t), srv.Dial, testSNI, state.TLS) {
+			for _, f := range PQCFindings(target, testTimeout, state.TLS) {
 				got = append(got, f.ID+": "+f.Evidence)
 			}
 			if !slices.Equal(got, tc.want) {
 				t.Fatalf("findings = %q, want %q", got, tc.want)
 			}
-			assertDials(t, srv, tc.wantDials)
-			if names := srv.ServerNames(); slices.ContainsFunc(names, func(n string) bool { return n != testSNI }) {
-				t.Fatalf("server names = %q, want only %q", names, testSNI)
-			}
+			srv.Check(t, tc.wantDials, testSNI)
 		})
 	}
 }
 
-func TestHandshake_ALPNMismatchFailsClosed(t *testing.T) {
-	srv := startServer(t, "smb", quictest.FixedGroups())
-	if _, err := Handshake(testContext(t), srv.Dial, testSNI, []string{"h3"}); err == nil {
-		t.Fatal("Handshake succeeded despite ALPN mismatch")
+func TestHandshake_FailsClosed(t *testing.T) {
+	const shortTimeout = 300 * time.Millisecond
+	cases := []struct {
+		name  string
+		start func(*testing.T) *quictest.Server
+	}{
+		{"ALPN mismatch", func(t *testing.T) *quictest.Server { return quictest.Start(t, "smb", quictest.FixedGroups()) }},
+		{"silent endpoint", func(t *testing.T) *quictest.Server { return quictest.StartSilent(t) }},
 	}
-	assertDials(t, srv, 1)
-	if findings := PQCFindings(testContext(t), srv.Dial, testSNI, tls.ConnectionState{NegotiatedProtocol: "h3"}); findings != nil {
-		t.Fatalf("findings = %+v, want none", findings)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := tc.start(t)
+			target := srv.Target(testSNI, true)
+			began := time.Now()
+			if _, err := Handshake(target, shortTimeout, []string{"h3"}); err == nil {
+				t.Fatal("Handshake succeeded")
+			}
+			classical := tls.ConnectionState{NegotiatedProtocol: "h3", CurveID: tls.X25519}
+			if findings := PQCFindings(target, shortTimeout, classical); findings != nil {
+				t.Fatalf("findings = %+v, want none", findings)
+			}
+			if elapsed := time.Since(began); elapsed > 2*time.Second {
+				t.Fatalf("two handshakes took %v with a %v timeout", elapsed, shortTimeout)
+			}
+			srv.Check(t, 2, testSNI)
+		})
 	}
-	assertDials(t, srv, 2)
 }
 
 func TestHandshake_ClassicalRetry(t *testing.T) {
-	srv := startServer(t, "smb", func(hello *tls.ClientHelloInfo) []tls.CurveID {
-		if slices.Contains(hello.SupportedCurves, tls.X25519MLKEM768) {
-			return []tls.CurveID{tls.MLKEM1024}
+	cases := []struct {
+		name        string
+		onClassical []tls.CurveID
+		wantErr     bool
+	}{
+		{"accepted on retry", []tls.CurveID{tls.X25519}, false},
+		{"rejected twice", []tls.CurveID{tls.MLKEM1024}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := quictest.Start(t, "smb", func(hello *tls.ClientHelloInfo) []tls.CurveID {
+				if slices.Contains(hello.SupportedCurves, tls.X25519MLKEM768) {
+					return []tls.CurveID{tls.MLKEM1024}
+				}
+				return tc.onClassical
+			})
+			state, err := Handshake(srv.Target(testSNI, false), testTimeout, []string{"smb"})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Handshake error = %v, want an error: %v", err, tc.wantErr)
+			}
+			if err == nil && state.TLS.CurveID != tls.X25519 {
+				t.Fatalf("negotiated group = %v, want X25519", state.TLS.CurveID)
+			}
+			srv.Check(t, 2, testSNI)
+		})
+	}
+}
+
+func TestIsKeyExchangeRejection(t *testing.T) {
+	cases := []struct {
+		name string
+		err  *quic.TransportError
+		want bool
+	}{
+		{"handshake_failure from the peer", &quic.TransportError{Remote: true, ErrorCode: 0x100 + 40}, true},
+		{"handshake_failure raised locally", &quic.TransportError{ErrorCode: 0x100 + 40}, false},
+		{"protocol_version from the peer", &quic.TransportError{Remote: true, ErrorCode: 0x100 + 70}, false},
+	}
+	for _, tc := range cases {
+		if got := isKeyExchangeRejection(tc.err); got != tc.want {
+			t.Errorf("%s: rejection = %v, want %v", tc.name, got, tc.want)
 		}
-		return []tls.CurveID{tls.X25519, tls.CurveP256}
-	})
-	state, err := Handshake(testContext(t), srv.Dial, testSNI, []string{"smb"})
-	if err != nil {
-		t.Fatalf("Handshake: %v", err)
 	}
-	if state.TLS.CurveID != tls.X25519 {
-		t.Fatalf("negotiated group = %v, want X25519", state.TLS.CurveID)
-	}
-	assertDials(t, srv, 2)
 }

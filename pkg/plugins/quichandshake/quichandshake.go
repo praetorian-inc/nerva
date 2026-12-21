@@ -19,6 +19,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"net"
+	"time"
 
 	"github.com/quic-go/quic-go"
 
@@ -26,6 +27,11 @@ import (
 )
 
 type packetConn struct{ net.Conn }
+
+var _ interface {
+	SetReadBuffer(int) error
+	SetWriteBuffer(int) error
+} = packetConn{}
 
 func (c packetConn) ReadFrom(p []byte) (int, net.Addr, error) {
 	n, err := c.Read(p)
@@ -38,10 +44,10 @@ func (c packetConn) SetReadBuffer(int) error { return nil }
 
 func (c packetConn) SetWriteBuffer(int) error { return nil }
 
-func clientConfig(sni string, alpns []string, groups []tls.CurveID) *tls.Config {
+func clientConfig(target plugins.Target, alpns []string, groups []tls.CurveID) *tls.Config {
 	return &tls.Config{
 		InsecureSkipVerify: true, // #nosec G402 -- scanner
-		ServerName:         sni,
+		ServerName:         target.Host,
 		NextProtos:         alpns,
 		MinVersion:         tls.VersionTLS13,
 		CurvePreferences:   groups,
@@ -56,12 +62,14 @@ func isKeyExchangeRejection(err error) bool {
 	return plugins.IsPQCRejectionAlert(uint8(te.ErrorCode & 0xff))
 }
 
-func handshake(ctx context.Context, dial func() (net.Conn, error), cfg *tls.Config) (quic.ConnectionState, error) {
-	raw, err := dial()
+func handshake(target plugins.Target, timeout time.Duration, cfg *tls.Config) (quic.ConnectionState, error) {
+	raw, err := target.FollowupUDP(target.Address.String(), timeout)
 	if err != nil {
 		return quic.ConnectionState{}, err
 	}
 	defer raw.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
 	conn, err := quic.Dial(ctx, packetConn{raw}, raw.RemoteAddr(), cfg, nil)
 	if err != nil {
 		return quic.ConnectionState{}, err
@@ -71,23 +79,23 @@ func handshake(ctx context.Context, dial func() (net.Conn, error), cfg *tls.Conf
 	return state, nil
 }
 
-func Handshake(ctx context.Context, dial func() (net.Conn, error), sni string, alpns []string) (quic.ConnectionState, error) {
-	state, err := handshake(ctx, dial, clientConfig(sni, alpns, nil))
+func Handshake(target plugins.Target, timeout time.Duration, alpns []string) (quic.ConnectionState, error) {
+	state, err := handshake(target, timeout, clientConfig(target, alpns, nil))
 	if !isKeyExchangeRejection(err) {
 		return state, err
 	}
-	retry, retryErr := handshake(ctx, dial, clientConfig(sni, alpns, plugins.ClassicalTLSGroups()))
+	retry, retryErr := handshake(target, timeout, clientConfig(target, alpns, plugins.ClassicalTLSGroups()))
 	if retryErr != nil {
 		return quic.ConnectionState{}, err
 	}
 	return retry, nil
 }
 
-func PQCFindings(ctx context.Context, dial func() (net.Conn, error), sni string, initial tls.ConnectionState) []plugins.SecurityFinding {
+func PQCFindings(target plugins.Target, timeout time.Duration, initial tls.ConnectionState) []plugins.SecurityFinding {
 	if plugins.IsPQCGroup(initial.CurveID) {
 		return nil
 	}
-	_, err := handshake(ctx, dial, clientConfig(sni, []string{initial.NegotiatedProtocol}, plugins.PQCGroups()))
+	_, err := handshake(target, timeout, clientConfig(target, []string{initial.NegotiatedProtocol}, plugins.PQCGroups()))
 	if !isKeyExchangeRejection(err) {
 		return nil
 	}

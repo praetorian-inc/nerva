@@ -34,20 +34,21 @@ func TestPlugin_Run_TLSHandshake(t *testing.T) {
 		wantDials  int32
 		wantIDs    []string
 	}{
-		{name: "classical only", alpn: "h3", misconfigs: true, wantDials: 2, wantIDs: []string{plugins.FindingTLSNoPQC}},
-		{name: "smb only", alpn: "smb", misconfigs: true, wantDials: 1},
-		{name: "without misconfigs", alpn: "h3"},
+		{"classical only", "h3", true, 2, []string{plugins.FindingTLSNoPQC}},
+		{"draft 29 only", "h3-29", true, 2, []string{plugins.FindingTLSNoPQC}},
+		{"smb only", "smb", true, 1, nil},
+		{"without misconfigs", "h3", false, 0, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := quictest.Start(t, tc.alpn, quictest.FixedGroups(tls.X25519, tls.CurveP256))
+			srv := quictest.Start(t, tc.alpn, quictest.FixedGroups(tls.X25519))
 			conn, err := net.Dial("udp", srv.Addr)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer conn.Close()
 
-			service, err := (&Plugin{}).Run(conn, 2*time.Second, srv.PlaceholderTarget(host, tc.misconfigs))
+			service, err := (&Plugin{}).Run(conn, 2*time.Second, srv.Target(host, tc.misconfigs))
 			if err != nil || service == nil {
 				t.Fatalf("Run() = %v, %v, want a quic service", service, err)
 			}
@@ -61,12 +62,7 @@ func TestPlugin_Run_TLSHandshake(t *testing.T) {
 			if !slices.Equal(ids, tc.wantIDs) {
 				t.Errorf("finding ids = %v, want %v", ids, tc.wantIDs)
 			}
-			if dials, hellos := srv.Dials(), srv.Hellos(); dials != tc.wantDials || hellos != dials {
-				t.Errorf("dials = %d, server hellos = %d, want %d of each", dials, hellos, tc.wantDials)
-			}
-			if names := srv.ServerNames(); slices.ContainsFunc(names, func(n string) bool { return n != host }) {
-				t.Errorf("server names = %q, want only %q", names, host)
-			}
+			srv.Check(t, tc.wantDials, host)
 		})
 	}
 }

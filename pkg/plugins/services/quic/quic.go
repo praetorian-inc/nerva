@@ -16,7 +16,6 @@ package quic
 
 import (
 	"bytes"
-	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
@@ -95,24 +94,11 @@ func (p *Plugin) Run(conn net.Conn, timeout time.Duration, target plugins.Target
 
 	service := plugins.CreateServiceFrom(target, metadata, true, "", plugins.UDP)
 	if target.Misconfigs {
-		service.SecurityFindings = keyExchangeFindings(timeout, target)
+		if state, err := quichandshake.Handshake(target, timeout, http3ALPNs); err == nil {
+			service.SecurityFindings = quichandshake.PQCFindings(target, timeout, state.TLS)
+		}
 	}
 	return service, nil
-}
-
-func keyExchangeFindings(timeout time.Duration, target plugins.Target) []plugins.SecurityFinding {
-	dial := func() (net.Conn, error) {
-		return target.FollowupUDP(target.Address.String(), timeout)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	state, err := quichandshake.Handshake(ctx, dial, target.Host, http3ALPNs)
-	if err != nil {
-		return nil
-	}
-	probeCtx, cancelProbe := context.WithTimeout(context.Background(), timeout)
-	defer cancelProbe()
-	return quichandshake.PQCFindings(probeCtx, dial, target.Host, state.TLS)
 }
 
 // buildVersionNegotiationProbe constructs a 1200-byte QUIC long-header packet
