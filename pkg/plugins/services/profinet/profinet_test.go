@@ -17,9 +17,11 @@ package profinet
 import (
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -129,6 +131,12 @@ func mustHex(s string) []byte {
 	return b
 }
 
+// pnAnnotation builds a standard 63-char PROFINET IO annotation:
+// DeviceType[25] OrderID[20] HWRevision[5] SWRevision[V + 3x3].
+func pnAnnotation(deviceType, orderID string) string {
+	return fmt.Sprintf("%-25s %-20s %5d V%3d%3d%3d", deviceType, orderID, 1, 2, 6, 0)
+}
+
 // epmResponse builds a little-endian EPM lookup reply whose single entry carries annotation.
 func epmResponse(annotation string) []byte {
 	resp := make([]byte, annotationStartOffset+len(annotation)+16)
@@ -175,13 +183,13 @@ func TestExtractAnnotation(t *testing.T) {
 		},
 		{
 			name:     "valid annotation with Siemens device",
-			response: epmResponse("Siemens SCALANCE X308-2"),
-			expected: "Siemens SCALANCE X308-2",
+			response: epmResponse(pnAnnotation("Siemens SCALANCE X308-2", "6GK5 308-2FL00-2AA3")),
+			expected: pnAnnotation("Siemens SCALANCE X308-2", "6GK5 308-2FL00-2AA3"),
 		},
 		{
 			name:     "big-endian reply",
-			response: bigEndianEPMResponse("Siemens SCALANCE X308-2"),
-			expected: "Siemens SCALANCE X308-2",
+			response: bigEndianEPMResponse(pnAnnotation("Siemens SCALANCE X308-2", "6GK5 308-2FL00-2AA3")),
+			expected: pnAnnotation("Siemens SCALANCE X308-2", "6GK5 308-2FL00-2AA3"),
 		},
 		{
 			name:     "no entries",
@@ -199,24 +207,39 @@ func TestExtractAnnotation(t *testing.T) {
 			expected: "",
 		},
 		{
-			name:     "annotation length exceeds limit (> 1024)",
-			response: withLen(2000, 2000, "Siemens"),
+			name:     "annotation length is neither 63 nor 64",
+			response: epmResponse(pnAnnotation("Siemens SCALANCE X308-2", "6GK5 308-2FL00-2AA3") + "\x00\x00"),
 			expected: "",
 		},
 		{
 			name:     "annotation length exceeds response size",
-			response: withLen(200, 100, "Short text"),
+			response: withLen(annotationStartOffset+40, 63, "Short text"),
 			expected: "",
 		},
 		{
-			name:     "annotation with null terminator",
+			name:     "annotation followed by NUL",
+			response: epmResponse(pnAnnotation("Siemens SCALANCE X308-2", "6GK5 308-2FL00-2AA3") + "\x00"),
+			expected: pnAnnotation("Siemens SCALANCE X308-2", "6GK5 308-2FL00-2AA3"),
+		},
+		{
+			name:     "annotation with embedded null terminator",
 			response: epmResponse("Siemens\x00Extra"),
-			expected: "Siemens",
+			expected: "",
 		},
 		{
 			name:     "annotation with non-printable characters",
 			response: epmResponse("Siemens\x01\x02\x03Device\x7F\x80"),
-			expected: "SiemensDevice",
+			expected: "",
+		},
+		{
+			name:     "free-form annotation is not PROFINET",
+			response: epmResponse("Microsoft Event Log"),
+			expected: "",
+		},
+		{
+			name:     "annotation with bad SW revision prefix",
+			response: epmResponse(strings.Replace(pnAnnotation("Siemens SCALANCE X308-2", "6GK5 308-2FL00-2AA3"), " V", " X", 1)),
+			expected: "",
 		},
 	}
 
@@ -389,13 +412,8 @@ func TestPROFINETDetects(t *testing.T) {
 			expected: plugins.ServicePROFINET{DeviceName: "P-Net"},
 		},
 		{
-			name:     "p-net device without entries",
-			response: mustHex(pnetNotRegisteredHex),
-			expected: plugins.ServicePROFINET{},
-		},
-		{
 			name:     "Siemens device",
-			response: epmResponse("Siemens SCALANCE X308-2"),
+			response: epmResponse(pnAnnotation("Siemens SCALANCE X308-2", "6GK5 308-2FL00-2AA3")),
 			expected: plugins.ServicePROFINET{
 				DeviceName: "Siemens",
 				DeviceType: "SCALANCE X308", // Regex \w+ stops at hyphen
@@ -405,7 +423,7 @@ func TestPROFINETDetects(t *testing.T) {
 		},
 		{
 			name:     "big-endian device",
-			response: bigEndianEPMResponse("Siemens SCALANCE X308-2"),
+			response: bigEndianEPMResponse(pnAnnotation("Siemens SCALANCE X308-2", "6GK5 308-2FL00-2AA3")),
 			expected: plugins.ServicePROFINET{
 				DeviceName: "Siemens",
 				DeviceType: "SCALANCE X308",
@@ -435,7 +453,7 @@ func TestPROFINETRejects(t *testing.T) {
 	fixed := func(resp []byte) func([]byte) []byte { return func([]byte) []byte { return resp } }
 	modified := func(edit func(resp []byte)) func([]byte) []byte {
 		return func(probe []byte) []byte {
-			resp := echoActivity(epmResponse("Siemens SCALANCE X308-2"))(probe)
+			resp := echoActivity(epmResponse(pnAnnotation("Siemens SCALANCE X308-2", "6GK5 308-2FL00-2AA3")))(probe)
 			edit(resp)
 			return resp
 		}
@@ -453,6 +471,8 @@ func TestPROFINETRejects(t *testing.T) {
 		{name: "DCE/RPC version 5", respond: modified(func(r []byte) { r[0] = 0x05 })},
 		{name: "other interface UUID", respond: modified(func(r []byte) { r[24] ^= 0xff })},
 		{name: "activity UUID not echoed", respond: modified(func(r []byte) { r[40] ^= 0xff })},
+		{name: "EPM reply with no entries", respond: echoActivity(mustHex(pnetNotRegisteredHex))},
+		{name: "EPM entry with non-PROFINET annotation", respond: echoActivity(epmResponse("Microsoft Event Log"))},
 	}
 
 	for _, tc := range tests {
@@ -465,6 +485,27 @@ func TestPROFINETRejects(t *testing.T) {
 			}
 			require.Nil(t, result, "non-PROFINET response should not detect PROFINET")
 		})
+	}
+}
+
+// TestPROFINETRandomActivity tests that each probe carries a fresh activity UUID
+func TestPROFINETRandomActivity(t *testing.T) {
+	t.Parallel()
+
+	var probes [2][]byte
+	for i := range probes {
+		_, err := runPlugin(t, func(probe []byte) []byte {
+			probes[i] = slices.Clone(probe)
+			return echoActivity(mustHex(pnetEPMResponseHex))(probe)
+		})
+		require.NoError(t, err)
+		require.Len(t, probes[i], len(dceRpcEpmLookupRequest))
+	}
+
+	assert.NotEqual(t, probes[0][40:56], probes[1][40:56], "activity UUID should differ per call")
+	for _, probe := range probes {
+		assert.Equal(t, dceRpcEpmLookupRequest[:40], probe[:40])
+		assert.Equal(t, dceRpcEpmLookupRequest[56:], probe[56:])
 	}
 }
 

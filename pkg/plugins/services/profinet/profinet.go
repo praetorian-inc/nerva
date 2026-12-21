@@ -16,6 +16,7 @@ package profinet
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/binary"
 	"net"
 	"regexp"
@@ -44,7 +45,9 @@ const (
 )
 
 // DCE/RPC EPM Lookup Request (156 bytes total)
-// Combines DCE_RPC_REQUEST header with EPM_Lookup for PROFINET UUID
+// Combines DCE_RPC_REQUEST header with EPM_Lookup for PROFINET UUID.
+// Bytes 40:56 (the activity UUID) are a template: Run replaces them with
+// random bytes on every call so devices never see a repeated activity.
 var dceRpcEpmLookupRequest = []byte{
 	// DCE_RPC_REQUEST (80 bytes)
 	0x04, 0x00, 0x20, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -60,6 +63,11 @@ var dceRpcEpmLookupRequest = []byte{
 	0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
 }
+
+// pnAnnotationRe matches the fixed PROFINET IO annotation layout (IEC 61158-6-10):
+// DeviceType[25] ' ' OrderID[20] ' ' HWRevision[5] ' ' SWRevisionPrefix then
+// three 3-char right-aligned numbers.
+var pnAnnotationRe = regexp.MustCompile(`^[\x20-\x7e]{25} [\x20-\x7e]{20} [ 0-9]{5} [VRPUT][ 0-9]{3}[ 0-9]{3}[ 0-9]{3}$`)
 
 type PROFINETPlugin struct{}
 
@@ -84,22 +92,24 @@ func (p *PROFINETPlugin) Priority() int {
 }
 
 func (p *PROFINETPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Target) (*plugins.Service, error) {
-	// Send DCE/RPC EPM Lookup request
-	response, err := utils.SendRecv(conn, dceRpcEpmLookupRequest, timeout)
+	// Send DCE/RPC EPM Lookup request with a fresh activity UUID
+	probe := slices.Clone(dceRpcEpmLookupRequest)
+	if _, err := rand.Read(probe[40:56]); err != nil {
+		return nil, err
+	}
+	response, err := utils.SendRecv(conn, probe, timeout)
 	if err != nil {
 		return nil, err
 	}
 
-	if !isEPMResponse(response) {
+	if !isEPMResponse(response, probe[40:56]) {
 		return nil, nil
 	}
 
 	// Extract annotation from response (contains device info)
 	annotation := extractAnnotation(response)
 	if annotation == "" {
-		// Valid DCE/RPC response but no annotation - still PROFINET
-		payload := plugins.ServicePROFINET{}
-		return plugins.CreateServiceFrom(target, payload, false, "", plugins.UDP), nil
+		return nil, nil
 	}
 
 	// Parse device info from annotation
@@ -122,14 +132,14 @@ func (p *PROFINETPlugin) Run(conn net.Conn, timeout time.Duration, target plugin
 
 // isEPMResponse reports whether response is a connectionless DCE/RPC response
 // to our EPM lookup: version 4, packet type response, the EPM interface UUID and
-// our activity UUID echoed back.
-func isEPMResponse(response []byte) bool {
+// the activity UUID we sent echoed back.
+func isEPMResponse(response, activity []byte) bool {
 	if len(response) < dceRpcHeaderLen || response[0] != 0x04 || response[1] != 0x02 {
 		return false
 	}
 	order := byteOrder(response)
 	return bytes.Equal(response[24:40], uuidInOrder(dceRpcEpmLookupRequest[24:40], order)) &&
-		bytes.Equal(response[40:56], uuidInOrder(dceRpcEpmLookupRequest[40:56], order))
+		bytes.Equal(response[40:56], uuidInOrder(activity, order))
 }
 
 // byteOrder reads the integer representation from the header's data representation label.
@@ -152,7 +162,17 @@ func uuidInOrder(uuid []byte, order binary.ByteOrder) []byte {
 	return b
 }
 
-// extractAnnotation extracts the first entry's annotation from a DCE/RPC EPM response
+// extractAnnotation extracts the first entry's annotation from a DCE/RPC EPM
+// response, returning "" unless it is a PROFINET IO annotation.
+//
+// PROFINET IO devices register an annotation with a fixed layout
+// (IEC 61158-6-10): DeviceType[25] ' ' OrderID[20] ' ' HWRevision[5] ' '
+// SWRevisionPrefix[V|R|P|U|T] followed by three 3-char right-aligned numbers,
+// 63 chars in total and usually NUL-terminated (length 64). The probe's
+// interface filter is ignored (inquiry_type 0) and real devices report a NIL
+// object UUID, so this layout is what separates a PROFINET device from a
+// generic endpoint mapper (e.g. Windows RPC on udp/135), which must not be
+// reported as PROFINET.
 func extractAnnotation(response []byte) string {
 	if len(response) < annotationStartOffset {
 		return ""
@@ -163,13 +183,16 @@ func extractAnnotation(response []byte) string {
 	}
 
 	annotationLen := order.Uint32(response[annotationLenOffset:])
-	// Validate against actual remaining buffer size to prevent overflow
-	if annotationLen == 0 || annotationLen > uint32(len(response)-annotationStartOffset) || annotationLen > 1024 {
+	if (annotationLen != 63 && annotationLen != 64) || annotationLen > uint32(len(response)-annotationStartOffset) {
 		return ""
 	}
 
-	annotation := string(response[annotationStartOffset : annotationStartOffset+int(annotationLen)])
-	return cleanString(annotation)
+	raw := response[annotationStartOffset : annotationStartOffset+int(annotationLen)]
+	raw = bytes.TrimSuffix(raw, []byte{0x00})
+	if !pnAnnotationRe.Match(raw) {
+		return ""
+	}
+	return cleanString(string(raw))
 }
 
 // parseAnnotation extracts device info from annotation string
