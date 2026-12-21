@@ -44,7 +44,6 @@ import (
 	_ "github.com/praetorian-inc/nerva/pkg/plugins/services/dnp3"
 	_ "github.com/praetorian-inc/nerva/pkg/plugins/services/dns"
 	_ "github.com/praetorian-inc/nerva/pkg/plugins/services/docker"
-	_ "github.com/praetorian-inc/nerva/pkg/plugins/services/dtls"
 	_ "github.com/praetorian-inc/nerva/pkg/plugins/services/echo"
 	_ "github.com/praetorian-inc/nerva/pkg/plugins/services/ethercat"
 	_ "github.com/praetorian-inc/nerva/pkg/plugins/services/ethernetip"

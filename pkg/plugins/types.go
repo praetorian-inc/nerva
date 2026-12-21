@@ -152,7 +152,6 @@ const (
 	ProtoDNP3              = "dnp3"
 	ProtoDNS               = "dns"
 	ProtoDocker            = "docker"
-	ProtoDTLS              = "dtls"
 	ProtoEcho              = "echo"
 	ProtoEtherCAT          = "ethercat"
 	ProtoElasticsearch     = "elasticsearch"
@@ -517,10 +516,6 @@ func (e Service) Metadata() Metadata {
 		return p
 	case ProtoQUIC:
 		var p ServiceQUIC
-		_ = json.Unmarshal(e.Raw, &p)
-		return p
-	case ProtoDTLS:
-		var p ServiceDTLS
 		_ = json.Unmarshal(e.Raw, &p)
 		return p
 	case ProtoSMB:
@@ -1234,13 +1229,6 @@ type ServiceQUIC struct {
 }
 
 func (e ServiceQUIC) Type() string { return ProtoQUIC }
-
-type ServiceDTLS struct {
-	Version     string `json:"version"`
-	CipherSuite string `json:"cipher_suite,omitempty"`
-}
-
-func (e ServiceDTLS) Type() string { return ProtoDTLS }
 
 type ServiceMySQL struct {
 	PacketType   string   `json:"packet_type"`    // the type of packet returned by the server (i.e. handshake or error)
