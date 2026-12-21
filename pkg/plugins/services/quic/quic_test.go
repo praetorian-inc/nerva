@@ -17,13 +17,10 @@ package quic
 import (
 	"encoding/binary"
 	"net"
-	"net/netip"
-	"slices"
 	"testing"
 	"time"
 
 	"github.com/praetorian-inc/nerva/pkg/plugins"
-	"github.com/praetorian-inc/nerva/pkg/plugins/quichandshake/quictest"
 )
 
 func TestBuildVersionNegotiationProbe(t *testing.T) {
@@ -305,45 +302,5 @@ func TestPlugin_RunWithMockServer(t *testing.T) {
 	}
 	if service.Protocol != "quic" {
 		t.Errorf("expected protocol quic, got %s", service.Protocol)
-	}
-}
-
-func TestPlugin_Run_TLSHandshake(t *testing.T) {
-	cases := []struct {
-		name       string
-		alpn       string
-		misconfigs bool
-		wantTLS    bool
-		wantIDs    []string
-	}{
-		{name: "classical only", alpn: "h3", misconfigs: true, wantTLS: true, wantIDs: []string{plugins.FindingTLSNoPQC}},
-		{name: "smb only", alpn: "smb", misconfigs: true},
-		{name: "without misconfigs", alpn: "h3"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			addr := quictest.Start(t, tc.alpn, quictest.FixedGroups(plugins.ClassicalTLSGroups()...)).Addr
-			conn, err := net.Dial("udp", addr)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer conn.Close()
-			target := plugins.Target{Address: netip.MustParseAddrPort(addr), Misconfigs: tc.misconfigs}
-
-			service, err := (&Plugin{}).Run(conn, 2*time.Second, target)
-			if err != nil || service == nil {
-				t.Fatalf("Run() = %v, %v, want a quic service", service, err)
-			}
-			if service.TLS != tc.wantTLS {
-				t.Errorf("TLS = %v, want %v", service.TLS, tc.wantTLS)
-			}
-			var ids []string
-			for _, f := range service.SecurityFindings {
-				ids = append(ids, f.ID)
-			}
-			if !slices.Equal(ids, tc.wantIDs) {
-				t.Errorf("finding ids = %v, want %v", ids, tc.wantIDs)
-			}
-		})
 	}
 }

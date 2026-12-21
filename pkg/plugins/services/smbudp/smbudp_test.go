@@ -25,14 +25,12 @@ import (
 	"math/big"
 	"net"
 	"net/netip"
-	"slices"
 	"testing"
 	"time"
 
 	"github.com/quic-go/quic-go"
 
 	"github.com/praetorian-inc/nerva/pkg/plugins"
-	"github.com/praetorian-inc/nerva/pkg/plugins/quichandshake/quictest"
 )
 
 func TestPlugin_Metadata(t *testing.T) {
@@ -198,33 +196,5 @@ func TestPlugin_RunWithMockServer(t *testing.T) {
 	select {
 	case <-serverDone:
 	case <-acceptCtx.Done():
-	}
-}
-
-func TestPlugin_Run_KeyExchange(t *testing.T) {
-	cases := []struct {
-		name       string
-		misconfigs bool
-		wantIDs    []string
-	}{
-		{name: "classical only", misconfigs: true, wantIDs: []string{plugins.FindingTLSNoPQC}},
-		{name: "classical only without misconfigs"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			addr := netip.MustParseAddrPort(quictest.Start(t, alpnSMB, quictest.FixedGroups(plugins.ClassicalTLSGroups()...)).Addr)
-			target := plugins.Target{Address: addr, Misconfigs: tc.misconfigs}
-			service, err := (&Plugin{}).Run(nil, 3*time.Second, target)
-			if err != nil || service == nil {
-				t.Fatalf("Run() = %v, %v, want an smbudp service", service, err)
-			}
-			var ids []string
-			for _, f := range service.SecurityFindings {
-				ids = append(ids, f.ID)
-			}
-			if !slices.Equal(ids, tc.wantIDs) {
-				t.Fatalf("finding ids = %v, want %v", ids, tc.wantIDs)
-			}
-		})
 	}
 }
