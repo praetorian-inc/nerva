@@ -17,7 +17,6 @@ package scan
 import (
 	"bytes"
 	"crypto/tls"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -97,17 +96,8 @@ func (c *Config) wrapTLSProbe(conn net.Conn, target plugins.Target) net.Conn {
 
 func init() {
 	setupPlugins()
-	cipherSuites := make([]uint16, 0)
-
-	for _, suite := range tls.CipherSuites() {
-		cipherSuites = append(cipherSuites, suite.ID)
-	}
-
-	for _, suite := range tls.InsecureCipherSuites() {
-		cipherSuites = append(cipherSuites, suite.ID)
-	}
 	tlsConfig.InsecureSkipVerify = true //nolint:gosec
-	tlsConfig.CipherSuites = cipherSuites
+	tlsConfig.CipherSuites = plugins.AllCipherSuiteIDs()
 	tlsConfig.MinVersion = tls.VersionTLS10
 	tlsConfig.Renegotiation = tls.RenegotiateFreelyAsClient
 }
@@ -400,20 +390,11 @@ func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, er
 	return nil, nil
 }
 
-// isRemoteTLSAlert reports whether crypto/tls received a valid peer alert.
-func isRemoteTLSAlert(err error) bool {
-	var opErr *net.OpError
-	return errors.As(err, &opErr) && opErr.Op == "remote error"
-}
-
-// isTLSHandshakeFailure is the enumerator handoff: stdlib refused the
-// handshake because of a peer TLS alert or an unsupported protocol version
-// (SSL 3.0 / TLS 1.0). It is not WRONG_VERSION_NUMBER (first record is not TLS).
 func isTLSHandshakeFailure(err error) bool {
 	if err == nil {
 		return false
 	}
-	if isRemoteTLSAlert(err) {
+	if _, ok := plugins.RemoteTLSAlert(err); ok {
 		return true
 	}
 	msg := strings.ToLower(err.Error())
@@ -422,15 +403,14 @@ func isTLSHandshakeFailure(err error) bool {
 		strings.Contains(msg, "no protocols available")
 }
 
-// tlsAlertMisconfigService probes anonymous/NULL/EXPORT suites after the
-// stdlib handshake failed with a peer TLS alert. CheckTLS requires a
-// *tls.Conn, which these listeners never produce.
 func (c *Config) tlsAlertMisconfigService(target plugins.Target) *plugins.Service {
 	dial := func() (net.Conn, error) {
 		return c.DialTCP(target)
 	}
-	findings := plugins.ProbeWeakCiphers(dial, target.Host)
-	findings = append(findings, plugins.ProbeOfferedTLSVersions(dial, target.Host)...)
+	return unknownTLSService(target, plugins.ProbeTLSMisconfigs(dial, target.Host))
+}
+
+func unknownTLSService(target plugins.Target, findings []plugins.SecurityFinding) *plugins.Service {
 	if len(findings) == 0 {
 		return nil
 	}

@@ -240,3 +240,15 @@ func TestSimpleScanTarget_TLSAlertModernServerNoWeakCipherFindings(t *testing.T)
 		}
 	}
 }
+
+func TestSimpleScanTarget_AlertOnlyTLSReportsNoService(t *testing.T) {
+	port := startWeakOnlyTLSServer(t, 0xffff)
+	if anyPluginClaimsPort(port) {
+		t.Skipf("ephemeral port %d is claimed by a priority plugin", port)
+	}
+	config := &Config{DefaultTimeout: 2 * time.Second, Misconfigs: true}
+	services, err := config.SimpleScanTarget(plugins.Target{Address: netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), port)})
+	if err != nil || len(services) != 0 {
+		t.Fatalf("SimpleScanTarget = %+v, %v; want no service and no error", services, err)
+	}
+}

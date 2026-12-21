@@ -17,9 +17,11 @@ package mssql
 import (
 	"crypto/tls"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -354,10 +356,8 @@ func (p *MSSQLPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.T
 		return nil, err
 	}
 
-	// Generate CPE for vulnerability tracking
 	cpe := buildMSSQLCPE(data.Version)
 
-	// Create service payload with CPE
 	payload := plugins.ServiceMSSQL{
 		CPEs: []string{cpe},
 	}
@@ -379,7 +379,11 @@ func (p *MSSQLPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.T
 			if addr := conn.RemoteAddr(); addr != nil {
 				a := addr.String()
 				dial := func() (net.Conn, error) { return dialMSSQLReadyForTLS(target, a, timeout) }
-				service.SecurityFindings = append(service.SecurityFindings, plugins.ProbeTLSMisconfigs(dial, target.Host)...)
+				findings := plugins.ProbeTLSMisconfigs(dial, target.Host)
+				if slices.ContainsFunc(findings, isKeyExchangeFinding) && !directTLSRefused(target, a, timeout) {
+					findings = slices.DeleteFunc(findings, isKeyExchangeFinding)
+				}
+				service.SecurityFindings = append(service.SecurityFindings, findings...)
 			}
 		}
 	}
@@ -456,18 +460,32 @@ func dialMSSQLReadyForTLS(target plugins.Target, addr string, timeout time.Durat
 	return &tdsHandshakeConn{Conn: c, wrap: true}, nil
 }
 
+func isKeyExchangeFinding(f plugins.SecurityFinding) bool {
+	return f.ID == plugins.FindingTLSNoPQC || f.ID == plugins.FindingTLSNoTLS13
+}
+
+func directTLSRefused(target plugins.Target, addr string, timeout time.Duration) bool {
+	c, err := target.FollowupTCP(addr, timeout)
+	if err != nil {
+		return false
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(timeout))
+	err = tls.Client(c, &tls.Config{ //nolint:gosec
+		InsecureSkipVerify: true,
+		ServerName:         target.Host,
+		CurvePreferences:   plugins.ClassicalTLSGroups(),
+		NextProtos:         []string{"tds/8.0"},
+	}).Handshake()
+	var notTLS tls.RecordHeaderError
+	return errors.As(err, &notTLS) || plugins.ClassifyHandshakeError(err) == plugins.HandshakeAbrupt
+}
+
 func probeTLSConfig(host string) *tls.Config {
-	suites := make([]uint16, 0, len(tls.CipherSuites())+len(tls.InsecureCipherSuites()))
-	for _, s := range tls.CipherSuites() {
-		suites = append(suites, s.ID)
-	}
-	for _, s := range tls.InsecureCipherSuites() {
-		suites = append(suites, s.ID)
-	}
 	return &tls.Config{
 		InsecureSkipVerify: true, //nolint:gosec
 		ServerName:         host,
-		CipherSuites:       suites,
+		CipherSuites:       plugins.AllCipherSuiteIDs(),
 		MinVersion:         tls.VersionTLS10,
 		Renegotiation:      tls.RenegotiateFreelyAsClient,
 	}

@@ -216,6 +216,20 @@ var findingCatalog = map[string]FindingMeta{
 		Recommendation: "Disable 3DES (DES-CBC3) cipher suites. Prefer AES-GCM or ChaCha20-Poly1305.",
 		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N",
 	},
+	"tls-no-tls13": {
+		Title:          "TLS 1.3 Not Supported",
+		Severity:       SeverityInfo,
+		Impact:         "The endpoint does not negotiate TLS 1.3. Post-quantum key exchange is defined only for TLS 1.3, so the endpoint cannot adopt it until TLS 1.3 is enabled.",
+		Recommendation: "Enable TLS 1.3, then enable an ML-KEM key exchange group.",
+		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:N",
+	},
+	"tls-no-pqc": {
+		Title:          "No Post-Quantum Key Exchange",
+		Severity:       SeverityInfo,
+		Impact:         "The endpoint cannot negotiate any of the ML-KEM key exchange groups listed in the evidence. Unless it supports a post-quantum group outside that list, traffic recorded today can be decrypted once a cryptographically relevant quantum computer exists.",
+		Recommendation: "Enable TLS 1.3 with an ML-KEM group such as X25519MLKEM768 or MLKEM1024 on the server or its TLS terminator.",
+		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:N",
+	},
 
 	// ── SSH findings ─────────────────────────────────────────────────────
 	"ssh-weak-cipher": {
