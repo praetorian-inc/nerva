@@ -247,6 +247,11 @@ func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, er
 	}
 
 	tlsConn, tlsErr := c.DialTLS(target)
+	defer func() {
+		if tlsConn != nil {
+			_ = tlsConn.Close()
+		}
+	}()
 	isTLS := tlsErr == nil
 	if isTLSHandshakeFailure(tlsErr) {
 		if c.Verbose {
@@ -266,7 +271,9 @@ func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, er
 				continue
 			}
 
-			result, err := simplePluginRunner(tlsConn, target, c, plugin)
+			conn := tlsConn
+			tlsConn = nil
+			result, err := simplePluginRunner(conn, target, c, plugin)
 			if err != nil && c.Verbose {
 				log.Printf("error: %v scanning %v\n", err, target.Address.String())
 			}
@@ -328,7 +335,9 @@ func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, er
 			}
 		}
 		if c.Misconfigs {
-			if svc := c.unrecognizedTLSService(target); svc != nil {
+			conn := tlsConn
+			tlsConn = nil
+			if svc := unrecognizedTLSService(target, conn); svc != nil {
 				return []*plugins.Service{svc}, nil
 			}
 		}
@@ -506,16 +515,19 @@ func (c *Config) DialTLS(target plugins.Target) (net.Conn, error) {
 	classical := config.Clone()
 	classical.CurvePreferences = plugins.ClassicalTLSGroups()
 	if raw, dialErr := c.DialTCP(target); dialErr == nil {
-		if retry, retryErr := c.handshakeTLS(raw, target, classical); retryErr == nil {
+		retry, retryErr := c.handshakeTLS(raw, target, classical)
+		if retryErr == nil {
 			return retry, nil
+		}
+		if !isTLSHandshakeFailure(err) && isTLSHandshakeFailure(retryErr) {
+			return nil, retryErr
 		}
 	}
 	return nil, err
 }
 
-func (c *Config) unrecognizedTLSService(target plugins.Target) *plugins.Service {
-	conn, err := c.DialTLS(target)
-	if err != nil {
+func unrecognizedTLSService(target plugins.Target, conn net.Conn) *plugins.Service {
+	if conn == nil {
 		return nil
 	}
 	defer conn.Close()

@@ -29,6 +29,8 @@ import (
 	"time"
 
 	"github.com/praetorian-inc/nerva/pkg/plugins"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func serveTLSHandshake(cfg *tls.Config) func(net.Conn) {
@@ -119,6 +121,11 @@ func TestDialTLS_ClassicalRetry(t *testing.T) {
 		cfg.CurvePreferences = []tls.CurveID{tls.MLKEM1024}
 		return cfg, nil
 	}
+	protocolVersion := func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		_, _ = hello.Conn.Write([]byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46})
+		_ = hello.Conn.Close()
+		return nil, errors.New("protocol version")
+	}
 	internalError := func(*tls.ClientHelloInfo) (*tls.Config, error) { return nil, errors.New("refused") }
 	cases := []struct {
 		name        string
@@ -126,11 +133,15 @@ func TestDialTLS_ClassicalRetry(t *testing.T) {
 		onClassical helloReply
 		wantAccepts int64
 		want        plugins.HandshakeOutcome
+		wantAlert   bool
 	}{
-		{"reset, then accepted", resetHello, acceptHello, 2, plugins.HandshakeCompleted},
-		{"handshake_failure, then accepted", noSharedGroup, acceptHello, 2, plugins.HandshakeCompleted},
-		{"reset, then handshake_failure returns the first error", resetHello, noSharedGroup, 2, plugins.HandshakeAbrupt},
-		{"internal_error is not retried", internalError, acceptHello, 1, plugins.HandshakeInconclusive},
+		{"reset, then accepted", resetHello, acceptHello, 2, plugins.HandshakeCompleted, false},
+		{"handshake_failure, then accepted", noSharedGroup, acceptHello, 2, plugins.HandshakeCompleted, false},
+		{"reset, then handshake_failure returns the alert", resetHello, noSharedGroup, 2, plugins.HandshakeRejected, true},
+		{"handshake_failure, then reset returns the first error", noSharedGroup, resetHello, 2, plugins.HandshakeRejected, true},
+		{"reset, then reset returns the first error", resetHello, resetHello, 2, plugins.HandshakeAbrupt, false},
+		{"protocol_version is not retried", protocolVersion, acceptHello, 1, plugins.HandshakeVersionRefused, true},
+		{"internal_error is not retried", internalError, acceptHello, 1, plugins.HandshakeInconclusive, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -141,18 +152,74 @@ func TestDialTLS_ClassicalRetry(t *testing.T) {
 				handshake(c)
 			})
 			conn, err := (&Config{DefaultTimeout: 2 * time.Second}).DialTLS(localTarget(port))
-			if got := plugins.ClassifyHandshakeError(err); got != tc.want {
-				t.Fatalf("DialTLS error = %v (outcome %d), want outcome %d", err, got, tc.want)
-			}
+			require.Equal(t, tc.want, plugins.ClassifyHandshakeError(err), "DialTLS error = %v", err)
+			assert.Equal(t, tc.wantAlert, isTLSHandshakeFailure(err), "DialTLS error = %v", err)
 			if err == nil {
 				defer conn.Close()
-				if got := conn.(*tlsProbeConn).Conn.(*tls.Conn).ConnectionState().CurveID; got != tls.X25519 {
-					t.Fatalf("negotiated group = %v, want X25519", got)
+				assert.Equal(t, tls.X25519, conn.(*tlsProbeConn).Conn.(*tls.Conn).ConnectionState().CurveID)
+			}
+			assert.Equal(t, tc.wantAccepts, accepts.Load())
+		})
+	}
+}
+
+func TestSimpleScanTarget_ResetThenAlertReachesMisconfigFallback(t *testing.T) {
+	cases := []struct {
+		name       string
+		misconfigs bool
+		want       bool
+	}{
+		{"misconfigs", true, true},
+		{"without misconfigs", false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var resets atomic.Int64
+			port := startUnclaimedTCPServer(t, func(c net.Conn) {
+				defer c.Close()
+				_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+				br := bufio.NewReader(c)
+				b, err := br.Peek(1)
+				if err != nil || b[0] != 0x16 {
+					return
 				}
+				rec, err := readTLSRecordForTest(br)
+				if err != nil {
+					return
+				}
+				suites, _ := cipherSuitesFromClientHelloForTest(rec)
+				switch {
+				case clientHelloIsWeakOnlyForTest(rec):
+					if slices.Contains(suites, uint16(0x0034)) {
+						_ = writeRawServerHelloForTest(c, 0x0034)
+					}
+				case len(suites) > 0 && !slices.ContainsFunc(suites, func(id uint16) bool { return id>>8 != 0x13 }):
+					_, _ = c.Write([]byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46})
+				case len(rec) > 1000:
+					resets.Add(1)
+					_ = c.(*net.TCPConn).SetLinger(0)
+				default:
+					_, _ = c.Write([]byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28})
+				}
+			})
+			config := &Config{DefaultTimeout: 2 * time.Second, Misconfigs: tc.misconfigs}
+			services, err := config.SimpleScanTarget(localTarget(port))
+			require.NoError(t, err)
+			assert.GreaterOrEqual(t, resets.Load(), int64(1))
+			if !tc.want {
+				assert.Empty(t, services)
+				return
 			}
-			if got := accepts.Load(); got != tc.wantAccepts {
-				t.Fatalf("server accepted %d connections, want %d", got, tc.wantAccepts)
+			require.Len(t, services, 1)
+			svc := services[0]
+			assert.True(t, svc.TLS)
+			assert.Equal(t, plugins.ProtoUnknown, svc.Protocol)
+			has := func(id string) bool {
+				return slices.ContainsFunc(svc.SecurityFindings, func(f plugins.SecurityFinding) bool { return f.ID == id })
 			}
+			assert.True(t, has(plugins.FindingTLSNoTLS13), "findings = %+v", svc.SecurityFindings)
+			assert.True(t, has(plugins.FindingTLSNoPQC), "findings = %+v", svc.SecurityFindings)
+			assert.True(t, has("tls-anon-cipher"), "findings = %+v", svc.SecurityFindings)
 		})
 	}
 }
