@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- TLS 1.3 and post-quantum key-exchange posture under `--misconfigs` (ENG-12431). Emits `tls-no-pqc` (Info) when a TLS endpoint cannot negotiate a hybrid ML-KEM group (`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`), plus `tls-no-tls13` (Info) when it does not negotiate TLS 1.3 / DTLS 1.3. Covers every direct-TLS plugin (now including ClickHouse and MongoDB TLS), STARTTLS and preamble upgrades (SMTP, IMAP, POP3, PostgreSQL, MSSQL, RDP), weak-only listeners, SMB over QUIC, and generic QUIC (which now reports `tls: true` when its HTTP/3 handshake completes). Findings are emitted only on verified evidence; timeouts, non-TLS replies, SNI and client-certificate rejections emit nothing. MSSQL keeps the two findings only when the port refuses direct TLS, because TLS 1.3 is offered only over TDS 8.0.
+- Unrecognised direct-TLS TCP ports now report an `unknown` TLS service carrying `CheckTLS` findings under `--misconfigs` in the default (non-`--fast`) mode, instead of nothing.
+- DTLS detection on UDP (443, 4433, 5684, 5349, 5061, 6514, 3391): reports protocol `dtls` with `tls: true` and the DTLS 1.0/1.2/1.3 version and cipher suite, and with `--misconfigs` the two key-exchange findings.
 - Detect Dropbear and OpenSSH from the SSH banner, adding technologies `dropbear` and `openssh` with versioned CPEs (`cpe:2.3:a:dropbear_ssh_project:dropbear_ssh:<version>` and `cpe:2.3:a:openbsd:openssh:<version>`, with the portable suffix in the CPE update field) and fingerprint metadata, and reporting the banner version as the service `version` (ENG-12537).
 - Accept `ip:port|hostname` in `-t`/`--targets` and target files to scan one pinned address while sending the hostname for SNI and `Host`, instead of resolving the name and scanning every address.
 - Persist versioned OS CPEs from recognized service evidence and emit sourced EOL findings for Fedora, FreeBSD, legacy Windows (IIS/SMB/RDP), and Cisco IOS XE 17.3/17.6/17.9 on identified routers/switches. Reuse existing Ubuntu/CentOS detection; distinguish CentOS Stream. Unknown/conflicting releases remain unclassified for EOL. Cisco APs and unverified product lifecycles are excluded.
@@ -26,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- TLS dials retry once with classical key-exchange groups when a peer resets, closes, or rejects Go's default ClientHello (which carries hybrid post-quantum key shares), so PQC-intolerant appliances are still fingerprinted (ENG-12431).
 - Elasticsearch unauthenticated HTTP exposure now reports as `elasticsearch-no-auth` (Medium) instead of the generic `elasticsearch-anon-access` (High). Downstream consumers matching the old finding ID or severity should update.
 - README flag table removed; [docs/CLI.md](docs/CLI.md) is the single flag reference (ENG-8010).
 - cobra 1.5.0 → 1.10.2 and pflag 1.0.5 → 1.0.10, riding in with the capability-sdk pin (ENG-8010).

@@ -73,6 +73,7 @@ func CheckTLS(conn net.Conn) []SecurityFinding {
 
 	findings = append(findings, probeWeakCiphers(conn)...)
 	findings = mergeFindingsByID(findings, probeOfferedVersions(conn))
+	findings = mergeFindingsByID(findings, keyExchangeFindings(&state, 0, resolveRawDial(conn), resolveProbeSNI(conn)))
 
 	if len(findings) == 0 {
 		return nil

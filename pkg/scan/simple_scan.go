@@ -353,6 +353,11 @@ func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, er
 				return []*plugins.Service{result}, nil
 			}
 		}
+		if c.Misconfigs {
+			if svc := c.unrecognizedTLSService(target); svc != nil {
+				return []*plugins.Service{svc}, nil
+			}
+		}
 	} else {
 		tcpCandidates := sortedTCPPlugins
 		var firstConn net.Conn
@@ -429,8 +434,22 @@ func (c *Config) tlsAlertMisconfigService(target plugins.Target) *plugins.Servic
 	dial := func() (net.Conn, error) {
 		return c.DialTCP(target)
 	}
-	findings := plugins.ProbeWeakCiphers(dial, target.Host)
-	findings = append(findings, plugins.ProbeOfferedTLSVersions(dial, target.Host)...)
+	findings := plugins.ProbeTLSMisconfigs(dial, target.Host)
+	if len(findings) == 0 {
+		return nil
+	}
+	svc := plugins.CreateServiceFrom(target, nil, true, "", plugins.TCP)
+	svc.SecurityFindings = findings
+	return svc
+}
+
+func (c *Config) unrecognizedTLSService(target plugins.Target) *plugins.Service {
+	conn, err := c.DialTLS(target)
+	if err != nil {
+		return nil
+	}
+	defer conn.Close()
+	findings := plugins.CheckTLS(conn)
 	if len(findings) == 0 {
 		return nil
 	}
@@ -527,6 +546,19 @@ func (c *Config) DialTLS(target plugins.Target) (net.Conn, error) {
 		config = cfg
 	}
 
+	conn, err := c.dialTLSOnce(target, config)
+	if err == nil || !plugins.IsPQCIntolerantHandshakeError(err) {
+		return conn, err
+	}
+	classical := config.Clone()
+	classical.CurvePreferences = plugins.ClassicalTLSGroups()
+	if retry, retryErr := c.dialTLSOnce(target, classical); retryErr == nil {
+		return retry, nil
+	}
+	return nil, err
+}
+
+func (c *Config) dialTLSOnce(target plugins.Target, config *tls.Config) (net.Conn, error) {
 	ip := target.Address.Addr().String()
 	port := target.Address.Port()
 	dialHost := ip

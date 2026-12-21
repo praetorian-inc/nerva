@@ -55,11 +55,14 @@ func selfSignedCert(t *testing.T) tls.Certificate {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
-// startTLSOnlyMongoDB starts a mock MongoDB that, like net.tls.mode=requireTLS,
-// only speaks the wire protocol inside TLS. It returns the listening port.
 func startTLSOnlyMongoDB(t *testing.T, addr string) uint16 {
 	t.Helper()
-	listener, err := tls.Listen("tcp", addr, &tls.Config{Certificates: []tls.Certificate{selfSignedCert(t)}})
+	return startMongoDBOverTLS(t, addr, &tls.Config{Certificates: []tls.Certificate{selfSignedCert(t)}})
+}
+
+func startMongoDBOverTLS(t *testing.T, addr string, cfg *tls.Config) uint16 {
+	t.Helper()
+	listener, err := tls.Listen("tcp", addr, cfg)
 	if err != nil {
 		t.Skipf("cannot listen on %s: %v", addr, err)
 	}
@@ -142,5 +145,50 @@ func TestMongoDBTLSPluginMetadata(t *testing.T) {
 	}
 	if tlsP.Priority() <= 1 {
 		t.Errorf("Priority() = %d, want > 1 so the TLS slow lane tries HTTPS first", tlsP.Priority())
+	}
+}
+
+func runMongoDBTLSPlugin(t *testing.T, port uint16, misconfigs bool) *plugins.Service {
+	t.Helper()
+	conn, err := tls.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))), &tls.Config{InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	target := plugins.Target{
+		Host:       "127.0.0.1",
+		Address:    netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), port),
+		Misconfigs: misconfigs,
+	}
+	svc, err := (&mongodb.MONGODBTLSPlugin{}).Run(conn, 2*time.Second, target)
+	if err != nil || svc == nil {
+		t.Fatalf("Run() = %v, %v, want a service", svc, err)
+	}
+	return svc
+}
+
+func keyExchangeFindingIDs(svc *plugins.Service) map[string]bool {
+	ids := map[string]bool{}
+	for _, f := range svc.SecurityFindings {
+		if f.ID == plugins.FindingTLSNoPQC || f.ID == plugins.FindingTLSNoTLS13 {
+			ids[f.ID] = true
+		}
+	}
+	return ids
+}
+
+func TestMongoDBTLS_KeyExchangeFindings(t *testing.T) {
+	port := startMongoDBOverTLS(t, "127.0.0.1:0", &tls.Config{
+		Certificates: []tls.Certificate{selfSignedCert(t)},
+		MaxVersion:   tls.VersionTLS12,
+	})
+
+	ids := keyExchangeFindingIDs(runMongoDBTLSPlugin(t, port, true))
+	if !ids[plugins.FindingTLSNoTLS13] || !ids[plugins.FindingTLSNoPQC] {
+		t.Errorf("with misconfigs: key-exchange findings = %v, want tls-no-tls13 and tls-no-pqc", ids)
+	}
+
+	if ids := keyExchangeFindingIDs(runMongoDBTLSPlugin(t, port, false)); len(ids) != 0 {
+		t.Errorf("without misconfigs: key-exchange findings = %v, want none", ids)
 	}
 }

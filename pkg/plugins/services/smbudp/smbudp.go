@@ -16,14 +16,12 @@ package smbudp
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"net"
 	"time"
 
-	"github.com/quic-go/quic-go"
-
 	"github.com/praetorian-inc/nerva/pkg/plugins"
+	"github.com/praetorian-inc/nerva/pkg/plugins/quichandshake"
 )
 
 // SMB over QUIC detection plugin.
@@ -77,13 +75,7 @@ func (p *Plugin) Run(conn net.Conn, timeout time.Duration, target plugins.Target
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	tlsConf := &tls.Config{ //#nosec G402 -- InsecureSkipVerify required for scanning unknown hosts //nolint:gosec
-		NextProtos:         []string{alpnSMB},
-		InsecureSkipVerify: true,
-		MinVersion:         tls.VersionTLS13, // QUIC mandates TLS 1.3
-	}
-
-	quicConn, err := quic.DialAddr(ctx, addr, tlsConf, nil)
+	quicConn, err := quichandshake.Dial(ctx, addr, target.Host, []string{alpnSMB})
 	if err != nil {
 		// Connection failed -- either no QUIC, or QUIC is there but ALPN
 		// "smb" is not supported (e.g., it's HTTP/3 with ALPN "h3").
@@ -111,5 +103,11 @@ func (p *Plugin) Run(conn net.Conn, timeout time.Duration, target plugins.Target
 	// Report supported QUIC versions from the connection
 	metadata.QUICVersions = []string{fmt.Sprintf("0x%08X", quicConn.ConnectionState().Version)}
 
-	return plugins.CreateServiceFrom(target, metadata, true, "", plugins.UDP), nil
+	service := plugins.CreateServiceFrom(target, metadata, true, "", plugins.UDP)
+	if target.Misconfigs {
+		probeCtx, cancelProbe := context.WithTimeout(context.Background(), timeout)
+		defer cancelProbe()
+		service.SecurityFindings = quichandshake.PQCFindings(probeCtx, addr, target.Host, tlsState)
+	}
+	return service, nil
 }

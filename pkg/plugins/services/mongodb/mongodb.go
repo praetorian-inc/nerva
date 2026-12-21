@@ -1181,6 +1181,9 @@ func runMongoDB(conn net.Conn, timeout time.Duration, target plugins.Target, isT
 				Evidence:    "listDatabases command succeeded without credentials",
 			}}
 		}
+		if target.Misconfigs && isTLS {
+			service.SecurityFindings = append(service.SecurityFindings, plugins.CheckTLS(conn)...)
+		}
 
 		return service, nil
 	}

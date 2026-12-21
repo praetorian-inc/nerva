@@ -16,6 +16,7 @@ package quic
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/praetorian-inc/nerva/pkg/plugins"
 	utils "github.com/praetorian-inc/nerva/pkg/plugins/pluginutils"
+	"github.com/praetorian-inc/nerva/pkg/plugins/quichandshake"
 )
 
 // QUIC Version Negotiation detection plugin (RFC 9000, RFC 8999).
@@ -38,6 +40,8 @@ const (
 	dcidLen      = 8    // Destination Connection ID length
 	minDatagram  = 1200 // RFC 9000 Section 14.1: minimum UDP datagram size
 )
+
+var http3ALPNs = []string{"h3", "h3-29"}
 
 // Well-known QUIC version numbers.
 var knownVersions = map[uint32]string{
@@ -90,7 +94,26 @@ func (p *Plugin) Run(conn net.Conn, timeout time.Duration, target plugins.Target
 		return nil, nil
 	}
 
-	return plugins.CreateServiceFrom(target, metadata, false, "", plugins.UDP), nil
+	service := plugins.CreateServiceFrom(target, metadata, false, "", plugins.UDP)
+	if target.Misconfigs {
+		service.TLS, service.SecurityFindings = probeTLSKeyExchange(timeout, target)
+	}
+	return service, nil
+}
+
+func probeTLSKeyExchange(timeout time.Duration, target plugins.Target) (bool, []plugins.SecurityFinding) {
+	addr := target.Address.String()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	conn, err := quichandshake.Dial(ctx, addr, target.Host, http3ALPNs)
+	if err != nil {
+		return false, nil
+	}
+	state := conn.ConnectionState().TLS
+	_ = conn.CloseWithError(0, "")
+	probeCtx, cancelProbe := context.WithTimeout(context.Background(), timeout)
+	defer cancelProbe()
+	return true, quichandshake.PQCFindings(probeCtx, addr, target.Host, state)
 }
 
 // buildVersionNegotiationProbe constructs a 1200-byte QUIC long-header packet

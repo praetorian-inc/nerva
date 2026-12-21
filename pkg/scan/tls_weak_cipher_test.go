@@ -19,6 +19,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -183,15 +184,11 @@ func TestSimpleScanTarget_WeakOnlyTLSEmitsCipherFindings(t *testing.T) {
 			if len(services) != 1 {
 				t.Fatalf("SimpleScanTarget returned %d services, want 1 with %s", len(services), tc.id)
 			}
-			found := false
-			for _, f := range services[0].SecurityFindings {
-				if f.ID == tc.id {
-					found = true
-					break
+			ids := findingIDs(services[0])
+			for _, want := range []string{tc.id, plugins.FindingTLSNoTLS13, plugins.FindingTLSNoPQC} {
+				if !slices.Contains(ids, want) {
+					t.Errorf("missing %s in %+v", want, services[0].SecurityFindings)
 				}
-			}
-			if !found {
-				t.Fatalf("missing %s in %+v", tc.id, services[0].SecurityFindings)
 			}
 			if !services[0].TLS {
 				t.Fatal("expected TLS=true on weak-only misconfig service")

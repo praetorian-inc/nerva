@@ -198,20 +198,27 @@ func resolveProbeSNI(conn net.Conn) string {
 // Used when a peer TLS alert proves the port is TLS but no *tls.Conn exists
 // (the server offers only weak suites). Probe errors emit nothing.
 func ProbeWeakCiphers(dial func() (net.Conn, error), sni string) []SecurityFinding {
+	findings, _ := probeWeakCipherClasses(dial, sni)
+	return findings
+}
+
+func probeWeakCipherClasses(dial func() (net.Conn, error), sni string) ([]SecurityFinding, uint16) {
 	if dial == nil {
-		return nil
+		return nil, 0
 	}
 	deadline := time.Now().Add(weakCipherProbeTimeout)
 	var findings []SecurityFinding
+	var highest uint16
 	for _, class := range []weakClass{weakAnon, weakNull, weakExport, weakRC4, weak3DES} {
 		if !time.Now().Before(deadline) {
 			break
 		}
-		if f := probeWeakClass(dial, sni, class, deadline); f != nil {
+		if f, version := probeWeakClass(dial, sni, class, deadline); f != nil {
 			findings = append(findings, *f)
+			highest = max(highest, version)
 		}
 	}
-	return findings
+	return findings, highest
 }
 
 // probeWeakCiphers dials a new connection to the same peer (via the scan dialer
@@ -221,33 +228,34 @@ func probeWeakCiphers(conn net.Conn) []SecurityFinding {
 	return ProbeWeakCiphers(resolveRawDial(conn), resolveProbeSNI(conn))
 }
 
-func probeWeakClass(dial func() (net.Conn, error), sni string, class weakClass, deadline time.Time) *SecurityFinding {
+func probeWeakClass(dial func() (net.Conn, error), sni string, class weakClass, deadline time.Time) (*SecurityFinding, uint16) {
 	c, err := dial()
 	if err != nil {
-		return nil
+		return nil, 0
 	}
 	defer c.Close()
 	_ = c.SetDeadline(deadline)
 	hello := buildWeakClientHello(class, sni)
 	if _, err := c.Write(hello); err != nil {
-		return nil
+		return nil, 0
 	}
 	rec, err := readTLSRecord(c)
 	if err != nil || len(rec) < 6 {
-		return nil
+		return nil, 0
 	}
 	if rec[0] != 0x16 {
-		return nil
+		return nil, 0
 	}
 	suite, ok := selectedCipherFromHandshakeRecord(rec)
 	if !ok || classOfSuite(suite) != class {
-		return nil
+		return nil, 0
 	}
 	fs := findingForWeakSuite(suite)
 	if len(fs) == 0 {
-		return nil
+		return nil, 0
 	}
-	return &fs[0]
+	version, _ := selectedVersionFromHandshakeRecord(rec)
+	return &fs[0], version
 }
 
 func findingForWeakSuite(suite uint16) []SecurityFinding {
