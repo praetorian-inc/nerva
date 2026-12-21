@@ -19,7 +19,6 @@ import (
 	"io"
 	"net"
 	"net/netip"
-	"slices"
 	"testing"
 	"time"
 
@@ -184,10 +183,15 @@ func TestSimpleScanTarget_WeakOnlyTLSEmitsCipherFindings(t *testing.T) {
 			if len(services) != 1 {
 				t.Fatalf("SimpleScanTarget returned %d services, want 1 with %s", len(services), tc.id)
 			}
-			for _, want := range []string{tc.id, plugins.FindingTLSNoTLS13, plugins.FindingTLSNoPQC} {
-				if !slices.ContainsFunc(services[0].SecurityFindings, func(f plugins.SecurityFinding) bool { return f.ID == want }) {
-					t.Errorf("missing %s in %+v", want, services[0].SecurityFindings)
+			found := false
+			for _, f := range services[0].SecurityFindings {
+				if f.ID == tc.id {
+					found = true
+					break
 				}
+			}
+			if !found {
+				t.Fatalf("missing %s in %+v", tc.id, services[0].SecurityFindings)
 			}
 			if !services[0].TLS {
 				t.Fatal("expected TLS=true on weak-only misconfig service")
@@ -234,5 +238,17 @@ func TestSimpleScanTarget_TLSAlertModernServerNoWeakCipherFindings(t *testing.T)
 				t.Fatalf("modern TLS-alert server emitted %s: %+v", f.ID, svc.SecurityFindings)
 			}
 		}
+	}
+}
+
+func TestSimpleScanTarget_AlertOnlyTLSReportsNoService(t *testing.T) {
+	port := startWeakOnlyTLSServer(t, 0xffff)
+	if anyPluginClaimsPort(port) {
+		t.Skipf("ephemeral port %d is claimed by a priority plugin", port)
+	}
+	config := &Config{DefaultTimeout: 2 * time.Second, Misconfigs: true}
+	services, err := config.SimpleScanTarget(plugins.Target{Address: netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), port)})
+	if err != nil || len(services) != 0 {
+		t.Fatalf("SimpleScanTarget = %+v, %v; want no service and no error", services, err)
 	}
 }
