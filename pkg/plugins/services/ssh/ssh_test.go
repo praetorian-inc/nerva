@@ -16,6 +16,10 @@ package ssh
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -299,24 +303,27 @@ func TestSSHPlugin_BannerFingerprintingMOVEit(t *testing.T) {
 		t.Errorf("FingerprintMetadata[moveit][ssh_protocol_version] = %v, want 2.0", meta["ssh_protocol_version"])
 	}
 
-	// Non-MOVEit banner must leave payload unmodified
-	plain := plugins.ServiceSSH{Banner: "SSH-2.0-OpenSSH_8.9p1\r\n"}
+	openssh := plugins.ServiceSSH{Banner: "SSH-2.0-OpenSSH_8.9p1\r\n"}
+	applySSHBannerFingerprinting(&openssh, openssh.Banner)
+	if len(openssh.Technologies) != 1 || openssh.Technologies[0] != "openssh" {
+		t.Errorf("Technologies = %v, want [openssh]", openssh.Technologies)
+	}
+	if !slices.Contains(openssh.CPEs, "cpe:2.3:a:openbsd:openssh:8.9:p1:*:*:*:*:*:*") {
+		t.Errorf("CPEs = %v, want to include the openssh 8.9 p1 CPE", openssh.CPEs)
+	}
+	opensshMeta := openssh.FingerprintMetadata["openssh"]
+	if opensshMeta["product"] != "OpenSSH" || opensshMeta["detection_method"] != "ssh_banner" {
+		t.Errorf("FingerprintMetadata[openssh] = %v, want product OpenSSH and detection_method ssh_banner", opensshMeta)
+	}
+
+	plain := plugins.ServiceSSH{Banner: "SSH-2.0-Go\r\n"}
 	applySSHBannerFingerprinting(&plain, plain.Banner)
 	if len(plain.Technologies) != 0 || len(plain.CPEs) != 0 || plain.FingerprintMetadata != nil {
-		t.Errorf("non-MOVEit banner should not populate Technologies/CPEs/FingerprintMetadata, got technologies=%v cpes=%v meta=%v",
+		t.Errorf("unrecognised banner should not populate Technologies/CPEs/FingerprintMetadata, got technologies=%v cpes=%v meta=%v",
 			plain.Technologies, plain.CPEs, plain.FingerprintMetadata)
 	}
 }
 
-// TestMakeSSHService_AppliesBannerFingerprinting locks in the centralized
-// integration: makeSSHService MUST run applySSHBannerFingerprinting on the
-// payload before constructing the *plugins.Service so every Run() return
-// path (including the early checkAlgo failure path) carries the banner-derived
-// Technologies / CPEs / FingerprintMetadata.
-//
-// Asserts on the marshaled metadata in service.Raw because CreateServiceFrom
-// serialises the payload into the Service.Raw json.RawMessage; that is the
-// shape downstream consumers actually observe.
 func TestMakeSSHService_AppliesBannerFingerprinting(t *testing.T) {
 	const moveitBanner = "SSH-2.0-MOVEit Transfer SFTP"
 	const wildCardCPE = "cpe:2.3:a:progress:moveit_transfer:*:*:*:*:*:*:*:*"
@@ -329,8 +336,10 @@ func TestMakeSSHService_AppliesBannerFingerprinting(t *testing.T) {
 		t.Fatal("makeSSHService returned nil, want *plugins.Service")
 	}
 
-	// Round-trip the marshaled metadata so we observe the same shape downstream
-	// consumers see (Service.Raw is the canonical surface for ServiceSSH fields).
+	if service.Version != "" {
+		t.Errorf("Version = %q, want none for MOVEit", service.Version)
+	}
+
 	var got plugins.ServiceSSH
 	if err := json.Unmarshal(service.Raw, &got); err != nil {
 		t.Fatalf("json.Unmarshal(service.Raw) error = %v", err)
@@ -362,15 +371,22 @@ func TestMakeSSHService_AppliesBannerFingerprinting(t *testing.T) {
 		t.Errorf("FingerprintMetadata[moveit][detection_method] = %v, want ssh_banner", moveitMeta["detection_method"])
 	}
 
-	// Sanity: a non-MOVEit banner must NOT populate Technologies on the same path.
-	plain := makeSSHService(target, plugins.ServiceSSH{Banner: "SSH-2.0-OpenSSH_8.9p1"}, nil, false)
-	var plainGot plugins.ServiceSSH
-	if err := json.Unmarshal(plain.Raw, &plainGot); err != nil {
-		t.Fatalf("json.Unmarshal(plain.Raw) error = %v", err)
+	openssh := decodeSSHService(t, makeSSHService(target, plugins.ServiceSSH{Banner: "SSH-2.0-OpenSSH_8.9p1"}, nil, false))
+	if len(openssh.Technologies) != 1 || openssh.Technologies[0] != "openssh" {
+		t.Errorf("Technologies = %v, want [openssh]", openssh.Technologies)
 	}
-	if len(plainGot.Technologies) != 0 || len(plainGot.CPEs) != 0 || plainGot.FingerprintMetadata != nil {
-		t.Errorf("non-MOVEit banner populated fingerprint fields: tech=%v cpes=%v meta=%v",
-			plainGot.Technologies, plainGot.CPEs, plainGot.FingerprintMetadata)
+	if !slices.Contains(openssh.CPEs, "cpe:2.3:a:openbsd:openssh:8.9:p1:*:*:*:*:*:*") {
+		t.Errorf("CPEs = %v, want to include the openssh 8.9 p1 CPE", openssh.CPEs)
+	}
+	opensshMeta := openssh.FingerprintMetadata["openssh"]
+	if opensshMeta["product"] != "OpenSSH" || opensshMeta["detection_method"] != "ssh_banner" {
+		t.Errorf("FingerprintMetadata[openssh] = %v, want product OpenSSH and detection_method ssh_banner", opensshMeta)
+	}
+
+	plain := decodeSSHService(t, makeSSHService(target, plugins.ServiceSSH{Banner: "SSH-2.0-Go"}, nil, false))
+	if len(plain.Technologies) != 0 || len(plain.CPEs) != 0 || plain.FingerprintMetadata != nil {
+		t.Errorf("unrecognised banner populated fingerprint fields: tech=%v cpes=%v meta=%v",
+			plain.Technologies, plain.CPEs, plain.FingerprintMetadata)
 	}
 }
 
@@ -453,5 +469,229 @@ func TestCheckAlgoTruncatedAtServerToClientCipherLengthNoPanic(t *testing.T) {
 				t.Errorf("expected error for %d-byte truncated input", n)
 			}
 		}(i)
+	}
+}
+
+func decodeSSHService(t *testing.T, service *plugins.Service) plugins.ServiceSSH {
+	t.Helper()
+	if service == nil {
+		t.Fatal("makeSSHService returned nil")
+	}
+	var got plugins.ServiceSSH
+	if err := json.Unmarshal(service.Raw, &got); err != nil {
+		t.Fatalf("json.Unmarshal(service.Raw) error = %v", err)
+	}
+	return got
+}
+
+func hasProductCPE(cpes []string) bool {
+	for _, cpe := range cpes {
+		if strings.HasPrefix(cpe, "cpe:2.3:a:openbsd:openssh:") || strings.HasPrefix(cpe, "cpe:2.3:a:dropbear_ssh_project:") {
+			return true
+		}
+	}
+	return false
+}
+
+func recordedSSHService(t *testing.T, fixture string) (*plugins.Service, plugins.ServiceSSH) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", fixture))
+	if err != nil {
+		t.Fatalf("os.ReadFile(%s) error = %v", fixture, err)
+	}
+	banner, err := checkSSH(data)
+	if err != nil {
+		t.Fatalf("checkSSH(%s) error = %v", fixture, err)
+	}
+	if banner != string(data) {
+		t.Fatalf("checkSSH(%s) banner = %q, want the whole first read", fixture, banner)
+	}
+	service := makeSSHService(plugins.Target{Host: "recorded.local"}, plugins.ServiceSSH{Banner: banner}, nil, false)
+	return service, decodeSSHService(t, service)
+}
+
+func assertProductMetadata(t *testing.T, got plugins.ServiceSSH, technology string, want map[string]any) {
+	t.Helper()
+	meta := got.FingerprintMetadata[technology]
+	if len(meta) != len(want) {
+		t.Errorf("FingerprintMetadata[%s] = %v, want %v", technology, meta, want)
+	}
+	for k, v := range want {
+		if meta[k] != v {
+			t.Errorf("FingerprintMetadata[%s][%s] = %v, want %v", technology, k, meta[k], v)
+		}
+	}
+}
+
+func TestSSHRecordedOpenSSHMatches(t *testing.T) {
+	service, got := recordedSSHService(t, "openssh_10.3_first_read.bin")
+
+	if service.Protocol != plugins.ProtoSSH {
+		t.Errorf("Protocol = %q, want %q", service.Protocol, plugins.ProtoSSH)
+	}
+	if service.Version != "10.3" {
+		t.Errorf("Version = %q, want 10.3", service.Version)
+	}
+	if len(got.Technologies) != 1 || got.Technologies[0] != "openssh" {
+		t.Errorf("Technologies = %v, want [openssh]", got.Technologies)
+	}
+	const wantCPE = "cpe:2.3:a:openbsd:openssh:10.3:*:*:*:*:*:*:*"
+	if !slices.Contains(got.CPEs, wantCPE) {
+		t.Errorf("CPEs = %v, want to include %q", got.CPEs, wantCPE)
+	}
+	assertProductMetadata(t, got, "openssh", map[string]any{
+		"vendor":               "OpenBSD",
+		"product":              "OpenSSH",
+		"detection_method":     "ssh_banner",
+		"ssh_protocol_version": "2.0",
+		"banner":               "SSH-2.0-OpenSSH_10.3",
+	})
+}
+
+func TestSSHRecordedGoSSHRejected(t *testing.T) {
+	service, got := recordedSSHService(t, "go_x_crypto_ssh_first_read.bin")
+
+	if service.Protocol != plugins.ProtoSSH {
+		t.Errorf("Protocol = %q, want %q", service.Protocol, plugins.ProtoSSH)
+	}
+	if service.Version != "" {
+		t.Errorf("Version = %q, want none", service.Version)
+	}
+	if len(got.Technologies) != 0 || len(got.CPEs) != 0 || got.FingerprintMetadata != nil {
+		t.Errorf("unrecognised recorded banner populated fingerprint fields: tech=%v cpes=%v meta=%v",
+			got.Technologies, got.CPEs, got.FingerprintMetadata)
+	}
+}
+
+func TestSSHRecordedDropbearMatches(t *testing.T) {
+	service, got := recordedSSHService(t, "dropbear_2026.95_first_read.bin")
+
+	if service.Version != "2026.95" {
+		t.Errorf("Version = %q, want 2026.95", service.Version)
+	}
+
+	if !strings.HasPrefix(got.Banner, "SSH-2.0-dropbear_2026.95\r\n") || !strings.Contains(got.Banner, "kex-strict-s-v00@openssh.com") {
+		t.Errorf("Banner = %q, want the whole recorded read", got.Banner)
+	}
+	if len(got.Technologies) != 1 || got.Technologies[0] != "dropbear" {
+		t.Errorf("Technologies = %v, want [dropbear]", got.Technologies)
+	}
+	const wantCPE = "cpe:2.3:a:dropbear_ssh_project:dropbear_ssh:2026.95:*:*:*:*:*:*:*"
+	if !slices.Contains(got.CPEs, wantCPE) {
+		t.Errorf("CPEs = %v, want to include %q", got.CPEs, wantCPE)
+	}
+	assertProductMetadata(t, got, "dropbear", map[string]any{
+		"vendor":               "Matt Johnston",
+		"product":              "Dropbear SSH",
+		"detection_method":     "ssh_banner",
+		"ssh_protocol_version": "2.0",
+		"banner":               "SSH-2.0-dropbear_2026.95",
+	})
+}
+
+func TestMakeSSHService_ProductBannerFingerprinting(t *testing.T) {
+	tests := []struct {
+		banner          string
+		technology      string
+		version         string
+		cpe             string
+		vendor          string
+		product         string
+		protocolVersion string
+		bannerMetadata  string
+	}{
+		{"SSH-2.0-dropbear_2026.95", "dropbear", "2026.95", "cpe:2.3:a:dropbear_ssh_project:dropbear_ssh:2026.95:*:*:*:*:*:*:*", "Matt Johnston", "Dropbear SSH", "2.0", "SSH-2.0-dropbear_2026.95"},
+		{"SSH-2.0-dropbear_2022.83", "dropbear", "2022.83", "cpe:2.3:a:dropbear_ssh_project:dropbear_ssh:2022.83:*:*:*:*:*:*:*", "Matt Johnston", "Dropbear SSH", "2.0", "SSH-2.0-dropbear_2022.83"},
+		{"SSH-2.0-dropbear_0.52", "dropbear", "0.52", "cpe:2.3:a:dropbear_ssh_project:dropbear_ssh:0.52:*:*:*:*:*:*:*", "Matt Johnston", "Dropbear SSH", "2.0", "SSH-2.0-dropbear_0.52"},
+		{"SSH-2.0-Dropbear_2019.78", "dropbear", "2019.78", "cpe:2.3:a:dropbear_ssh_project:dropbear_ssh:2019.78:*:*:*:*:*:*:*", "Matt Johnston", "Dropbear SSH", "2.0", "SSH-2.0-Dropbear_2019.78"},
+		{"SSH-2.0-dropbear_2022.83-1", "dropbear", "2022.83", "cpe:2.3:a:dropbear_ssh_project:dropbear_ssh:2022.83:*:*:*:*:*:*:*", "Matt Johnston", "Dropbear SSH", "2.0", "SSH-2.0-dropbear_2022.83-1"},
+		{"SSH-2.0-OpenSSH_10.6", "openssh", "10.6", "cpe:2.3:a:openbsd:openssh:10.6:*:*:*:*:*:*:*", "OpenBSD", "OpenSSH", "2.0", "SSH-2.0-OpenSSH_10.6"},
+		{"SSH-2.0-OpenSSH_9.5 FreeBSD-20240318", "openssh", "9.5", "cpe:2.3:a:openbsd:openssh:9.5:*:*:*:*:*:*:*", "OpenBSD", "OpenSSH", "2.0", "SSH-2.0-OpenSSH_9.5 FreeBSD-20240318"},
+		{"SSH-2.0-OpenSSH_10.0p2 Debian-7+deb13u4", "openssh", "10.0p2", "cpe:2.3:a:openbsd:openssh:10.0:p2:*:*:*:*:*:*", "OpenBSD", "OpenSSH", "2.0", "SSH-2.0-OpenSSH_10.0p2 Debian-7+deb13u4"},
+		{"SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.20", "openssh", "9.6p1", "cpe:2.3:a:openbsd:openssh:9.6:p1:*:*:*:*:*:*", "OpenBSD", "OpenSSH", "2.0", "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.20"},
+		{"SSH-1.99-OpenSSH_6.6.1p1", "openssh", "6.6.1p1", "cpe:2.3:a:openbsd:openssh:6.6.1:p1:*:*:*:*:*:*", "OpenBSD", "OpenSSH", "1.99", "SSH-1.99-OpenSSH_6.6.1p1"},
+	}
+
+	for _, tt := range tests {
+		for _, misconfigs := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/misconfigs=%t", tt.banner, misconfigs), func(t *testing.T) {
+				target := plugins.Target{Host: "product.local", Misconfigs: misconfigs}
+				service := makeSSHService(target, plugins.ServiceSSH{Banner: tt.banner}, nil, false)
+				got := decodeSSHService(t, service)
+
+				if service.Version != tt.version {
+					t.Errorf("Version = %q, want %q", service.Version, tt.version)
+				}
+				if len(got.Technologies) != 1 || got.Technologies[0] != tt.technology {
+					t.Errorf("Technologies = %v, want [%s]", got.Technologies, tt.technology)
+				}
+				if !slices.Contains(got.CPEs, tt.cpe) {
+					t.Errorf("CPEs = %v, want to include %q", got.CPEs, tt.cpe)
+				}
+				assertProductMetadata(t, got, tt.technology, map[string]any{
+					"vendor":               tt.vendor,
+					"product":              tt.product,
+					"detection_method":     "ssh_banner",
+					"ssh_protocol_version": tt.protocolVersion,
+					"banner":               tt.bannerMetadata,
+				})
+			})
+		}
+	}
+}
+
+func TestMakeSSHService_ProductBannerNoMatch(t *testing.T) {
+	banners := []string{
+		"SSH-2.0-dropbear",
+		"SSH-2.0-OpenSSH_9",
+		"SSH-2.0-OpenSSH_8.0pre1",
+		"SSH-2.0-OpenSSH_3.6.1sp1",
+		"SSH-2.0-OpenSSH_for_Windows_9.5",
+		"SSH-1.5-OpenSSH_7.4",
+		"SSH-2.0-Foo OpenSSH_9.5",
+		"SSH-2.0-libssh_0.9.6",
+		"SSH-2.0-dropbear_2022.83p1",
+		"SSH-2.0-OpenSSH_9.5.",
+		"SSH-2.0-OpenSSH_9.5p",
+	}
+
+	for _, banner := range banners {
+		for _, misconfigs := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/misconfigs=%t", banner, misconfigs), func(t *testing.T) {
+				target := plugins.Target{Host: "product.local", Misconfigs: misconfigs}
+				service := makeSSHService(target, plugins.ServiceSSH{Banner: banner}, nil, false)
+				got := decodeSSHService(t, service)
+
+				if service.Version != "" {
+					t.Errorf("Version = %q, want none", service.Version)
+				}
+				if len(got.Technologies) != 0 {
+					t.Errorf("Technologies = %v, want none", got.Technologies)
+				}
+				if got.FingerprintMetadata != nil {
+					t.Errorf("FingerprintMetadata = %v, want nil", got.FingerprintMetadata)
+				}
+				if hasProductCPE(got.CPEs) {
+					t.Errorf("CPEs = %v, want no OpenSSH or Dropbear CPE", got.CPEs)
+				}
+				if got.Banner != banner {
+					t.Errorf("Banner = %q, want %q", got.Banner, banner)
+				}
+			})
+		}
+	}
+}
+
+func TestMakeSSHService_ProductBannerNoFindings(t *testing.T) {
+	for _, banner := range []string{"SSH-2.0-dropbear_2026.95", "SSH-2.0-OpenSSH_10.6"} {
+		t.Run(banner, func(t *testing.T) {
+			service := makeSSHService(plugins.Target{Host: "product.local", Misconfigs: true}, plugins.ServiceSSH{Banner: banner}, nil, false)
+			if service == nil {
+				t.Fatal("makeSSHService returned nil")
+			}
+			if len(service.SecurityFindings) != 0 {
+				t.Errorf("SecurityFindings = %+v, want none", service.SecurityFindings)
+			}
+		})
 	}
 }
