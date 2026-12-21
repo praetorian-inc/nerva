@@ -15,11 +15,15 @@
 package scan
 
 import (
+	"bufio"
 	"crypto/tls"
 	"errors"
+	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -88,33 +92,99 @@ func TestSimpleScanTarget_UnrecognizedTLSFallback(t *testing.T) {
 	}
 }
 
-func TestDialTLS_ClassicalRetry(t *testing.T) {
+type helloReply func(*tls.ClientHelloInfo) (*tls.Config, error)
+
+func resetHello(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+	_ = hello.Conn.(*net.TCPConn).SetLinger(0)
+	_ = hello.Conn.Close()
+	return nil, errors.New("hello dropped")
+}
+
+func acceptHello(*tls.ClientHelloInfo) (*tls.Config, error) { return nil, nil }
+
+func splitByHello(t *testing.T, onDefault, onClassical helloReply) *tls.Config {
 	cfg := classicalOnlyServerConfig(t)
 	cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
-		if !slices.Contains(hello.SupportedCurves, tls.X25519MLKEM768) {
-			return nil, nil
+		if slices.Contains(hello.SupportedCurves, tls.X25519MLKEM768) {
+			return onDefault(hello)
 		}
-		_ = hello.Conn.(*net.TCPConn).SetLinger(0)
-		_ = hello.Conn.Close()
-		return nil, errors.New("post-quantum hello dropped")
+		return onClassical(hello)
 	}
-	var accepts atomic.Int64
-	handshake := serveTLSHandshake(cfg)
-	port := startUnclaimedTCPServer(t, func(c net.Conn) {
-		accepts.Add(1)
-		handshake(c)
-	})
-	config := &Config{DefaultTimeout: 2 * time.Second}
+	return cfg
+}
 
-	conn, err := config.DialTLS(localTarget(port))
+func TestDialTLS_ClassicalRetry(t *testing.T) {
+	noSharedGroup := func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		cfg := classicalOnlyServerConfig(t)
+		cfg.CurvePreferences = []tls.CurveID{tls.MLKEM1024}
+		return cfg, nil
+	}
+	internalError := func(*tls.ClientHelloInfo) (*tls.Config, error) { return nil, errors.New("refused") }
+	cases := []struct {
+		name        string
+		onDefault   helloReply
+		onClassical helloReply
+		wantAccepts int64
+		want        plugins.HandshakeOutcome
+	}{
+		{"reset, then accepted", resetHello, acceptHello, 2, plugins.HandshakeCompleted},
+		{"handshake_failure, then accepted", noSharedGroup, acceptHello, 2, plugins.HandshakeCompleted},
+		{"reset, then handshake_failure returns the first error", resetHello, noSharedGroup, 2, plugins.HandshakeAbrupt},
+		{"internal_error is not retried", internalError, acceptHello, 1, plugins.HandshakeInconclusive},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var accepts atomic.Int64
+			handshake := serveTLSHandshake(splitByHello(t, tc.onDefault, tc.onClassical))
+			port := startUnclaimedTCPServer(t, func(c net.Conn) {
+				accepts.Add(1)
+				handshake(c)
+			})
+			conn, err := (&Config{DefaultTimeout: 2 * time.Second}).DialTLS(localTarget(port))
+			if got := plugins.ClassifyHandshakeError(err); got != tc.want {
+				t.Fatalf("DialTLS error = %v (outcome %d), want outcome %d", err, got, tc.want)
+			}
+			if err == nil {
+				defer conn.Close()
+				if got := conn.(*tlsProbeConn).Conn.(*tls.Conn).ConnectionState().CurveID; got != tls.X25519 {
+					t.Fatalf("negotiated group = %v, want X25519", got)
+				}
+			}
+			if got := accepts.Load(); got != tc.wantAccepts {
+				t.Fatalf("server accepted %d connections, want %d", got, tc.wantAccepts)
+			}
+		})
+	}
+}
+
+func TestDialTLS_ClassicalRetryThroughProxy(t *testing.T) {
+	backend := startUnclaimedTCPServer(t, serveTLSHandshake(splitByHello(t, resetHello, acceptHello)))
+	var connects atomic.Int64
+	proxy := startUnclaimedTCPServer(t, func(c net.Conn) {
+		defer c.Close()
+		br := bufio.NewReader(c)
+		if req, err := http.ReadRequest(br); err != nil || req.Method != http.MethodConnect {
+			return
+		}
+		upstream, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(backend))))
+		if err != nil {
+			return
+		}
+		defer upstream.Close()
+		connects.Add(1)
+		_, _ = io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n")
+		go func() { _, _ = io.Copy(upstream, br) }()
+		_, _ = io.Copy(c, upstream)
+	})
+	config := &Config{DefaultTimeout: 2 * time.Second, Proxy: "http://127.0.0.1:" + strconv.Itoa(int(proxy))}
+	unreachable := plugins.Target{Address: netip.AddrPortFrom(netip.MustParseAddr("192.0.2.1"), backend)}
+
+	conn, err := config.DialTLS(unreachable)
 	if err != nil {
-		t.Fatalf("DialTLS: %v", err)
+		t.Fatalf("DialTLS through proxy: %v", err)
 	}
 	defer conn.Close()
-	if got := conn.(*tlsProbeConn).Conn.(*tls.Conn).ConnectionState().CurveID; got != tls.X25519 {
-		t.Fatalf("negotiated group = %v, want X25519", got)
-	}
-	if got := accepts.Load(); got != 2 {
-		t.Fatalf("server accepted %d connections, want the default hello and one classical retry", got)
+	if got := connects.Load(); got != 2 {
+		t.Fatalf("proxy relayed %d connections, want the default hello and one classical retry", got)
 	}
 }

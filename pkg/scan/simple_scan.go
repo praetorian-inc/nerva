@@ -221,13 +221,6 @@ func (c *Config) SCTPScanTarget(target plugins.Target) (*plugins.Service, error)
 	return nil, nil
 }
 
-// simpleScanTarget attempts to identify the service that is running on a given
-// port. The fingerprinter supports two modes of operation referred to as the
-// fast lane and slow lane. The fast lane aims to be as fast as possible and
-// only attempts to fingerprint services by mapping them to their default port.
-// The slow lane isn't as focused on performance and instead tries to be as
-// accurate as possible.
-
 func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, error) {
 	if err := c.normalizeDepth(); err != nil {
 		return nil, err
@@ -502,14 +495,20 @@ func (c *Config) DialTLS(target plugins.Target) (net.Conn, error) {
 		config = cfg
 	}
 
-	conn, err := c.dialTLSOnce(target, config)
+	raw, err := c.DialTCP(target)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := c.handshakeTLS(raw, target, config)
 	if outcome := plugins.ClassifyHandshakeError(err); outcome != plugins.HandshakeRejected && outcome != plugins.HandshakeAbrupt {
 		return conn, err
 	}
 	classical := config.Clone()
 	classical.CurvePreferences = plugins.ClassicalTLSGroups()
-	if retry, retryErr := c.dialTLSOnce(target, classical); retryErr == nil {
-		return retry, nil
+	if raw, dialErr := c.DialTCP(target); dialErr == nil {
+		if retry, retryErr := c.handshakeTLS(raw, target, classical); retryErr == nil {
+			return retry, nil
+		}
 	}
 	return nil, err
 }
@@ -520,49 +519,18 @@ func (c *Config) unrecognizedTLSService(target plugins.Target) *plugins.Service 
 		return nil
 	}
 	defer conn.Close()
-	findings := plugins.CheckTLS(conn)
-	if len(findings) == 0 {
-		return nil
-	}
-	svc := plugins.CreateServiceFrom(target, nil, true, "", plugins.TCP)
-	svc.SecurityFindings = findings
-	return svc
+	return unknownTLSService(target, plugins.CheckTLS(conn))
 }
 
-func (c *Config) dialTLSOnce(target plugins.Target, config *tls.Config) (net.Conn, error) {
-	ip := target.Address.Addr().String()
-	port := target.Address.Port()
-	dialHost := ip
-	if ip == "0.0.0.0" && target.Host != "" {
-		dialHost = target.Host
-	}
-
-	if c.Proxy != "" {
-		pd, err := c.getProxyDialer()
-		if err != nil {
-			return nil, err
-		}
-		tlsConn, err := pd.DialTLS(dialHost, port, config)
-		if err != nil {
-			return nil, err
-		}
-		return c.wrapTLSProbe(tlsConn, target), nil
-	}
-
-	conn, err := c.DialTCP(target)
+func (c *Config) handshakeTLS(raw net.Conn, target plugins.Target, config *tls.Config) (net.Conn, error) {
+	tlsConn := tls.Client(raw, config)
+	_ = raw.SetDeadline(time.Now().Add(c.DefaultTimeout))
+	err := tlsConn.Handshake()
+	_ = raw.SetDeadline(time.Time{})
 	if err != nil {
+		raw.Close()
 		return nil, err
 	}
-
-	tlsConn := tls.Client(conn, config)
-	_ = conn.SetDeadline(time.Now().Add(c.DefaultTimeout))
-	err = tlsConn.Handshake()
-	_ = conn.SetDeadline(time.Time{})
-	if err != nil {
-		conn.Close()
-		return nil, err
-	}
-
 	return c.wrapTLSProbe(tlsConn, target), nil
 }
 

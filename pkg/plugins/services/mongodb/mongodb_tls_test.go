@@ -115,18 +115,7 @@ func TestScanFindsMongoDBBehindTLS(t *testing.T) {
 }
 
 func TestMongoDBTLSPluginRun(t *testing.T) {
-	port := startTLSOnlyMongoDB(t, "127.0.0.1:0")
-	conn, err := tls.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))), &tls.Config{InsecureSkipVerify: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	target := plugins.Target{Host: "127.0.0.1", Address: netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), port)}
-
-	svc, err := (&mongodb.MONGODBTLSPlugin{}).Run(conn, 2*time.Second, target)
-	if err != nil || svc == nil {
-		t.Fatalf("Run() = %v, %v, want a service", svc, err)
-	}
+	svc := runMongoDBTLSPlugin(t, startTLSOnlyMongoDB(t, "127.0.0.1:0"), false)
 	if !svc.TLS || svc.Transport != "tcptls" {
 		t.Errorf("TLS=%v Transport=%q, want true/tcptls", svc.TLS, svc.Transport)
 	}
