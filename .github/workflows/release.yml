@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   release:
-    uses: praetorian-inc/public-workflows/.github/workflows/go-release.yml@33495156a75eaa4e8f97dd7f8c29c1d371e50688  # v2.14.1
+    uses: praetorian-inc/public-workflows/.github/workflows/go-release.yml@124b3801683899d204824289846de9b9c73d8ca4  # v2.22.9
     permissions:
       contents: write
       packages: write
