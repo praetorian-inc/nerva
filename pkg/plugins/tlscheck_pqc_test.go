@@ -28,6 +28,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const wantProbedGroups = "probed_pqc_groups=X25519MLKEM768,SecP256r1MLKEM768,SecP384r1MLKEM1024,MLKEM1024"
@@ -434,6 +437,27 @@ func TestKeyExchange_FailClosed(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestProbeTLSMisconfigs_ForwardsSNI(t *testing.T) {
+	cfg := kxServerConfig(t, classicalGroups...)
+	cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		if hello.ServerName != "svc.example.com" {
+			return nil, errors.New("wrong sni")
+		}
+		return nil, nil
+	}
+	addr := startKXServer(t, cfg)
+
+	assert.Empty(t, ProbeTLSMisconfigs((&countingDialer{addr: addr}).dial, ""))
+
+	findings := ProbeTLSMisconfigs((&countingDialer{addr: addr}).dial, "svc.example.com")
+	_, hasNoTLS13 := findingByID(findings, FindingTLSNoTLS13)
+	assert.False(t, hasNoTLS13)
+	pqc, ok := findingByID(findings, FindingTLSNoPQC)
+	require.True(t, ok)
+	want := "reason=pqc_not_supported, negotiated_version=TLS 1.3, negotiated_group=X25519, " + wantProbedGroups
+	assert.Equal(t, want, pqc.Evidence)
 }
 
 func TestProbeHandshake_PeerResponses(t *testing.T) {
