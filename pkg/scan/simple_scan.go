@@ -245,7 +245,6 @@ func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, er
 
 	port := target.Address.Port()
 
-	// first check the default port mappings for TCP / TLS
 	for _, plugin := range sortedTCPPlugins {
 		if !plugin.PortPriority(port) {
 			continue
@@ -267,15 +266,10 @@ func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, er
 	tlsConn, tlsErr := c.DialTLS(target)
 	isTLS := tlsErr == nil
 	if isTLSHandshakeFailure(tlsErr) {
-		// A peer TLS alert / protocol-version rejection proves the port uses TLS,
-		// so skip plaintext probes. WRONG_VERSION_NUMBER (non-TLS first record)
-		// is not this path — STARTTLS listeners fall through to TCP plugins.
 		if c.Verbose {
 			log.Printf("%v %v-> peer rejected TLS handshake; skipping plaintext probes\n",
 				target.Address.String(), target.Host)
 		}
-		// Weak-only servers (ADH/NULL/EXPORT) reject Go's stdlib ClientHello,
-		// so CheckTLS never runs — probe those suites on a raw TCP dial.
 		if c.Misconfigs {
 			if svc := c.tlsAlertMisconfigService(target); svc != nil {
 				return []*plugins.Service{svc}, nil
@@ -304,12 +298,9 @@ func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, er
 		}
 	}
 
-	// if we're fast mode, return (because fast mode only checks the default port service mapping)
 	if c.FastMode {
 		return nil, nil
 	}
-
-	// Slow lane: pre-read banner to narrow plugin candidates before iterating.
 
 	if isTLS {
 		tlsCandidates := sortedTCPTLSPlugins
@@ -351,6 +342,11 @@ func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, er
 			}
 			if result != nil && err == nil {
 				return []*plugins.Service{result}, nil
+			}
+		}
+		if c.Misconfigs {
+			if svc := c.unrecognizedTLSService(target); svc != nil {
+				return []*plugins.Service{svc}, nil
 			}
 		}
 	} else {
@@ -517,12 +513,39 @@ func (c *Config) getProxyDialer() (*ProxyDialer, error) {
 func (c *Config) DialTLS(target plugins.Target) (net.Conn, error) {
 	config := &tlsConfig
 	if target.Host != "" {
-		// make a new config clone to add the custom host for each new tls connection
 		cfg := config.Clone()
 		cfg.ServerName = target.Host
 		config = cfg
 	}
 
+	conn, err := c.dialTLSOnce(target, config)
+	if outcome := plugins.ClassifyHandshakeError(err); outcome != plugins.HandshakeRejected && outcome != plugins.HandshakeAbrupt {
+		return conn, err
+	}
+	classical := config.Clone()
+	classical.CurvePreferences = plugins.ClassicalTLSGroups()
+	if retry, retryErr := c.dialTLSOnce(target, classical); retryErr == nil {
+		return retry, nil
+	}
+	return nil, err
+}
+
+func (c *Config) unrecognizedTLSService(target plugins.Target) *plugins.Service {
+	conn, err := c.DialTLS(target)
+	if err != nil {
+		return nil
+	}
+	defer conn.Close()
+	findings := plugins.CheckTLS(conn)
+	if len(findings) == 0 {
+		return nil
+	}
+	svc := plugins.CreateServiceFrom(target, nil, true, "", plugins.TCP)
+	svc.SecurityFindings = findings
+	return svc
+}
+
+func (c *Config) dialTLSOnce(target plugins.Target, config *tls.Config) (net.Conn, error) {
 	ip := target.Address.Addr().String()
 	port := target.Address.Port()
 	dialHost := ip
@@ -530,7 +553,6 @@ func (c *Config) DialTLS(target plugins.Target) (net.Conn, error) {
 		dialHost = target.Host
 	}
 
-	// Use ProxyDialer for TLS if proxy is configured
 	if c.Proxy != "" {
 		pd, err := c.getProxyDialer()
 		if err != nil {
@@ -543,7 +565,6 @@ func (c *Config) DialTLS(target plugins.Target) (net.Conn, error) {
 		return c.wrapTLSProbe(tlsConn, target), nil
 	}
 
-	// Non-proxy path: Dial TCP first, then wrap with TLS Client
 	conn, err := c.DialTCP(target)
 	if err != nil {
 		return nil, err

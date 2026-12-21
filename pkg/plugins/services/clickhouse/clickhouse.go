@@ -394,17 +394,6 @@ func DetectClickHouse(conn net.Conn, timeout time.Duration) (*serverHelloFields,
 	}
 }
 
-// runClickHouse contains the Run logic shared by ClickHousePlugin and ClickHouseTLSPlugin.
-//
-// Parameters:
-//   - conn: Network connection to the candidate ClickHouse server
-//   - timeout: Timeout for network operations
-//   - target: Scan target metadata
-//   - isTLS: true if conn is a TLS connection (TCPTLS transport)
-//
-// Returns:
-//   - *plugins.Service: Service metadata with CPE, or nil if not ClickHouse
-//   - error: Error details, or nil
 func runClickHouse(conn net.Conn, timeout time.Duration, target plugins.Target, isTLS bool) (*plugins.Service, error) {
 	fields, detected, err := DetectClickHouse(conn, timeout)
 	if !detected {
@@ -418,7 +407,6 @@ func runClickHouse(conn net.Conn, timeout time.Duration, target plugins.Target, 
 		version = fmt.Sprintf("%d.%d", fields.VersionMajor, fields.VersionMinor)
 	}
 
-	// Guard against CPE metacharacters in server-supplied version fields.
 	if strings.ContainsAny(version, ":*?") {
 		version = ""
 	}
@@ -439,6 +427,9 @@ func runClickHouse(conn net.Conn, timeout time.Duration, target plugins.Target, 
 	}
 
 	service := plugins.CreateServiceFrom(target, payload, isTLS, version, transport)
+	if target.Misconfigs && isTLS {
+		service.SecurityFindings = append(service.SecurityFindings, plugins.CheckTLS(conn)...)
+	}
 	return service, nil
 }
 

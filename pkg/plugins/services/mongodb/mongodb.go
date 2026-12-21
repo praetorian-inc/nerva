@@ -1148,8 +1148,6 @@ func buildMongoDBCPE(version string) string {
 	return fmt.Sprintf("cpe:2.3:a:mongodb:mongodb:%s:*:*:*:*:*:*:*", version)
 }
 
-// runMongoDB contains the Run logic shared by MONGODBPlugin and MONGODBTLSPlugin.
-// isTLS is true when conn is a TLS connection (TCPTLS transport).
 func runMongoDB(conn net.Conn, timeout time.Duration, target plugins.Target, isTLS bool) (*plugins.Service, error) {
 	metadata, check, err := DetectMongoDB(conn, timeout)
 	if check && err != nil {
@@ -1161,7 +1159,6 @@ func runMongoDB(conn net.Conn, timeout time.Duration, target plugins.Target, isT
 			ServerType:     metadata.ServerType,
 		}
 
-		// Always generate CPE - uses "*" for unknown version (matches FTP/RMI pattern)
 		cpe := buildMongoDBCPE(metadata.Version)
 		payload.CPEs = []string{cpe}
 
@@ -1180,6 +1177,9 @@ func runMongoDB(conn net.Conn, timeout time.Duration, target plugins.Target, isT
 				Description: "MongoDB accessible without authentication",
 				Evidence:    "listDatabases command succeeded without credentials",
 			}}
+		}
+		if target.Misconfigs && isTLS {
+			service.SecurityFindings = append(service.SecurityFindings, plugins.CheckTLS(conn)...)
 		}
 
 		return service, nil

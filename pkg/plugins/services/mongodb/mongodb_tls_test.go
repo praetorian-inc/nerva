@@ -24,6 +24,7 @@ import (
 	"math/big"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -55,11 +56,14 @@ func selfSignedCert(t *testing.T) tls.Certificate {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
-// startTLSOnlyMongoDB starts a mock MongoDB that, like net.tls.mode=requireTLS,
-// only speaks the wire protocol inside TLS. It returns the listening port.
 func startTLSOnlyMongoDB(t *testing.T, addr string) uint16 {
 	t.Helper()
-	listener, err := tls.Listen("tcp", addr, &tls.Config{Certificates: []tls.Certificate{selfSignedCert(t)}})
+	return startMongoDBOverTLS(t, addr, &tls.Config{Certificates: []tls.Certificate{selfSignedCert(t)}})
+}
+
+func startMongoDBOverTLS(t *testing.T, addr string, cfg *tls.Config) uint16 {
+	t.Helper()
+	listener, err := tls.Listen("tcp", addr, cfg)
 	if err != nil {
 		t.Skipf("cannot listen on %s: %v", addr, err)
 	}
@@ -142,5 +146,43 @@ func TestMongoDBTLSPluginMetadata(t *testing.T) {
 	}
 	if tlsP.Priority() <= 1 {
 		t.Errorf("Priority() = %d, want > 1 so the TLS slow lane tries HTTPS first", tlsP.Priority())
+	}
+}
+
+func runMongoDBTLSPlugin(t *testing.T, port uint16, misconfigs bool) *plugins.Service {
+	t.Helper()
+	conn, err := tls.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))), &tls.Config{InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	target := plugins.Target{
+		Host:       "127.0.0.1",
+		Address:    netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), port),
+		Misconfigs: misconfigs,
+	}
+	svc, err := (&mongodb.MONGODBTLSPlugin{}).Run(conn, 2*time.Second, target)
+	if err != nil || svc == nil {
+		t.Fatalf("Run() = %v, %v, want a service", svc, err)
+	}
+	return svc
+}
+
+func TestMongoDBTLS_KeyExchangeFindings(t *testing.T) {
+	port := startMongoDBOverTLS(t, "127.0.0.1:0", &tls.Config{
+		Certificates: []tls.Certificate{selfSignedCert(t)},
+		MaxVersion:   tls.VersionTLS12,
+	})
+	has := func(svc *plugins.Service, id string) bool {
+		return slices.ContainsFunc(svc.SecurityFindings, func(f plugins.SecurityFinding) bool { return f.ID == id })
+	}
+
+	with := runMongoDBTLSPlugin(t, port, true)
+	if !has(with, plugins.FindingTLSNoTLS13) || !has(with, plugins.FindingTLSNoPQC) {
+		t.Errorf("with misconfigs: findings = %+v, want tls-no-tls13 and tls-no-pqc", with.SecurityFindings)
+	}
+	without := runMongoDBTLSPlugin(t, port, false)
+	if has(without, plugins.FindingTLSNoTLS13) || has(without, plugins.FindingTLSNoPQC) {
+		t.Errorf("without misconfigs: findings = %+v, want no key-exchange finding", without.SecurityFindings)
 	}
 }
