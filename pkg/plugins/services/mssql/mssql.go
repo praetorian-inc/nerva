@@ -475,6 +475,7 @@ func directTLSRefused(target plugins.Target, addr string, timeout time.Duration)
 		InsecureSkipVerify: true,
 		ServerName:         target.Host,
 		CurvePreferences:   plugins.ClassicalTLSGroups(),
+		NextProtos:         []string{"tds/8.0"},
 	}).Handshake()
 	var notTLS tls.RecordHeaderError
 	return errors.As(err, &notTLS) || plugins.ClassifyHandshakeError(err) == plugins.HandshakeAbrupt
