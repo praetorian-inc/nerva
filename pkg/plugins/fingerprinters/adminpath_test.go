@@ -305,6 +305,12 @@ func TestAdminPathFingerprinter_DeepProbe_WordPressIDCollision(t *testing.T) {
 }
 
 func TestRunDeepProbes_AggregatesFindings(t *testing.T) {
+	// Sibling tests null the global without restoring, so register explicitly.
+	saved := httpFingerprinters
+	t.Cleanup(func() { httpFingerprinters = saved })
+	httpFingerprinters = nil
+	Register(&AdminPathFingerprinter{})
+
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/wp-admin/" {
 			w.WriteHeader(http.StatusOK)

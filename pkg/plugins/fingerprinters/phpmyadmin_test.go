@@ -500,6 +500,15 @@ func TestPhpMyAdminFingerprinter_NoSeverityOrFindings(t *testing.T) {
 // ── All four fingerprinters registered ──────────────────────────────────────
 
 func TestPhpMyAdminFingerprinters_Registered(t *testing.T) {
+	// Sibling tests null the global without restoring, so register explicitly.
+	saved := httpFingerprinters
+	t.Cleanup(func() { httpFingerprinters = saved })
+	httpFingerprinters = nil
+	Register(&PhpMyAdminFingerprinter{})
+	Register(&PhpMyAdminPMAFingerprinter{})
+	Register(&PhpMyAdminCasedFingerprinter{})
+	Register(&PhpMyAdminSetupFingerprinter{})
+
 	names := map[string]bool{
 		"phpmyadmin":       false,
 		"phpmyadmin-pma":   false,

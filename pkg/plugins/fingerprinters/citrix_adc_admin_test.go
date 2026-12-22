@@ -51,6 +51,13 @@ func TestCitrixADCNitroFingerprinter_NameAndProbe(t *testing.T) {
 }
 
 func TestCitrixADCAdmin_RegisteredProbes(t *testing.T) {
+	// Sibling tests null the global without restoring, so register explicitly.
+	saved := httpFingerprinters
+	t.Cleanup(func() { httpFingerprinters = saved })
+	httpFingerprinters = nil
+	Register(&CitrixADCAdminFingerprinter{})
+	Register(&CitrixADCNitroFingerprinter{})
+
 	endpoints := GetProbeEndpoints()
 	assert.Equal(t, "/menu/neo", endpoints["citrix-adc-admin"])
 	assert.Equal(t, "/nitro/v1/config", endpoints["citrix-adc-nitro"])
