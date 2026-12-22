@@ -322,6 +322,8 @@ func init() {
 	rootCmd.Flags().BoolVarP(&config.showCapabilities, "capabilities", "c", false, "list available capabilities and exit")
 
 	// Resume support
+	rootCmd.Flags().StringVar(&config.stateFile, "state-file", "", "path to state file for resume")
+	rootCmd.Flags().BoolVar(&config.resume, "resume", false, "resume scan from state file")
 	rootCmd.Flags().IntVar(&config.autoSave, "auto-save", 0, "auto-save interval (number of targets)")
 	rootCmd.Flags().BoolVar(&config.misconfigs, "misconfigs", false, "enable security misconfiguration detection")
 	rootCmd.Flags().BoolVar(&config.deep, "deep", false, "enable additional active probes (admin paths, login detection, printer enrichment)")
