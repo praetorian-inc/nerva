@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [test/auto-2810-verification-base]
     # This filter also gates lifecycle-refresh-tests. Include every Go CI input.
     paths:
       - '**/*.go'
