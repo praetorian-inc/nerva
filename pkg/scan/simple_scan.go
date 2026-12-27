@@ -17,7 +17,6 @@ package scan
 import (
 	"bytes"
 	"crypto/tls"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -97,17 +96,8 @@ func (c *Config) wrapTLSProbe(conn net.Conn, target plugins.Target) net.Conn {
 
 func init() {
 	setupPlugins()
-	cipherSuites := make([]uint16, 0)
-
-	for _, suite := range tls.CipherSuites() {
-		cipherSuites = append(cipherSuites, suite.ID)
-	}
-
-	for _, suite := range tls.InsecureCipherSuites() {
-		cipherSuites = append(cipherSuites, suite.ID)
-	}
 	tlsConfig.InsecureSkipVerify = true //nolint:gosec
-	tlsConfig.CipherSuites = cipherSuites
+	tlsConfig.CipherSuites = plugins.AllCipherSuiteIDs()
 	tlsConfig.MinVersion = tls.VersionTLS10
 	tlsConfig.Renegotiation = tls.RenegotiateFreelyAsClient
 }
@@ -231,13 +221,6 @@ func (c *Config) SCTPScanTarget(target plugins.Target) (*plugins.Service, error)
 	return nil, nil
 }
 
-// simpleScanTarget attempts to identify the service that is running on a given
-// port. The fingerprinter supports two modes of operation referred to as the
-// fast lane and slow lane. The fast lane aims to be as fast as possible and
-// only attempts to fingerprint services by mapping them to their default port.
-// The slow lane isn't as focused on performance and instead tries to be as
-// accurate as possible.
-
 func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, error) {
 	if err := c.normalizeDepth(); err != nil {
 		return nil, err
@@ -245,7 +228,6 @@ func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, er
 
 	port := target.Address.Port()
 
-	// first check the default port mappings for TCP / TLS
 	for _, plugin := range sortedTCPPlugins {
 		if !plugin.PortPriority(port) {
 			continue
@@ -265,17 +247,17 @@ func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, er
 	}
 
 	tlsConn, tlsErr := c.DialTLS(target)
+	defer func() {
+		if tlsConn != nil {
+			_ = tlsConn.Close()
+		}
+	}()
 	isTLS := tlsErr == nil
 	if isTLSHandshakeFailure(tlsErr) {
-		// A peer TLS alert / protocol-version rejection proves the port uses TLS,
-		// so skip plaintext probes. WRONG_VERSION_NUMBER (non-TLS first record)
-		// is not this path — STARTTLS listeners fall through to TCP plugins.
 		if c.Verbose {
 			log.Printf("%v %v-> peer rejected TLS handshake; skipping plaintext probes\n",
 				target.Address.String(), target.Host)
 		}
-		// Weak-only servers (ADH/NULL/EXPORT) reject Go's stdlib ClientHello,
-		// so CheckTLS never runs — probe those suites on a raw TCP dial.
 		if c.Misconfigs {
 			if svc := c.tlsAlertMisconfigService(target); svc != nil {
 				return []*plugins.Service{svc}, nil
@@ -289,7 +271,9 @@ func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, er
 				continue
 			}
 
-			result, err := simplePluginRunner(tlsConn, target, c, plugin)
+			conn := tlsConn
+			tlsConn = nil
+			result, err := simplePluginRunner(conn, target, c, plugin)
 			if err != nil && c.Verbose {
 				log.Printf("error: %v scanning %v\n", err, target.Address.String())
 			}
@@ -304,12 +288,9 @@ func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, er
 		}
 	}
 
-	// if we're fast mode, return (because fast mode only checks the default port service mapping)
 	if c.FastMode {
 		return nil, nil
 	}
-
-	// Slow lane: pre-read banner to narrow plugin candidates before iterating.
 
 	if isTLS {
 		tlsCandidates := sortedTCPTLSPlugins
@@ -351,6 +332,13 @@ func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, er
 			}
 			if result != nil && err == nil {
 				return []*plugins.Service{result}, nil
+			}
+		}
+		if c.Misconfigs {
+			conn := tlsConn
+			tlsConn = nil
+			if svc := unrecognizedTLSService(target, conn); svc != nil {
+				return []*plugins.Service{svc}, nil
 			}
 		}
 	} else {
@@ -400,20 +388,11 @@ func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, er
 	return nil, nil
 }
 
-// isRemoteTLSAlert reports whether crypto/tls received a valid peer alert.
-func isRemoteTLSAlert(err error) bool {
-	var opErr *net.OpError
-	return errors.As(err, &opErr) && opErr.Op == "remote error"
-}
-
-// isTLSHandshakeFailure is the enumerator handoff: stdlib refused the
-// handshake because of a peer TLS alert or an unsupported protocol version
-// (SSL 3.0 / TLS 1.0). It is not WRONG_VERSION_NUMBER (first record is not TLS).
 func isTLSHandshakeFailure(err error) bool {
 	if err == nil {
 		return false
 	}
-	if isRemoteTLSAlert(err) {
+	if _, ok := plugins.RemoteTLSAlert(err); ok {
 		return true
 	}
 	msg := strings.ToLower(err.Error())
@@ -422,15 +401,14 @@ func isTLSHandshakeFailure(err error) bool {
 		strings.Contains(msg, "no protocols available")
 }
 
-// tlsAlertMisconfigService probes anonymous/NULL/EXPORT suites after the
-// stdlib handshake failed with a peer TLS alert. CheckTLS requires a
-// *tls.Conn, which these listeners never produce.
 func (c *Config) tlsAlertMisconfigService(target plugins.Target) *plugins.Service {
 	dial := func() (net.Conn, error) {
 		return c.DialTCP(target)
 	}
-	findings := plugins.ProbeWeakCiphers(dial, target.Host)
-	findings = append(findings, plugins.ProbeOfferedTLSVersions(dial, target.Host)...)
+	return unknownTLSService(target, plugins.ProbeTLSMisconfigs(dial, target.Host))
+}
+
+func unknownTLSService(target plugins.Target, findings []plugins.SecurityFinding) *plugins.Service {
 	if len(findings) == 0 {
 		return nil
 	}
@@ -439,7 +417,6 @@ func (c *Config) tlsAlertMisconfigService(target plugins.Target) *plugins.Servic
 	return svc
 }
 
-// This will attempt to close the provided Conn after running the plugin.
 func simplePluginRunner(
 	conn net.Conn,
 	target plugins.Target,
@@ -448,7 +425,6 @@ func simplePluginRunner(
 ) (*plugins.Service, error) {
 	defer conn.Close()
 
-	// Log probe start.
 	if config.Verbose {
 		log.Printf("%v %v-> scanning %v\n",
 			target.Address.String(),
@@ -463,12 +439,14 @@ func simplePluginRunner(
 	target.DialTCP = func(_ string, _ time.Duration) (net.Conn, error) {
 		return config.DialTCP(scanTarget)
 	}
+	target.DialUDP = func(_ string, _ time.Duration) (net.Conn, error) {
+		return config.DialUDP(scanTarget)
+	}
 	result, err := plugin.Run(conn, config.DefaultTimeout, target)
 	if err == nil {
 		oseol.Enrich(result, config.Misconfigs)
 	}
 
-	// Log probe completion.
 	if config.Verbose {
 		log.Printf(
 			"%v %v-> completed %v\n",
@@ -521,47 +499,50 @@ func (c *Config) getProxyDialer() (*ProxyDialer, error) {
 func (c *Config) DialTLS(target plugins.Target) (net.Conn, error) {
 	config := &tlsConfig
 	if target.Host != "" {
-		// make a new config clone to add the custom host for each new tls connection
 		cfg := config.Clone()
 		cfg.ServerName = target.Host
 		config = cfg
 	}
 
-	ip := target.Address.Addr().String()
-	port := target.Address.Port()
-	dialHost := ip
-	if ip == "0.0.0.0" && target.Host != "" {
-		dialHost = target.Host
-	}
-
-	// Use ProxyDialer for TLS if proxy is configured
-	if c.Proxy != "" {
-		pd, err := c.getProxyDialer()
-		if err != nil {
-			return nil, err
-		}
-		tlsConn, err := pd.DialTLS(dialHost, port, config)
-		if err != nil {
-			return nil, err
-		}
-		return c.wrapTLSProbe(tlsConn, target), nil
-	}
-
-	// Non-proxy path: Dial TCP first, then wrap with TLS Client
-	conn, err := c.DialTCP(target)
+	raw, err := c.DialTCP(target)
 	if err != nil {
 		return nil, err
 	}
+	conn, err := c.handshakeTLS(raw, target, config)
+	if outcome := plugins.ClassifyHandshakeError(err); outcome != plugins.HandshakeRejected && outcome != plugins.HandshakeAbrupt {
+		return conn, err
+	}
+	classical := config.Clone()
+	classical.CurvePreferences = plugins.ClassicalTLSGroups()
+	if raw, dialErr := c.DialTCP(target); dialErr == nil {
+		retry, retryErr := c.handshakeTLS(raw, target, classical)
+		if retryErr == nil {
+			return retry, nil
+		}
+		if !isTLSHandshakeFailure(err) && isTLSHandshakeFailure(retryErr) {
+			return nil, retryErr
+		}
+	}
+	return nil, err
+}
 
-	tlsConn := tls.Client(conn, config)
-	_ = conn.SetDeadline(time.Now().Add(c.DefaultTimeout))
-	err = tlsConn.Handshake()
-	_ = conn.SetDeadline(time.Time{})
+func unrecognizedTLSService(target plugins.Target, conn net.Conn) *plugins.Service {
+	if conn == nil {
+		return nil
+	}
+	defer conn.Close()
+	return unknownTLSService(target, plugins.CheckTLS(conn))
+}
+
+func (c *Config) handshakeTLS(raw net.Conn, target plugins.Target, config *tls.Config) (net.Conn, error) {
+	tlsConn := tls.Client(raw, config)
+	_ = raw.SetDeadline(time.Now().Add(c.DefaultTimeout))
+	err := tlsConn.Handshake()
+	_ = raw.SetDeadline(time.Time{})
 	if err != nil {
-		conn.Close()
+		raw.Close()
 		return nil, err
 	}
-
 	return c.wrapTLSProbe(tlsConn, target), nil
 }
 

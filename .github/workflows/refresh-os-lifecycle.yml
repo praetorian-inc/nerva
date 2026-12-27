@@ -19,19 +19,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+      artifact-name: os-lifecycle-${{ github.sha }}-${{ github.run_attempt }}
     steps:
       - name: Checkout main as the read-only baseline
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
-          ref: main
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Setup Go
         uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
         with:
           go-version-file: go.mod
+          # Avoid cache writes from the untrusted refresh job.
+          cache: false
 
       - name: Test refresh validation without network access
         run: python3 -m unittest discover -s scripts -p 'test_update_lifecycle.py'
@@ -45,6 +49,51 @@ jobs:
         run: |
           go test ./pkg/plugins/oseol ./pkg/plugins/services/http ./pkg/plugins/services/ssh ./pkg/plugins/services/snmp ./pkg/plugins/services/rdp -short -count=1
           go test ./pkg/scan -run '^TestPluginRunner_EnrichesSerializedOSResults$' -count=1
+
+      - name: Check for snapshot changes
+        id: diff
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- pkg/plugins/oseol/data/lifecycle.json; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload updated lifecycle snapshot
+        if: steps.diff.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: os-lifecycle-${{ github.sha }}-${{ github.run_attempt }}
+          path: pkg/plugins/oseol/data/lifecycle.json
+          if-no-files-found: error
+          retention-days: 1
+
+  propose:
+    needs: refresh
+    if: github.ref == 'refs/heads/main' && needs.refresh.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Download updated lifecycle snapshot
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.refresh.outputs.artifact-name }}
+          path: ${{ runner.temp }}/os-lifecycle
+
+      - name: Validate and apply lifecycle snapshot
+        run: |
+          set -euo pipefail
+          python3 -I scripts/update_lifecycle.py --apply "${RUNNER_TEMP}/os-lifecycle/lifecycle.json"
 
       # This action commits ONLY to the bot branch and opens/updates a PR.
       # No push to main, approval, merge, or auto-merge step is permitted here.

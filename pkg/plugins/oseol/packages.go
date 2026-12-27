@@ -15,7 +15,7 @@ var packageRules = []struct {
 }{
 	{feed: "fedora", pattern: regexp.MustCompile(`(?i)\b[^\s]*\d\.fc(\d+)\b`)},
 	{feed: "debian", pattern: regexp.MustCompile(`(?i)\+deb(\d+)`)},
-	{feed: "ubuntu", pattern: regexp.MustCompile(`(?i)ubuntu(?:0\.)?(\d{2}\.\d{2})\b`)},
+	{feed: "ubuntu", pattern: regexp.MustCompile(`(?i)(?:(?:^|[^0-9])ubuntu(?:0\.)?|[0-9]ubuntu0\.)(\d{2}\.\d{2})\b`)},
 	{
 		feed: "ubuntu", requiredToken: "ubuntu", pattern: regexp.MustCompile(`(?i)OpenSSH_(\d+\.\d+)p`),
 		releases: map[string]string{"6.6": "14.04", "7.2": "16.04", "7.6": "18.04", "8.2": "20.04", "8.9": "22.04", "9.6": "24.04"},

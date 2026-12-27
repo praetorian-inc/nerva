@@ -24,6 +24,7 @@ import (
 
 	"github.com/praetorian-inc/nerva/pkg/plugins"
 	utils "github.com/praetorian-inc/nerva/pkg/plugins/pluginutils"
+	"github.com/praetorian-inc/nerva/pkg/plugins/quichandshake"
 )
 
 // QUIC Version Negotiation detection plugin (RFC 9000, RFC 8999).
@@ -38,6 +39,8 @@ const (
 	dcidLen      = 8    // Destination Connection ID length
 	minDatagram  = 1200 // RFC 9000 Section 14.1: minimum UDP datagram size
 )
+
+var http3ALPNs = []string{"h3", "h3-29"}
 
 // Well-known QUIC version numbers.
 var knownVersions = map[uint32]string{
@@ -68,7 +71,6 @@ func (p *Plugin) Name() string {
 	return "quic"
 }
 
-// Run sends a QUIC Version Negotiation probe and parses the response.
 func (p *Plugin) Run(conn net.Conn, timeout time.Duration, target plugins.Target) (*plugins.Service, error) {
 	dcid := make([]byte, dcidLen)
 	if _, err := rand.Read(dcid); err != nil {
@@ -90,7 +92,13 @@ func (p *Plugin) Run(conn net.Conn, timeout time.Duration, target plugins.Target
 		return nil, nil
 	}
 
-	return plugins.CreateServiceFrom(target, metadata, false, "", plugins.UDP), nil
+	service := plugins.CreateServiceFrom(target, metadata, true, "", plugins.UDP)
+	if target.Misconfigs {
+		if state, err := quichandshake.Handshake(target, timeout, http3ALPNs); err == nil {
+			service.SecurityFindings = quichandshake.PQCFindings(target, timeout, state.TLS)
+		}
+	}
+	return service, nil
 }
 
 // buildVersionNegotiationProbe constructs a 1200-byte QUIC long-header packet
