@@ -3,6 +3,7 @@
     "vendor_url": "https://ubuntu.com/about/release-cycle",
     "eol_label": "Maintenance & Security Support"
   },
+
   "debian": {
     "vendor_url": "https://www.debian.org/releases/",
     "eol_label": "Debian LTS"
