@@ -21,14 +21,18 @@ package epmd
 import (
 	"encoding/binary"
 	"fmt"
+	"io"
 	"net"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/praetorian-inc/nerva/pkg/plugins"
 	utils "github.com/praetorian-inc/nerva/pkg/plugins/pluginutils"
 )
+
+const maxEPMDResponseSize = 32768
 
 type EPMDPlugin struct{}
 
@@ -42,7 +46,7 @@ var namesReq = []byte{0x00, 0x01, 0x6e}
 
 var nodeLineRegex = regexp.MustCompile(`^name\s+(\S+)\s+at\s+port\s+(\d+)$`)
 
-func checkEPMDResponse(data []byte) ([]plugins.EPMDNodeRecord, error) {
+func checkEPMDResponse(data []byte, dialedPort uint16) ([]plugins.EPMDNodeRecord, error) {
 	if len(data) < 4 {
 		return nil, &utils.InvalidResponseErrorInfo{
 			Service: EPMD,
@@ -59,49 +63,72 @@ func checkEPMDResponse(data []byte) ([]plugins.EPMDNodeRecord, error) {
 		}
 	}
 
-	body := string(data[4:])
+	body := strings.TrimSpace(string(data[4:]))
 	if body == "" {
+		// Empty body (no registered nodes) — require the reported port
+		// to match the dialed port or the default 4369 to avoid false positives
+		// on other binary protocols whose first 4 bytes happen to be valid.
+		if epmdPort != uint32(dialedPort) && epmdPort != 4369 {
+			return nil, &utils.InvalidResponseErrorInfo{
+				Service: EPMD,
+				Info:    fmt.Sprintf("empty body: reported port %d does not match dialed port %d", epmdPort, dialedPort),
+			}
+		}
 		return []plugins.EPMDNodeRecord{}, nil
 	}
 
-	return parseNodeLines(body), nil
+	nodes, err := parseNodeLines(body)
+	if err != nil {
+		return nil, err
+	}
+	return nodes, nil
 }
 
-func parseNodeLines(body string) []plugins.EPMDNodeRecord {
+func parseNodeLines(body string) ([]plugins.EPMDNodeRecord, error) {
+	lines := strings.Split(body, "\n")
 	var nodes []plugins.EPMDNodeRecord
-	start := 0
-	for i := 0; i < len(body); i++ {
-		if body[i] == '\n' {
-			line := body[start:i]
-			start = i + 1
-			matches := nodeLineRegex.FindStringSubmatch(line)
-			if matches == nil {
-				continue
-			}
-			port, err := strconv.Atoi(matches[2])
-			if err != nil {
-				continue
-			}
-			nodes = append(nodes, plugins.EPMDNodeRecord{
-				Name: matches[1],
-				Port: port,
-			})
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
 		}
-	}
-	// Handle last line without trailing newline.
-	if start < len(body) {
-		line := body[start:]
 		matches := nodeLineRegex.FindStringSubmatch(line)
-		if matches != nil {
-			if port, err := strconv.Atoi(matches[2]); err == nil {
-				nodes = append(nodes, plugins.EPMDNodeRecord{
-					Name: matches[1],
-					Port: port,
-				})
+		if matches == nil {
+			return nil, &utils.InvalidResponseErrorInfo{
+				Service: EPMD,
+				Info:    fmt.Sprintf("unexpected line in EPMD response: %q", truncate(line, 80)),
 			}
 		}
+		port, err := strconv.Atoi(matches[2])
+		if err != nil || port < 1 || port > 65535 {
+			return nil, &utils.InvalidResponseErrorInfo{
+				Service: EPMD,
+				Info:    fmt.Sprintf("invalid node port: %s", matches[2]),
+			}
+		}
+		name := matches[1]
+		if len(name) > 256 {
+			name = name[:256]
+		}
+		nodes = append(nodes, plugins.EPMDNodeRecord{
+			Name: name,
+			Port: port,
+		})
 	}
-	return nodes
+	if len(nodes) == 0 {
+		return nil, &utils.InvalidResponseErrorInfo{
+			Service: EPMD,
+			Info:    "body present but no valid node lines",
+		}
+	}
+	return nodes, nil
+}
+
+func truncate(s string, maxLen int) string {
+	if len(s) > maxLen {
+		return s[:maxLen] + "..."
+	}
+	return s
 }
 
 func buildErlangOTPCPE() string {
@@ -121,15 +148,23 @@ func (p *EPMDPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Ta
 }
 
 func DetectEPMD(conn net.Conn, target plugins.Target, timeout time.Duration) (*plugins.Service, error) {
-	response, err := utils.SendRecv(conn, namesReq, timeout)
-	if err != nil {
+	if err := utils.Send(conn, namesReq, timeout); err != nil {
+		return nil, err
+	}
+
+	// Read until EOF with a size cap — EPMD streams node lines then closes.
+	if err := conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+		return nil, err
+	}
+	response, err := io.ReadAll(io.LimitReader(conn, maxEPMDResponseSize))
+	if err != nil && len(response) == 0 {
 		return nil, err
 	}
 	if len(response) == 0 {
 		return nil, nil
 	}
 
-	nodes, err := checkEPMDResponse(response)
+	nodes, err := checkEPMDResponse(response, target.Address.Port())
 	if err != nil {
 		return nil, nil
 	}
