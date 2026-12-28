@@ -1,0 +1,103 @@
+// Copyright 2026 Praetorian Security, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package http
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	wappalyzer "github.com/projectdiscovery/wappalyzergo"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// TestFingerprint_NodeJSVersionCPE drives fingerprint() with the real
+// wappalyzergo and the real fingerprinter registry, including the active probe
+// phase (LAB-9094 AC3). The server looks like an Express app: wappalyzer
+// implies an unversioned Node.js from X-Powered-By, and /metrics, when served,
+// carries the runtime version.
+func TestFingerprint_NodeJSVersionCPE(t *testing.T) {
+	const metrics = "# HELP nodejs_version_info Node.js version info.\n" +
+		"# TYPE nodejs_version_info gauge\n" +
+		`nodejs_version_info{version="v24.24.0",major="24",minor="24",patch="0"} 1` + "\n"
+
+	wappalyzerClient, err := wappalyzer.New()
+	require.NoError(t, err)
+
+	scan := func(t *testing.T, serveMetrics bool) []string {
+		t.Helper()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.URL.Path == "/":
+				w.Header().Set("X-Powered-By", "Express")
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				_, _ = io.WriteString(w, "<!DOCTYPE html><html><head><title>app</title></head><body>ok</body></html>")
+			case r.URL.Path == "/metrics" && serveMetrics:
+				w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+				_, _ = io.WriteString(w, metrics)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+
+		resp, err := server.Client().Get(server.URL + "/")
+		require.NoError(t, err)
+		defer resp.Body.Close()
+
+		_, cpes, _, _, _, _, _, err := fingerprint(resp, wappalyzerClient, server.Client(), server.URL, "", false)
+		require.NoError(t, err)
+		return cpes
+	}
+
+	// Other active fingerprinters also probe the server, so assertions are
+	// scoped to the Node.js and Express CPEs rather than the whole slice.
+	withPrefix := func(cpes []string, prefix string) []string {
+		var matched []string
+		for _, cpe := range cpes {
+			if strings.HasPrefix(cpe, prefix) {
+				matched = append(matched, cpe)
+			}
+		}
+		return matched
+	}
+	const (
+		nodePrefix    = "cpe:2.3:a:nodejs:node.js:"
+		expressPrefix = "cpe:2.3:a:expressjs:express:"
+		expressCPE    = "cpe:2.3:a:expressjs:express:*:*:*:*:*:*:*:*"
+	)
+
+	baseline := scan(t, false)
+	versioned := scan(t, true)
+
+	t.Run("without /metrics the wildcard is kept", func(t *testing.T) {
+		assert.Equal(t, []string{testNodeWildcardCPE}, withPrefix(baseline, nodePrefix))
+		assert.Contains(t, baseline, expressCPE)
+	})
+
+	t.Run("with /metrics only the versioned CPE is reported", func(t *testing.T) {
+		assert.Contains(t, versioned, testNodeVersionedCPE)
+		assert.NotContains(t, versioned, testNodeWildcardCPE)
+		assert.Equal(t, []string{testNodeVersionedCPE}, withPrefix(versioned, nodePrefix))
+	})
+
+	t.Run("Express CPEs are the same in both scans", func(t *testing.T) {
+		assert.Contains(t, versioned, expressCPE)
+		assert.ElementsMatch(t, withPrefix(baseline, expressPrefix), withPrefix(versioned, expressPrefix))
+	})
+}

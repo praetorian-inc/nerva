@@ -374,6 +374,70 @@ func cpeWithWappalyzerVersion(tech, cpe string) string {
 	return strings.Join(parts, ":")
 }
 
+// nodejsWildcardCPE is the unversioned Node.js CPE. wappalyzergo's Node.js
+// entry carries no detection patterns of its own and is reachable only
+// through "implies" from 44 other apps (Express, Next.js, Socket.io, ...),
+// none of which ever carry a Node.js version. So whenever wappalyzer names
+// Node.js, it names it with a "*" version - and that wildcard then sits next
+// to the exact version a fingerprinter just measured.
+const nodejsWildcardCPE = "cpe:2.3:a:nodejs:node.js:*:*:*:*:*:*:*:*"
+
+// nodejsVersionedCPERe matches a complete, versioned Node.js CPE and nothing
+// else. The version field embeds the same grammar as the validator in
+// pkg/plugins/fingerprinters/nodejs_metrics.go, so the pattern matches
+// exactly the strings that can be built from a version that passed
+// validation there; a malformed version can therefore never be used to push
+// the wildcard out. Matching is whole-string and anchored - no Contains, no
+// HasPrefix, and no splitting on ":" - so a sibling product such as
+// "cpe:2.3:a:nodejs:undici:*:*:*:*:*:*:*:*" cannot be mistaken for it.
+//
+// There are three copies of this grammar and they MUST change together, or
+// this filter silently stops recognising a version shape the fingerprinters
+// still emit - leaving the wildcard CPE in place beside it (AC3): the
+// embedded version grammar below, nodejsVersionRegex in
+// pkg/plugins/fingerprinters/nodejs_metrics.go, and nodeVersionRe in
+// pkg/plugins/services/nodeinspector/nodeinspector.go (LAB-9094).
+//
+// The pre-release suffix class includes "-" (placed last, so it is a
+// literal and not a range) because Node's v8-canary builds carry interior
+// hyphens, e.g. 28.0.0-v8-canary20261222824905bca7. The grammar remains a
+// strict subset of cpeVersionToken, so CPE safety is unchanged.
+var nodejsVersionedCPERe = regexp.MustCompile(
+	`^cpe:2\.3:a:nodejs:node\.js:(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})(?:-[0-9A-Za-z.-]{1,32})?:\*:\*:\*:\*:\*:\*:\*$`)
+
+// dropNodeJSWildcardCPE removes the unversioned Node.js CPE when a versioned
+// one is present on the same service, so a scan reports one Node.js CPE
+// carrying the measured runtime version instead of two contradictory ones
+// (LAB-9094 AC3). With no versioned Node.js CPE present the input slice is
+// returned untouched, which leaves today's wildcard-only behaviour exactly
+// as it is.
+//
+// The filter is deliberately product-specific rather than a generic
+// "wildcard loses to version" rule: a generic rule would change the output
+// of roughly 170 fingerprinters at once and was not asked for. Generalise it
+// when a third product needs the same treatment.
+func dropNodeJSWildcardCPE(cpes []string) []string {
+	hasVersioned := false
+	for _, cpe := range cpes {
+		if nodejsVersionedCPERe.MatchString(cpe) {
+			hasVersioned = true
+			break
+		}
+	}
+	if !hasVersioned {
+		return cpes
+	}
+
+	filtered := make([]string, 0, len(cpes))
+	for _, cpe := range cpes {
+		if cpe == nodejsWildcardCPE {
+			continue
+		}
+		filtered = append(filtered, cpe)
+	}
+	return filtered
+}
+
 // formatTechnologyWithVersion returns a technology string with version appended if present.
 // This matches wappalyzer's format: "tech:version" (e.g., "kubernetes:1.29.0").
 func formatTechnologyWithVersion(technology, version string) string {
@@ -666,6 +730,8 @@ func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *ht
 			}
 		}
 	}
+
+	cpes = dropNodeJSWildcardCPE(cpes)
 
 	return technologies, cpes, fingerprintMetadata, fingerprintedTechs, fpFindings, title, data, nil
 }
