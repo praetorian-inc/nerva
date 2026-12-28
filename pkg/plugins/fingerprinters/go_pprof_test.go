@@ -291,3 +291,320 @@ Types of profiles available:
 	require.NotNil(t, result)
 	assert.Equal(t, "go_pprof", result.Technology)
 }
+
+// --- GoExpvarFingerprinter tests ---
+
+func TestGoExpvarFingerprinter_Name(t *testing.T) {
+	fp := &GoExpvarFingerprinter{}
+	assert.Equal(t, "go_expvar", fp.Name())
+}
+
+func TestGoExpvarFingerprinter_ProbeEndpoint(t *testing.T) {
+	fp := &GoExpvarFingerprinter{}
+	assert.Equal(t, "/debug/vars", fp.ProbeEndpoint())
+}
+
+func TestGoExpvarFingerprinter_Match(t *testing.T) {
+	tests := []struct {
+		name       string
+		headers    map[string]string
+		statusCode int
+		expected   bool
+	}{
+		{
+			name:       "matches 200 with application/json",
+			headers:    map[string]string{"Content-Type": "application/json"},
+			statusCode: 200,
+			expected:   true,
+		},
+		{
+			name:       "matches 200 with text/plain",
+			headers:    map[string]string{"Content-Type": "text/plain; charset=utf-8"},
+			statusCode: 200,
+			expected:   true,
+		},
+		{
+			name:       "does not match 404",
+			headers:    map[string]string{"Content-Type": "application/json"},
+			statusCode: 404,
+			expected:   false,
+		},
+		{
+			name:       "does not match 200 with text/html",
+			headers:    map[string]string{"Content-Type": "text/html"},
+			statusCode: 200,
+			expected:   false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fp := &GoExpvarFingerprinter{}
+			header := http.Header{}
+			for k, v := range tt.headers {
+				header.Set(k, v)
+			}
+			resp := &http.Response{
+				StatusCode: tt.statusCode,
+				Header:     header,
+			}
+			assert.Equal(t, tt.expected, fp.Match(resp))
+		})
+	}
+}
+
+func TestGoExpvarFingerprinter_Fingerprint_WithMemstatsAndCmdline(t *testing.T) {
+	body := []byte(`{
+"cmdline": ["./myapp", "-port=8080"],
+"memstats": {"Alloc": 1234567, "TotalAlloc": 9876543},
+"custom_counter": 42
+}`)
+
+	fp := &GoExpvarFingerprinter{}
+	header := http.Header{}
+	header.Set("Content-Type", "application/json")
+	resp := &http.Response{
+		StatusCode: 200,
+		Header:     header,
+		Body:       io.NopCloser(bytes.NewReader(body)),
+	}
+
+	result, err := fp.Fingerprint(resp, body)
+
+	require.NoError(t, err)
+	require.NotNil(t, result)
+
+	assert.Equal(t, "go_expvar", result.Technology)
+	assert.NotEmpty(t, result.CPEs)
+	assert.Contains(t, result.CPEs[0], "cpe:2.3:a:golang:go:")
+
+	assert.Equal(t, true, result.Metadata["has_memstats"])
+	assert.Equal(t, true, result.Metadata["has_cmdline"])
+
+	exposedVars := result.Metadata["exposed_vars"].([]string)
+	assert.Contains(t, exposedVars, "cmdline")
+	assert.Contains(t, exposedVars, "memstats")
+	assert.Contains(t, exposedVars, "custom_counter")
+}
+
+func TestGoExpvarFingerprinter_Fingerprint_MemstatsOnly(t *testing.T) {
+	body := []byte(`{"memstats": {"Alloc": 1234567}}`)
+
+	fp := &GoExpvarFingerprinter{}
+	header := http.Header{}
+	header.Set("Content-Type", "application/json")
+	resp := &http.Response{
+		StatusCode: 200,
+		Header:     header,
+		Body:       io.NopCloser(bytes.NewReader(body)),
+	}
+
+	result, err := fp.Fingerprint(resp, body)
+
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.Equal(t, "go_expvar", result.Technology)
+	assert.Equal(t, true, result.Metadata["has_memstats"])
+	assert.Equal(t, false, result.Metadata["has_cmdline"])
+}
+
+func TestGoExpvarFingerprinter_Fingerprint_NoMatch(t *testing.T) {
+	tests := []struct {
+		name string
+		body []byte
+	}{
+		{
+			name: "arbitrary JSON object",
+			body: []byte(`{"status":"ok","version":"1.0"}`),
+		},
+		{
+			name: "empty JSON object",
+			body: []byte(`{}`),
+		},
+		{
+			name: "invalid JSON",
+			body: []byte(`not json at all`),
+		},
+		{
+			name: "JSON array",
+			body: []byte(`[1, 2, 3]`),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fp := &GoExpvarFingerprinter{}
+			header := http.Header{}
+			header.Set("Content-Type", "application/json")
+			resp := &http.Response{
+				StatusCode: 200,
+				Header:     header,
+				Body:       io.NopCloser(bytes.NewReader(tt.body)),
+			}
+
+			result, err := fp.Fingerprint(resp, tt.body)
+
+			require.NoError(t, err)
+			assert.Nil(t, result)
+		})
+	}
+}
+
+// --- GoNetTraceFingerprinter tests ---
+
+func TestGoNetTraceFingerprinter_Name(t *testing.T) {
+	fp := &GoNetTraceFingerprinter{}
+	assert.Equal(t, "go_nettrace", fp.Name())
+}
+
+func TestGoNetTraceFingerprinter_ProbeEndpoint(t *testing.T) {
+	fp := &GoNetTraceFingerprinter{}
+	assert.Equal(t, "/debug/requests", fp.ProbeEndpoint())
+}
+
+func TestGoNetTraceFingerprinter_Match(t *testing.T) {
+	tests := []struct {
+		name       string
+		headers    map[string]string
+		statusCode int
+		expected   bool
+	}{
+		{
+			name:       "matches 200 with text/html",
+			headers:    map[string]string{"Content-Type": "text/html; charset=utf-8"},
+			statusCode: 200,
+			expected:   true,
+		},
+		{
+			name:       "does not match 404",
+			headers:    map[string]string{"Content-Type": "text/html"},
+			statusCode: 404,
+			expected:   false,
+		},
+		{
+			name:       "does not match 200 with application/json",
+			headers:    map[string]string{"Content-Type": "application/json"},
+			statusCode: 200,
+			expected:   false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fp := &GoNetTraceFingerprinter{}
+			header := http.Header{}
+			for k, v := range tt.headers {
+				header.Set(k, v)
+			}
+			resp := &http.Response{
+				StatusCode: tt.statusCode,
+				Header:     header,
+			}
+			assert.Equal(t, tt.expected, fp.Match(resp))
+		})
+	}
+}
+
+func TestGoNetTraceFingerprinter_Fingerprint_WithFamilies(t *testing.T) {
+	body := []byte(`<html>
+<head>
+<title>/debug/requests</title>
+</head>
+<body>
+<h1>/debug/requests</h1>
+<table>
+<tr><td><a href="/debug/requests?fam=grpc.Recv">grpc.Recv</a></td><td>0</td><td>5</td></tr>
+<tr><td><a href="/debug/requests?fam=grpc.Send">grpc.Send</a></td><td>0</td><td>3</td></tr>
+<tr><td><a href="/debug/requests?fam=http.Handler">http.Handler</a></td><td>2</td><td>10</td></tr>
+</table>
+</body>
+</html>`)
+
+	fp := &GoNetTraceFingerprinter{}
+	header := http.Header{}
+	header.Set("Content-Type", "text/html; charset=utf-8")
+	resp := &http.Response{
+		StatusCode: 200,
+		Header:     header,
+		Body:       io.NopCloser(bytes.NewReader(body)),
+	}
+
+	result, err := fp.Fingerprint(resp, body)
+
+	require.NoError(t, err)
+	require.NotNil(t, result)
+
+	assert.Equal(t, "go_nettrace", result.Technology)
+	assert.NotEmpty(t, result.CPEs)
+	assert.Contains(t, result.CPEs[0], "cpe:2.3:a:golang:go:")
+
+	families := result.Metadata["trace_families"].([]string)
+	assert.Contains(t, families, "grpc.Recv")
+	assert.Contains(t, families, "grpc.Send")
+	assert.Contains(t, families, "http.Handler")
+}
+
+func TestGoNetTraceFingerprinter_Fingerprint_NoMatch(t *testing.T) {
+	tests := []struct {
+		name string
+		body []byte
+	}{
+		{
+			name: "generic HTML page",
+			body: []byte(`<html><body><h1>Welcome</h1></body></html>`),
+		},
+		{
+			name: "has title but no families",
+			body: []byte(`<html><head><title>/debug/requests</title></head><body></body></html>`),
+		},
+		{
+			name: "empty body",
+			body: []byte(``),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fp := &GoNetTraceFingerprinter{}
+			header := http.Header{}
+			header.Set("Content-Type", "text/html")
+			resp := &http.Response{
+				StatusCode: 200,
+				Header:     header,
+				Body:       io.NopCloser(bytes.NewReader(tt.body)),
+			}
+
+			result, err := fp.Fingerprint(resp, tt.body)
+
+			require.NoError(t, err)
+			assert.Nil(t, result)
+		})
+	}
+}
+
+func TestGoNetTraceFingerprinter_Fingerprint_DedupesFamilies(t *testing.T) {
+	body := []byte(`<html><head><title>/debug/requests</title></head><body>
+/debug/requests
+<table>
+<tr><td><a href="/debug/requests?fam=http.Handler">http.Handler</a></td></tr>
+<tr><td><a href="/debug/requests?fam=http.Handler">http.Handler</a></td></tr>
+</table>
+</body></html>`)
+
+	fp := &GoNetTraceFingerprinter{}
+	header := http.Header{}
+	header.Set("Content-Type", "text/html")
+	resp := &http.Response{
+		StatusCode: 200,
+		Header:     header,
+		Body:       io.NopCloser(bytes.NewReader(body)),
+	}
+
+	result, err := fp.Fingerprint(resp, body)
+
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	families := result.Metadata["trace_families"].([]string)
+	assert.Len(t, families, 1)
+	assert.Equal(t, "http.Handler", families[0])
+}

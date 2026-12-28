@@ -13,86 +13,33 @@
 // limitations under the License.
 
 /*
-Package fingerprinters provides HTTP fingerprinting for Go pprof debug endpoints.
+Package fingerprinters provides HTTP fingerprinting for Go debug endpoints.
 
-# Detection Strategy
+Three complementary fingerprinters detect Go runtime debug endpoints:
 
-Go applications with pprof enabled expose runtime profiling data at /debug/pprof/.
-This represents a security concern due to:
-  - Exposure of goroutine dumps revealing application logic
-  - Heap profiles exposing memory contents
-  - CPU profiles revealing performance characteristics
-  - Often enabled in development and mistakenly left in production
+GoPprofFingerprinter: /debug/pprof/
+  - Detects Go's net/http/pprof handler
+  - Extracts available profile types and Go version
+  - Signal: HTML page containing "Types of profiles available"
 
-Detection uses a three-signal approach:
+GoExpvarFingerprinter: /debug/vars
+  - Detects Go's expvar handler
+  - Extracts exposed variable names and memstats/cmdline presence
+  - Signal: JSON object containing "memstats" or "cmdline" keys
 
-Signal 1 (active): /debug/pprof/ endpoint returns HTML index page
-  - GET /debug/pprof/ triggers Go's default pprof handler
-  - Response body contains "Types of profiles available" — unique to pprof
-  - Status code 200, Content-Type: text/html
-
-Signal 2 (body enrichment): Parse available profile types
-  - Extract profile links from HTML: goroutine, heap, threadcreate, block, allocs, mutex, etc.
-  - Store as exposedProfiles list in metadata
-
-Signal 3 (version enrichment): Go version extraction
-  - Look for go(\d+\.\d+\.\d+) pattern in response body
-  - Common in "Profile Coverage: go1.21.5" footer text
-  - Stored as Version field
-
-# Response Format
-
-Go pprof index page:
-
-	<html>
-	<head>
-	<title>/debug/pprof/</title>
-	</head>
-	<body>
-	/debug/pprof/<br>
-	<br>
-	Types of profiles available:
-	<table>
-	<tr><td align=right>0<td><a href="goroutine?debug=2">goroutine</a>
-	<tr><td align=right>0<td><a href="heap?debug=1">heap</a>
-	<tr><td align=right>0<td><a href="threadcreate?debug=1">threadcreate</a>
-	<tr><td align=right>0<td><a href="block?debug=1">block</a>
-	<tr><td align=right>0<td><a href="allocs?debug=1">allocs</a>
-	<tr><td align=right>0<td><a href="mutex?debug=1">mutex</a>
-	</table>
-	<a href="goroutine?debug=2">full goroutine stack dump</a>
-	<br>
-	<p>
-	Profile Coverage: go1.21.5
-	</p>
-	</body>
-	</html>
-
-# Port Configuration
-
-Go pprof typically runs on:
-  - 6060: Common pprof-only port (import _ "net/http/pprof")
-  - 8080: Application HTTP port with pprof mux registered
-  - Custom: Any port where http.DefaultServeMux is used
-
-# Example Usage
-
-	fp := &GoPprofFingerprinter{}
-	if fp.Match(resp) {
-		result, err := fp.Fingerprint(resp, body)
-		if err == nil && result != nil {
-			fmt.Printf("Detected: %s version %s\n",
-				result.Technology, result.Version)
-			fmt.Printf("Exposed profiles: %v\n", result.Metadata["exposedProfiles"])
-		}
-	}
+GoNetTraceFingerprinter: /debug/requests
+  - Detects Go's x/net/trace handler
+  - Extracts trace family names
+  - Signal: HTML page containing "/debug/requests" title and trace families
 */
 package fingerprinters
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -107,8 +54,20 @@ var pprofProfileRegex = regexp.MustCompile(`href="([a-z]+)\?`)
 // GoPprofFingerprinter detects Go pprof debug endpoints via /debug/pprof/ index page.
 type GoPprofFingerprinter struct{}
 
+// GoExpvarFingerprinter detects Go expvar debug endpoints via /debug/vars.
+type GoExpvarFingerprinter struct{}
+
+// GoNetTraceFingerprinter detects Go x/net/trace endpoints via /debug/requests.
+type GoNetTraceFingerprinter struct{}
+
+// netTraceFamilyRegex extracts trace family names from the /debug/requests HTML.
+// Go's x/net/trace renders rows like: <tr><td><a href="...">family.name</a>
+var netTraceFamilyRegex = regexp.MustCompile(`<a href="/debug/requests\?fam=([^"&]+)`)
+
 func init() {
 	Register(&GoPprofFingerprinter{})
+	Register(&GoExpvarFingerprinter{})
+	Register(&GoNetTraceFingerprinter{})
 }
 
 func (f *GoPprofFingerprinter) Name() string {
@@ -190,4 +149,103 @@ func buildGoPprofCPE(version string) string {
 		version = "*"
 	}
 	return fmt.Sprintf("cpe:2.3:a:golang:go:%s:*:*:*:*:*:*:*", version)
+}
+
+// --- GoExpvarFingerprinter ---
+
+func (f *GoExpvarFingerprinter) Name() string {
+	return "go_expvar"
+}
+
+func (f *GoExpvarFingerprinter) ProbeEndpoint() string {
+	return "/debug/vars"
+}
+
+func (f *GoExpvarFingerprinter) Match(resp *http.Response) bool {
+	if resp.StatusCode != 200 {
+		return false
+	}
+	ct := resp.Header.Get("Content-Type")
+	return strings.Contains(ct, "application/json") || strings.Contains(ct, "text/plain")
+}
+
+func (f *GoExpvarFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
+	var vars map[string]json.RawMessage
+	if err := json.Unmarshal(body, &vars); err != nil {
+		return nil, nil
+	}
+
+	_, hasMemstats := vars["memstats"]
+	_, hasCmdline := vars["cmdline"]
+
+	// Require at least one Go-specific key to avoid matching arbitrary JSON endpoints.
+	if !hasMemstats && !hasCmdline {
+		return nil, nil
+	}
+
+	metadata := map[string]any{
+		"has_memstats": hasMemstats,
+		"has_cmdline":  hasCmdline,
+	}
+
+	exposedVars := make([]string, 0, len(vars))
+	for k := range vars {
+		exposedVars = append(exposedVars, k)
+	}
+	sort.Strings(exposedVars)
+	metadata["exposed_vars"] = exposedVars
+
+	return &FingerprintResult{
+		Technology: "go_expvar",
+		CPEs:       []string{buildGoPprofCPE("")},
+		Metadata:   metadata,
+	}, nil
+}
+
+// --- GoNetTraceFingerprinter ---
+
+func (f *GoNetTraceFingerprinter) Name() string {
+	return "go_nettrace"
+}
+
+func (f *GoNetTraceFingerprinter) ProbeEndpoint() string {
+	return "/debug/requests"
+}
+
+func (f *GoNetTraceFingerprinter) Match(resp *http.Response) bool {
+	return resp.StatusCode == 200 && strings.Contains(resp.Header.Get("Content-Type"), "text/html")
+}
+
+func (f *GoNetTraceFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
+	bodyStr := string(body)
+
+	// Go's x/net/trace serves a page titled "/debug/requests".
+	if !strings.Contains(bodyStr, "/debug/requests") {
+		return nil, nil
+	}
+
+	// Extract trace families from links.
+	matches := netTraceFamilyRegex.FindAllStringSubmatch(bodyStr, -1)
+	if len(matches) == 0 {
+		return nil, nil
+	}
+
+	families := make([]string, 0, len(matches))
+	seen := make(map[string]bool)
+	for _, match := range matches {
+		if len(match) == 2 && !seen[match[1]] {
+			families = append(families, match[1])
+			seen[match[1]] = true
+		}
+	}
+
+	metadata := map[string]any{
+		"trace_families": families,
+	}
+
+	return &FingerprintResult{
+		Technology: "go_nettrace",
+		CPEs:       []string{buildGoPprofCPE("")},
+		Metadata:   metadata,
+	}, nil
 }
