@@ -85,10 +85,10 @@ import (
 // detection on it. nodejs_version_info is emitted by the default registry
 // and so sits near the top of the exposition, well inside the first 1 MiB.
 //
-// This is deliberately looser than maxResponseSize in
-// pkg/plugins/services/nodeinspector/nodeinspector.go (64 KiB): that
-// response is a fixed ~200-byte JSON document that does not grow with the
-// scanned application, so it needs no room to grow and gets none.
+// This is deliberately tighter than maxResponseSize in
+// pkg/plugins/services/nodeinspector/nodeinspector.go (10 MiB): a single
+// exposition is read line-by-line and the marker sits near the top, so a
+// 1 MiB window is ample, whereas that plugin follows the house bound.
 const nodeMetricsMaxBody = 1 << 20
 
 // nodeMetricsMaxLine caps the single metric line the regex is run against.

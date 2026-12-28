@@ -88,16 +88,21 @@ import (
 
 const NODEINSPECTOR = plugins.ProtoNodeInspector
 
-// maxResponseSize caps the /json/version body read. The real response is a
-// fixed two-field JSON document, well under 200 bytes, and it does not grow
-// with the size of the scanned application - so 64 KiB is already ~300x
-// headroom and the cap only ever bounds a hostile or mislabelled server.
+// maxResponseSize caps the /json/version body read. The value matches the
+// nerva house bound: 16 other service plugins that read an HTTP body
+// (oracleebs, peoplesoft, oracleouaf, oraclejdesiebel and others) declare
+// the same constant under the same name, so a reader who knows one knows
+// this one.
 //
-// This is deliberately much tighter than nodeMetricsMaxBody in
-// pkg/plugins/fingerprinters/nodejs_metrics.go (1 MiB): a Prometheus
-// exposition legitimately grows with route and label cardinality, whereas
-// this response does not grow at all.
-const maxResponseSize = 64 * 1024
+// It is deliberately far larger than any real response: /json/version is a
+// fixed two-field JSON document under 200 bytes. A tighter bound was
+// considered and rejected. It would buy no safety, because both values that
+// can reach the scan payload are already bounded independently
+// (nodeVersionMaxLen for the version, inspectorProtocolVersionRe for the
+// protocol revision), and a tighter cap would silently convert an oversized
+// response from "detected" to "not detected". This cap bounds the transient
+// read allocation, nothing more.
+const maxResponseSize = int64(10 * 1024 * 1024)
 
 // nodeVersionMaxLen bounds the version candidate before any regex runs. The
 // longest real Node.js version string is a nightly tag at ~34 bytes.
@@ -146,8 +151,8 @@ var nodeVersionRe = regexp.MustCompile(
 //
 // Each component is bounded to four digits. The value that passes here is
 // stored verbatim in ServiceNodeInspector.ProtocolVersion and so reaches the
-// scan payload; an unbounded digit run would let a hostile server push up to
-// maxResponseSize of digits into it.
+// scan payload; an unbounded digit run would let a hostile server push a
+// response-sized run of digits into it.
 var inspectorProtocolVersionRe = regexp.MustCompile(`^[0-9]{1,4}\.[0-9]{1,4}$`)
 
 // inspectorVersionResponse is the subset of GET /json/version we read.

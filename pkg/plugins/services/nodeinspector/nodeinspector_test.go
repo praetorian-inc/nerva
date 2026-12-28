@@ -265,7 +265,7 @@ func TestRunRejectsNonNodeInspector(t *testing.T) {
 	const padPrefix = `{"Browser":"node.js/v24.24.0","Protocol-Version":"1.1","pad":"`
 	const padSuffix = `"}`
 	overCapBody := padPrefix +
-		strings.Repeat("A", maxResponseSize+1-len(padPrefix)-len(padSuffix)) + padSuffix
+		strings.Repeat("A", int(maxResponseSize)+1-len(padPrefix)-len(padSuffix)) + padSuffix
 
 	tests := []struct {
 		name   string
