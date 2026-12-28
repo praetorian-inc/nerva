@@ -12,23 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-/*
-Package fingerprinters provides HTTP fingerprinting for Splunk Enterprise/Cloud.
-
-Three complementary fingerprinters detect Splunk services:
-
-SplunkFingerprinter: passive header analysis
-  - X-Splunk-Version header (definitive indicator)
-  - Server: Splunkd header (with optional version)
-
-SplunkWebFingerprinter: /en-US/account/login
-  - Detects Splunk Web interface login page
-  - Extracts version from page content or static asset URLs
-
-SplunkServerInfoFingerprinter: /services/server/info
-  - Detects Splunkd management API (default port 8089)
-  - Extracts version, build, OS, server roles from XML/JSON response
-*/
 package fingerprinters
 
 import (
@@ -56,10 +39,17 @@ var splunkVersionRegex = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
 // Matches patterns like /static/@9.1.2/ or build_id references containing versions.
 var splunkLoginVersionRegex = regexp.MustCompile(`/static/@(\d+\.\d+\.\d+)/`)
 
+// splunkServerInfoList represents a <s:list> element containing <s:item> children.
+type splunkServerInfoList struct {
+	Items []string `xml:"item"`
+}
+
 // splunkServerInfoEntry represents a single <s:key> element in the Splunk server/info XML.
+// Handles both scalar values (chardata) and nested <s:list><s:item> values.
 type splunkServerInfoEntry struct {
-	Name  string `xml:"name,attr"`
-	Value string `xml:",chardata"`
+	Name  string               `xml:"name,attr"`
+	Value string               `xml:",chardata"`
+	List  splunkServerInfoList `xml:"list"`
 }
 
 // splunkServerInfoContent represents the <content> element in the Splunk server/info XML.
@@ -71,7 +61,7 @@ type splunkServerInfoContent struct {
 
 // splunkServerInfoResponse represents the Splunk /services/server/info XML response.
 type splunkServerInfoResponse struct {
-	XMLName xml.Name                `xml:"feed"`
+	XMLName xml.Name `xml:"feed"`
 	Entry   struct {
 		Content splunkServerInfoContent `xml:"content"`
 	} `xml:"entry"`
@@ -84,7 +74,7 @@ func init() {
 }
 
 func (f *SplunkFingerprinter) Name() string {
-	return "splunk"
+	return "splunk_header"
 }
 
 func (f *SplunkFingerprinter) Match(resp *http.Response) bool {
@@ -138,7 +128,7 @@ func (f *SplunkFingerprinter) Fingerprint(resp *http.Response, body []byte) (*Fi
 	}
 
 	return &FingerprintResult{
-		Technology: "splunk",
+		Technology: "splunk_header",
 		Version:    version,
 		CPEs:       []string{buildSplunkCPE(version)},
 		Metadata:   metadata,
@@ -164,11 +154,15 @@ func buildSplunkEnterpriseCPE(version string) string {
 // --- SplunkWebFingerprinter ---
 
 func (f *SplunkWebFingerprinter) Name() string {
-	return "splunk-web"
+	return "splunk_web"
 }
 
 func (f *SplunkWebFingerprinter) ProbeEndpoint() string {
 	return "/en-US/account/login"
+}
+
+func (f *SplunkWebFingerprinter) ProbeAccept() string {
+	return "text/html"
 }
 
 func (f *SplunkWebFingerprinter) Match(resp *http.Response) bool {
@@ -181,11 +175,15 @@ func (f *SplunkWebFingerprinter) Match(resp *http.Response) bool {
 func (f *SplunkWebFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
 	bodyStr := string(body)
 
-	// The Splunk Web login page contains distinctive markers.
-	hasSplunkLogin := strings.Contains(bodyStr, "Splunk") &&
-		(strings.Contains(bodyStr, "account/login") || strings.Contains(bodyStr, "splunk-login"))
+	// Require Splunk-specific markers that cannot be produced by path reflection.
+	// "splunkd_port" is a Splunk Web config variable present in the login page JS.
+	// "splunk-login" is the CSS class on the Splunk login form container.
+	// "X-Splunk-Version" header is a definitive indicator.
+	hasSplunkWeb := strings.Contains(bodyStr, "splunkd_port") ||
+		strings.Contains(bodyStr, "splunk-login") ||
+		resp.Header.Get("X-Splunk-Version") != ""
 
-	if !hasSplunkLogin {
+	if !hasSplunkWeb {
 		return nil, nil
 	}
 
@@ -193,25 +191,25 @@ func (f *SplunkWebFingerprinter) Fingerprint(resp *http.Response, body []byte) (
 		"detection_method": "login_page",
 	}
 
-	// Try to extract version from static asset URLs like /static/@9.1.2/
+	// Try X-Splunk-Version header first (most reliable).
 	var version string
-	if matches := splunkLoginVersionRegex.FindStringSubmatch(bodyStr); len(matches) == 2 {
-		if splunkVersionRegex.MatchString(matches[1]) {
-			version = matches[1]
-		}
+	if hdrVersion := resp.Header.Get("X-Splunk-Version"); hdrVersion != "" && splunkVersionRegex.MatchString(hdrVersion) {
+		version = hdrVersion
 	}
 
-	// Also check X-Splunk-Version header on the login page response
+	// Fall back to static asset URLs like /static/@9.1.2/
 	if version == "" {
-		if hdrVersion := resp.Header.Get("X-Splunk-Version"); hdrVersion != "" && splunkVersionRegex.MatchString(hdrVersion) {
-			version = hdrVersion
+		if matches := splunkLoginVersionRegex.FindStringSubmatch(bodyStr); len(matches) == 2 {
+			if splunkVersionRegex.MatchString(matches[1]) {
+				version = matches[1]
+			}
 		}
 	}
 
 	cpes := []string{buildSplunkEnterpriseCPE(version)}
 
 	return &FingerprintResult{
-		Technology: "splunk",
+		Technology: "splunk_web",
 		Version:    version,
 		CPEs:       cpes,
 		Metadata:   metadata,
@@ -221,14 +219,21 @@ func (f *SplunkWebFingerprinter) Fingerprint(resp *http.Response, body []byte) (
 // --- SplunkServerInfoFingerprinter ---
 
 func (f *SplunkServerInfoFingerprinter) Name() string {
-	return "splunk-server-info"
+	return "splunk_server_info"
 }
 
 func (f *SplunkServerInfoFingerprinter) ProbeEndpoint() string {
 	return "/services/server/info"
 }
 
+func (f *SplunkServerInfoFingerprinter) ProbeAccept() string {
+	return "application/xml, text/xml"
+}
+
 func (f *SplunkServerInfoFingerprinter) Match(resp *http.Response) bool {
+	if resp.StatusCode != 200 {
+		return false
+	}
 	ct := resp.Header.Get("Content-Type")
 	return strings.Contains(ct, "text/xml") || strings.Contains(ct, "application/xml")
 }
@@ -239,46 +244,71 @@ func (f *SplunkServerInfoFingerprinter) Fingerprint(resp *http.Response, body []
 		return nil, nil
 	}
 
-	// Build a map from the <s:key> entries for easy lookup.
-	keys := make(map[string]string)
+	// Build maps from the <s:key> entries for easy lookup.
+	scalarKeys := make(map[string]string)
+	listKeys := make(map[string][]string)
 	for _, k := range info.Entry.Content.Dict.Keys {
-		keys[k.Name] = k.Value
+		trimmed := strings.TrimSpace(k.Value)
+		if trimmed != "" {
+			scalarKeys[k.Name] = trimmed
+		}
+		if len(k.List.Items) > 0 {
+			listKeys[k.Name] = k.List.Items
+		}
 	}
 
-	// Require at least the "version" or "serverName" key to confirm this is Splunk.
-	version := keys["version"]
-	serverName := keys["serverName"]
-	if version == "" && serverName == "" {
-		return nil, nil
-	}
-
+	// Validate version format before using it as a signal.
+	version := scalarKeys["version"]
 	if version != "" && !splunkVersionRegex.MatchString(version) {
 		version = ""
+	}
+
+	// Require a valid version or serverName to confirm this is Splunk.
+	serverName := scalarKeys["serverName"]
+	if version == "" && serverName == "" {
+		return nil, nil
 	}
 
 	metadata := map[string]any{
 		"detection_method": "server_info_api",
 	}
 	if serverName != "" {
-		metadata["server_name"] = serverName
+		metadata["server_name"] = sanitizeHTTPHeaderValue(serverName)
 	}
-	if build := keys["build"]; build != "" {
-		metadata["build"] = build
+	if build := scalarKeys["build"]; build != "" {
+		metadata["build"] = sanitizeHTTPHeaderValue(build)
 	}
-	if osName := keys["os_name"]; osName != "" {
-		metadata["os_name"] = osName
+	if osName := scalarKeys["os_name"]; osName != "" {
+		metadata["os_name"] = sanitizeHTTPHeaderValue(osName)
 	}
-	if roles := keys["server_roles"]; roles != "" {
-		metadata["server_roles"] = roles
-	}
-	if product := keys["product_type"]; product != "" {
-		metadata["product_type"] = product
+	if roles, ok := listKeys["server_roles"]; ok && len(roles) > 0 {
+		sanitizedRoles := make([]string, 0, len(roles))
+		for _, r := range roles {
+			s := sanitizeHTTPHeaderValue(strings.TrimSpace(r))
+			if s != "" {
+				sanitizedRoles = append(sanitizedRoles, s)
+			}
+		}
+		if len(sanitizedRoles) > 0 {
+			metadata["server_roles"] = sanitizedRoles
+		}
 	}
 
-	cpes := []string{buildSplunkEnterpriseCPE(version)}
+	productType := scalarKeys["product_type"]
+	if productType != "" {
+		metadata["product_type"] = sanitizeHTTPHeaderValue(productType)
+	}
+
+	// Use enterprise CPE only when product_type confirms it; generic CPE otherwise.
+	var cpes []string
+	if productType == "enterprise" {
+		cpes = []string{buildSplunkEnterpriseCPE(version)}
+	} else {
+		cpes = []string{buildSplunkCPE(version)}
+	}
 
 	return &FingerprintResult{
-		Technology: "splunk",
+		Technology: "splunk_server_info",
 		Version:    version,
 		CPEs:       cpes,
 		Metadata:   metadata,

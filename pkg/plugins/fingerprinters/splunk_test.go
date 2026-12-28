@@ -26,7 +26,7 @@ import (
 
 func TestSplunkFingerprinter_Name(t *testing.T) {
 	fp := &SplunkFingerprinter{}
-	assert.Equal(t, "splunk", fp.Name())
+	assert.Equal(t, "splunk_header", fp.Name())
 }
 
 func TestSplunkFingerprinter_Match(t *testing.T) {
@@ -105,7 +105,7 @@ func TestSplunkFingerprinter_Fingerprint_XSplunkVersion(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
-	assert.Equal(t, "splunk", result.Technology)
+	assert.Equal(t, "splunk_header", result.Technology)
 	assert.Equal(t, "9.1.2", result.Version)
 	assert.Contains(t, result.CPEs, "cpe:2.3:a:splunk:splunk:9.1.2:*:*:*:*:*:*:*")
 }
@@ -153,7 +153,7 @@ func TestSplunkFingerprinter_Fingerprint_ServerHeader(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, result)
 
-			assert.Equal(t, "splunk", result.Technology)
+			assert.Equal(t, "splunk_header", result.Technology)
 			assert.Equal(t, tt.expectedVersion, result.Version)
 			assert.Contains(t, result.CPEs, tt.expectedCPE)
 
@@ -179,7 +179,7 @@ func TestSplunkFingerprinter_Fingerprint_NoVersion(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
-	assert.Equal(t, "splunk", result.Technology)
+	assert.Equal(t, "splunk_header", result.Technology)
 	assert.Equal(t, "", result.Version)
 	assert.Contains(t, result.CPEs, "cpe:2.3:a:splunk:splunk:*:*:*:*:*:*:*:*")
 }
@@ -306,7 +306,7 @@ func TestSplunkFingerprinter_Integration(t *testing.T) {
 	result, err := fp.Fingerprint(resp, body)
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	assert.Equal(t, "splunk", result.Technology)
+	assert.Equal(t, "splunk_header", result.Technology)
 	assert.Equal(t, "9.1.2", result.Version)
 }
 
@@ -314,12 +314,17 @@ func TestSplunkFingerprinter_Integration(t *testing.T) {
 
 func TestSplunkWebFingerprinter_Name(t *testing.T) {
 	fp := &SplunkWebFingerprinter{}
-	assert.Equal(t, "splunk-web", fp.Name())
+	assert.Equal(t, "splunk_web", fp.Name())
 }
 
 func TestSplunkWebFingerprinter_ProbeEndpoint(t *testing.T) {
 	fp := &SplunkWebFingerprinter{}
 	assert.Equal(t, "/en-US/account/login", fp.ProbeEndpoint())
+}
+
+func TestSplunkWebFingerprinter_ProbeAccept(t *testing.T) {
+	fp := &SplunkWebFingerprinter{}
+	assert.Equal(t, "text/html", fp.ProbeAccept())
 }
 
 func TestSplunkWebFingerprinter_Match(t *testing.T) {
@@ -396,7 +401,7 @@ func TestSplunkWebFingerprinter_Fingerprint_LoginPage(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
-	assert.Equal(t, "splunk", result.Technology)
+	assert.Equal(t, "splunk_web", result.Technology)
 	assert.Equal(t, "9.1.2", result.Version)
 	assert.Contains(t, result.CPEs[0], "enterprise")
 	assert.Equal(t, "login_page", result.Metadata["detection_method"])
@@ -426,7 +431,7 @@ func TestSplunkWebFingerprinter_Fingerprint_LoginPageNoVersion(t *testing.T) {
 
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	assert.Equal(t, "splunk", result.Technology)
+	assert.Equal(t, "splunk_web", result.Technology)
 	assert.Equal(t, "", result.Version)
 	assert.Equal(t, "cpe:2.3:a:splunk:splunk:*:*:*:*:enterprise:*:*:*", result.CPEs[0])
 }
@@ -466,8 +471,12 @@ func TestSplunkWebFingerprinter_Fingerprint_NoMatch(t *testing.T) {
 			body: []byte(``),
 		},
 		{
-			name: "has Splunk but no login",
+			name: "has Splunk text but no specific markers",
 			body: []byte(`<html><body><h1>Splunk Dashboard</h1></body></html>`),
+		},
+		{
+			name: "reflected probe path with Splunk mention (false positive guard)",
+			body: []byte(`<html><body><p>404 Not Found: /en-US/account/login</p><p>Powered by Splunk</p></body></html>`),
 		},
 	}
 
@@ -493,7 +502,7 @@ func TestSplunkWebFingerprinter_Fingerprint_NoMatch(t *testing.T) {
 
 func TestSplunkServerInfoFingerprinter_Name(t *testing.T) {
 	fp := &SplunkServerInfoFingerprinter{}
-	assert.Equal(t, "splunk-server-info", fp.Name())
+	assert.Equal(t, "splunk_server_info", fp.Name())
 }
 
 func TestSplunkServerInfoFingerprinter_ProbeEndpoint(t *testing.T) {
@@ -501,31 +510,53 @@ func TestSplunkServerInfoFingerprinter_ProbeEndpoint(t *testing.T) {
 	assert.Equal(t, "/services/server/info", fp.ProbeEndpoint())
 }
 
+func TestSplunkServerInfoFingerprinter_ProbeAccept(t *testing.T) {
+	fp := &SplunkServerInfoFingerprinter{}
+	assert.Equal(t, "application/xml, text/xml", fp.ProbeAccept())
+}
+
 func TestSplunkServerInfoFingerprinter_Match(t *testing.T) {
 	tests := []struct {
-		name     string
-		headers  map[string]string
-		expected bool
+		name       string
+		headers    map[string]string
+		statusCode int
+		expected   bool
 	}{
 		{
-			name:     "matches text/xml",
-			headers:  map[string]string{"Content-Type": "text/xml; charset=utf-8"},
-			expected: true,
+			name:       "matches 200 text/xml",
+			headers:    map[string]string{"Content-Type": "text/xml; charset=utf-8"},
+			statusCode: 200,
+			expected:   true,
 		},
 		{
-			name:     "matches application/xml",
-			headers:  map[string]string{"Content-Type": "application/xml"},
-			expected: true,
+			name:       "matches 200 application/xml",
+			headers:    map[string]string{"Content-Type": "application/xml"},
+			statusCode: 200,
+			expected:   true,
 		},
 		{
-			name:     "does not match text/html",
-			headers:  map[string]string{"Content-Type": "text/html"},
-			expected: false,
+			name:       "does not match text/html",
+			headers:    map[string]string{"Content-Type": "text/html"},
+			statusCode: 200,
+			expected:   false,
 		},
 		{
-			name:     "does not match application/json",
-			headers:  map[string]string{"Content-Type": "application/json"},
-			expected: false,
+			name:       "does not match application/json",
+			headers:    map[string]string{"Content-Type": "application/json"},
+			statusCode: 200,
+			expected:   false,
+		},
+		{
+			name:       "does not match 401 with text/xml",
+			headers:    map[string]string{"Content-Type": "text/xml"},
+			statusCode: 401,
+			expected:   false,
+		},
+		{
+			name:       "does not match 500 with text/xml",
+			headers:    map[string]string{"Content-Type": "text/xml"},
+			statusCode: 500,
+			expected:   false,
 		},
 	}
 
@@ -537,7 +568,8 @@ func TestSplunkServerInfoFingerprinter_Match(t *testing.T) {
 				header.Set(k, v)
 			}
 			resp := &http.Response{
-				Header: header,
+				StatusCode: tt.statusCode,
+				Header:     header,
 			}
 			assert.Equal(t, tt.expected, fp.Match(resp))
 		})
@@ -545,6 +577,7 @@ func TestSplunkServerInfoFingerprinter_Match(t *testing.T) {
 }
 
 func TestSplunkServerInfoFingerprinter_Fingerprint_FullResponse(t *testing.T) {
+	// Uses real Splunk XML structure with <s:list><s:item> for server_roles.
 	body := []byte(`<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom"
       xmlns:s="http://dev.splunk.com/ns/rest">
@@ -555,7 +588,12 @@ func TestSplunkServerInfoFingerprinter_Fingerprint_FullResponse(t *testing.T) {
         <s:key name="build">12345abc</s:key>
         <s:key name="serverName">splunk-prod-01</s:key>
         <s:key name="os_name">Linux</s:key>
-        <s:key name="server_roles">indexer, search_head</s:key>
+        <s:key name="server_roles">
+          <s:list>
+            <s:item>indexer</s:item>
+            <s:item>search_head</s:item>
+          </s:list>
+        </s:key>
         <s:key name="product_type">enterprise</s:key>
       </s:dict>
     </content>
@@ -576,7 +614,7 @@ func TestSplunkServerInfoFingerprinter_Fingerprint_FullResponse(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
-	assert.Equal(t, "splunk", result.Technology)
+	assert.Equal(t, "splunk_server_info", result.Technology)
 	assert.Equal(t, "9.1.2", result.Version)
 	assert.Contains(t, result.CPEs[0], "enterprise")
 	assert.Equal(t, "splunk-prod-01", result.Metadata["server_name"])
@@ -584,6 +622,10 @@ func TestSplunkServerInfoFingerprinter_Fingerprint_FullResponse(t *testing.T) {
 	assert.Equal(t, "Linux", result.Metadata["os_name"])
 	assert.Equal(t, "enterprise", result.Metadata["product_type"])
 	assert.Equal(t, "server_info_api", result.Metadata["detection_method"])
+
+	roles := result.Metadata["server_roles"].([]string)
+	assert.Contains(t, roles, "indexer")
+	assert.Contains(t, roles, "search_head")
 }
 
 func TestSplunkServerInfoFingerprinter_Fingerprint_MinimalResponse(t *testing.T) {
@@ -612,7 +654,7 @@ func TestSplunkServerInfoFingerprinter_Fingerprint_MinimalResponse(t *testing.T)
 
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	assert.Equal(t, "splunk", result.Technology)
+	assert.Equal(t, "splunk_server_info", result.Technology)
 	assert.Equal(t, "", result.Version)
 }
 
@@ -642,6 +684,20 @@ func TestSplunkServerInfoFingerprinter_Fingerprint_NoMatch(t *testing.T) {
     <content>
       <s:dict>
         <s:key name="something_else">value</s:key>
+      </s:dict>
+    </content>
+  </entry>
+</feed>`),
+		},
+		{
+			name: "invalid version and no serverName (false positive guard)",
+			body: []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom"
+      xmlns:s="http://dev.splunk.com/ns/rest">
+  <entry>
+    <content>
+      <s:dict>
+        <s:key name="version">invalid</s:key>
       </s:dict>
     </content>
   </entry>
