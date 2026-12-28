@@ -19,21 +19,16 @@ import (
 	"testing"
 )
 
-func TestApacheRollerFingerprinter_Name(t *testing.T) {
-	fp := &ApacheRollerFingerprinter{}
-	if got := fp.Name(); got != "apache-roller" {
-		t.Errorf("Name() = %q, want %q", got, "apache-roller")
+// ── ApacheRollerPassiveFingerprinter ────────────────────────────────────────
+
+func TestApacheRollerPassiveFingerprinter_Name(t *testing.T) {
+	fp := &ApacheRollerPassiveFingerprinter{}
+	if got := fp.Name(); got != "apache_roller" {
+		t.Errorf("Name() = %q, want %q", got, "apache_roller")
 	}
 }
 
-func TestApacheRollerFingerprinter_ProbeEndpoint(t *testing.T) {
-	fp := &ApacheRollerFingerprinter{}
-	if got := fp.ProbeEndpoint(); got != "/roller-ui/" {
-		t.Errorf("ProbeEndpoint() = %q, want %q", got, "/roller-ui/")
-	}
-}
-
-func TestApacheRollerFingerprinter_Match(t *testing.T) {
+func TestApacheRollerPassiveFingerprinter_Match(t *testing.T) {
 	tests := []struct {
 		name        string
 		statusCode  int
@@ -42,15 +37,16 @@ func TestApacheRollerFingerprinter_Match(t *testing.T) {
 	}{
 		{"200 text/html", 200, "text/html", true},
 		{"200 text/html; charset=utf-8", 200, "text/html; charset=utf-8", true},
-		{"302 text/html", 302, "text/html", true},
-		{"200 application/json", 200, "application/json", false},
-		{"500 text/html", 500, "text/html", false},
-		{"200 no content-type", 200, "", false},
+		{"200 application/xml (feed)", 200, "application/xml", true},
+		{"302 text/html rejected", 302, "text/html", false},
+		{"404 text/html rejected", 404, "text/html", false},
+		{"200 application/json rejected", 200, "application/json", false},
+		{"500 text/html rejected", 500, "text/html", false},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fp := &ApacheRollerFingerprinter{}
+			fp := &ApacheRollerPassiveFingerprinter{}
 			resp := &http.Response{
 				StatusCode: tt.statusCode,
 				Header:     make(http.Header),
@@ -65,21 +61,22 @@ func TestApacheRollerFingerprinter_Match(t *testing.T) {
 	}
 }
 
-func TestApacheRollerFingerprinter_Fingerprint_MetaGenerator_WithVersion(t *testing.T) {
+func TestApacheRollerPassive_Fingerprint_PoweredByWithVersion(t *testing.T) {
 	body := `<!DOCTYPE html>
 <html>
-<head>
-<meta name="generator" content="Apache Roller 6.1.2">
-<title>My Blog</title>
+<head><title>My Blog</title>
+<link rel="stylesheet" href="/roller-ui/theme/basic/weblog.css">
 </head>
-<body>Welcome to my blog</body>
+<body>
+<div class="entries">Blog content here</div>
+<div id="footer">
+  Powered by <a href="https://roller.apache.org">Apache Roller</a> 6.1.2
+</div>
+</body>
 </html>`
 
-	fp := &ApacheRollerFingerprinter{}
-	resp := &http.Response{
-		StatusCode: 200,
-		Header:     make(http.Header),
-	}
+	fp := &ApacheRollerPassiveFingerprinter{}
+	resp := &http.Response{StatusCode: 200, Header: make(http.Header)}
 	resp.Header.Set("Content-Type", "text/html")
 
 	result, err := fp.Fingerprint(resp, []byte(body))
@@ -89,8 +86,8 @@ func TestApacheRollerFingerprinter_Fingerprint_MetaGenerator_WithVersion(t *test
 	if result == nil {
 		t.Fatal("Fingerprint() returned nil, want result")
 	}
-	if result.Technology != "apache-roller" {
-		t.Errorf("Technology = %q, want %q", result.Technology, "apache-roller")
+	if result.Technology != "apache_roller" {
+		t.Errorf("Technology = %q, want %q", result.Technology, "apache_roller")
 	}
 	if result.Version != "6.1.2" {
 		t.Errorf("Version = %q, want %q", result.Version, "6.1.2")
@@ -98,26 +95,19 @@ func TestApacheRollerFingerprinter_Fingerprint_MetaGenerator_WithVersion(t *test
 	if len(result.CPEs) != 1 || result.CPEs[0] != "cpe:2.3:a:apache:roller:6.1.2:*:*:*:*:*:*:*" {
 		t.Errorf("CPEs = %v, want [cpe:2.3:a:apache:roller:6.1.2:*:*:*:*:*:*:*]", result.CPEs)
 	}
-	if dm, ok := result.Metadata["detection_method"].(string); !ok || dm != "meta_generator" {
-		t.Errorf("detection_method = %q, want %q", dm, "meta_generator")
+	if result.Metadata["detection_method"] != "powered_by_footer" {
+		t.Errorf("detection_method = %v, want powered_by_footer", result.Metadata["detection_method"])
 	}
 }
 
-func TestApacheRollerFingerprinter_Fingerprint_MetaGenerator_NoVersion(t *testing.T) {
-	body := `<!DOCTYPE html>
-<html>
-<head>
-<meta name="generator" content="Apache Roller">
-<title>My Blog</title>
-</head>
-<body>Welcome</body>
-</html>`
+func TestApacheRollerPassive_Fingerprint_PoweredByNoVersion(t *testing.T) {
+	body := `<html><body>
+<link rel="stylesheet" href="/roller-ui/rendering/page.css">
+<div>Powered by <a href="https://roller.apache.org">Apache Roller</a></div>
+</body></html>`
 
-	fp := &ApacheRollerFingerprinter{}
-	resp := &http.Response{
-		StatusCode: 200,
-		Header:     make(http.Header),
-	}
+	fp := &ApacheRollerPassiveFingerprinter{}
+	resp := &http.Response{StatusCode: 200, Header: make(http.Header)}
 	resp.Header.Set("Content-Type", "text/html")
 
 	result, err := fp.Fingerprint(resp, []byte(body))
@@ -135,85 +125,85 @@ func TestApacheRollerFingerprinter_Fingerprint_MetaGenerator_NoVersion(t *testin
 	}
 }
 
-func TestApacheRollerFingerprinter_Fingerprint_BodyMarkers(t *testing.T) {
-	tests := []struct {
-		name string
-		body string
-	}{
-		{
-			"roller-ui login path",
-			`<html><head><title>Login</title></head><body><a href="/roller-ui/login">Login</a></body></html>`,
-		},
-		{
-			"roller-ui authoring path",
-			`<html><head><title>Blog</title></head><body><script src="/roller-ui/authoring/app.js"></script></body></html>`,
-		},
-		{
-			"roller-ui theme path",
-			`<html><head><title>Blog</title></head><body><link href="/roller-ui/theme/style.css"></body></html>`,
-		},
-		{
-			"Apache Roller Weblogger text",
-			`<html><head><title>Blog</title></head><body>Powered by Apache Roller Weblogger</body></html>`,
-		},
+func TestApacheRollerPassive_Fingerprint_FeedGenerator(t *testing.T) {
+	body := `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>My Blog</title>
+  <generator>Apache Roller 6.1.2</generator>
+  <entry><title>Post 1</title></entry>
+</feed>`
+
+	fp := &ApacheRollerPassiveFingerprinter{}
+	resp := &http.Response{StatusCode: 200, Header: make(http.Header)}
+	resp.Header.Set("Content-Type", "application/xml")
+
+	result, err := fp.Fingerprint(resp, []byte(body))
+	if err != nil {
+		t.Fatalf("Fingerprint() error = %v", err)
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			fp := &ApacheRollerFingerprinter{}
-			resp := &http.Response{
-				StatusCode: 200,
-				Header:     make(http.Header),
-			}
-			resp.Header.Set("Content-Type", "text/html")
-
-			result, err := fp.Fingerprint(resp, []byte(tt.body))
-			if err != nil {
-				t.Fatalf("Fingerprint() error = %v", err)
-			}
-			if result == nil {
-				t.Fatal("Fingerprint() returned nil, want result")
-			}
-			if result.Technology != "apache-roller" {
-				t.Errorf("Technology = %q, want %q", result.Technology, "apache-roller")
-			}
-			if dm, ok := result.Metadata["detection_method"].(string); !ok || dm != "roller_ui_markers" {
-				t.Errorf("detection_method = %q, want %q", dm, "roller_ui_markers")
-			}
-		})
+	if result == nil {
+		t.Fatal("Fingerprint() returned nil, want result")
+	}
+	if result.Metadata["detection_method"] != "feed_generator" {
+		t.Errorf("detection_method = %v, want feed_generator", result.Metadata["detection_method"])
+	}
+	if result.Version != "6.1.2" {
+		t.Errorf("Version = %q, want %q", result.Version, "6.1.2")
 	}
 }
 
-func TestApacheRollerFingerprinter_Fingerprint_NotRoller(t *testing.T) {
+func TestApacheRollerPassive_Fingerprint_ResourcePathsOnly(t *testing.T) {
+	body := `<html><head>
+<link rel="stylesheet" href="/roller-ui/theme/basic/weblog.css">
+<script src="/roller-ui/rendering/commentForm.js"></script>
+</head><body>Content</body></html>`
+
+	fp := &ApacheRollerPassiveFingerprinter{}
+	resp := &http.Response{StatusCode: 200, Header: make(http.Header)}
+	resp.Header.Set("Content-Type", "text/html")
+
+	result, err := fp.Fingerprint(resp, []byte(body))
+	if err != nil {
+		t.Fatalf("Fingerprint() error = %v", err)
+	}
+	if result == nil {
+		t.Fatal("Fingerprint() returned nil, want result")
+	}
+	if result.Metadata["detection_method"] != "roller_ui_resources" {
+		t.Errorf("detection_method = %v, want roller_ui_resources", result.Metadata["detection_method"])
+	}
+	if result.Version != "" {
+		t.Errorf("Version = %q, want empty (resource paths carry no version)", result.Version)
+	}
+}
+
+func TestApacheRollerPassive_Fingerprint_NotRoller(t *testing.T) {
 	tests := []struct {
 		name string
 		body string
 	}{
 		{
-			"Generic Tomcat page",
-			`<html><head><title>Apache Tomcat</title></head><body>Tomcat is running</body></html>`,
+			"Generic blog",
+			`<html><head><title>My Blog</title></head><body>Content</body></html>`,
 		},
 		{
-			"WordPress blog",
-			`<html><head><meta name="generator" content="WordPress 6.0"><title>My Blog</title></head><body>Welcome</body></html>`,
+			"WordPress",
+			`<html><head><meta name="generator" content="WordPress 6.0"><title>Blog</title></head></html>`,
 		},
 		{
 			"Empty body",
 			``,
 		},
 		{
-			"Generic Java app",
-			`<html><head><title>App</title></head><body><form action="/login" method="post"><input name="user"><input name="pass"></form></body></html>`,
+			"Generic Java app with /roller path but not /roller-ui/ resources",
+			`<html><body><a href="/roller/something">Link</a></body></html>`,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fp := &ApacheRollerFingerprinter{}
-			resp := &http.Response{
-				StatusCode: 200,
-				Header:     make(http.Header),
-			}
+			fp := &ApacheRollerPassiveFingerprinter{}
+			resp := &http.Response{StatusCode: 200, Header: make(http.Header)}
 			resp.Header.Set("Content-Type", "text/html")
 
 			result, err := fp.Fingerprint(resp, []byte(tt.body))
@@ -227,21 +217,152 @@ func TestApacheRollerFingerprinter_Fingerprint_NotRoller(t *testing.T) {
 	}
 }
 
-func TestApacheRollerFingerprinter_Fingerprint_MetaGeneratorPriority(t *testing.T) {
-	body := `<!DOCTYPE html>
-<html>
-<head>
-<meta name="generator" content="Apache Roller 6.1.2">
-<title>Blog</title>
-</head>
-<body><a href="/roller-ui/login">Login</a></body>
-</html>`
+func TestApacheRollerPassive_PoweredByPriorityOverResources(t *testing.T) {
+	body := `<html><head>
+<link href="/roller-ui/theme/basic/weblog.css" rel="stylesheet">
+</head><body>
+<div>Powered by <a href="https://roller.apache.org">Apache Roller</a> 6.1.2</div>
+</body></html>`
 
-	fp := &ApacheRollerFingerprinter{}
+	fp := &ApacheRollerPassiveFingerprinter{}
+	resp := &http.Response{StatusCode: 200, Header: make(http.Header)}
+	resp.Header.Set("Content-Type", "text/html")
+
+	result, err := fp.Fingerprint(resp, []byte(body))
+	if err != nil {
+		t.Fatalf("Fingerprint() error = %v", err)
+	}
+	if result == nil {
+		t.Fatal("Fingerprint() returned nil")
+	}
+	if result.Metadata["detection_method"] != "powered_by_footer" {
+		t.Errorf("detection_method = %v, want powered_by_footer (should take priority)", result.Metadata["detection_method"])
+	}
+	if result.Version != "6.1.2" {
+		t.Errorf("Version = %q, want %q", result.Version, "6.1.2")
+	}
+}
+
+// ── ApacheRollerLoginFingerprinter ──────────────────────────────────────────
+
+func TestApacheRollerLoginFingerprinter_Name(t *testing.T) {
+	fp := &ApacheRollerLoginFingerprinter{}
+	if got := fp.Name(); got != "apache_roller_login" {
+		t.Errorf("Name() = %q, want %q", got, "apache_roller_login")
+	}
+}
+
+func TestApacheRollerLoginFingerprinter_ProbeEndpoint(t *testing.T) {
+	fp := &ApacheRollerLoginFingerprinter{}
+	if got := fp.ProbeEndpoint(); got != "/roller-ui/login.rol" {
+		t.Errorf("ProbeEndpoint() = %q, want %q", got, "/roller-ui/login.rol")
+	}
+}
+
+func TestApacheRollerLoginFingerprinter_ProbeAccept(t *testing.T) {
+	fp := &ApacheRollerLoginFingerprinter{}
+	if got := fp.ProbeAccept(); got != "text/html" {
+		t.Errorf("ProbeAccept() = %q, want %q", got, "text/html")
+	}
+}
+
+func TestApacheRollerLoginFingerprinter_Match(t *testing.T) {
+	tests := []struct {
+		name        string
+		statusCode  int
+		contentType string
+		location    string
+		want        bool
+	}{
+		{"200 text/html", 200, "text/html", "", true},
+		{"302 redirect to roller-ui", 302, "", "/roller-ui/login-redirect.jsp", true},
+		{"302 redirect to unrelated", 302, "", "/other/page", false},
+		{"404 text/html rejected", 404, "text/html", "", false},
+		{"500 text/html rejected", 500, "text/html", "", false},
+		{"200 application/json rejected", 200, "application/json", "", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fp := &ApacheRollerLoginFingerprinter{}
+			resp := &http.Response{
+				StatusCode: tt.statusCode,
+				Header:     make(http.Header),
+			}
+			if tt.contentType != "" {
+				resp.Header.Set("Content-Type", tt.contentType)
+			}
+			if tt.location != "" {
+				resp.Header.Set("Location", tt.location)
+			}
+			if got := fp.Match(resp); got != tt.want {
+				t.Errorf("Match() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestApacheRollerLogin_Fingerprint_RedirectToRollerUI(t *testing.T) {
+	fp := &ApacheRollerLoginFingerprinter{}
 	resp := &http.Response{
-		StatusCode: 200,
+		StatusCode: 302,
 		Header:     make(http.Header),
 	}
+	resp.Header.Set("Location", "/roller-ui/login-redirect.jsp")
+
+	result, err := fp.Fingerprint(resp, nil)
+	if err != nil {
+		t.Fatalf("Fingerprint() error = %v", err)
+	}
+	if result == nil {
+		t.Fatal("Fingerprint() returned nil, want result")
+	}
+	if result.Technology != "apache_roller_login" {
+		t.Errorf("Technology = %q, want %q", result.Technology, "apache_roller_login")
+	}
+	if result.Metadata["detection_method"] != "login_redirect" {
+		t.Errorf("detection_method = %v, want login_redirect", result.Metadata["detection_method"])
+	}
+}
+
+func TestApacheRollerLogin_Fingerprint_RedirectNonRoller(t *testing.T) {
+	fp := &ApacheRollerLoginFingerprinter{}
+	resp := &http.Response{
+		StatusCode: 302,
+		Header:     make(http.Header),
+	}
+	resp.Header.Set("Location", "/other/login")
+
+	result, err := fp.Fingerprint(resp, nil)
+	if err != nil {
+		t.Fatalf("Fingerprint() error = %v", err)
+	}
+	if result != nil {
+		t.Errorf("Fingerprint() = %+v, want nil for non-Roller redirect", result)
+	}
+}
+
+func TestApacheRollerLogin_Fingerprint_LoginPage(t *testing.T) {
+	body := `<!DOCTYPE html>
+<html>
+<head><title>Roller - Login</title>
+<link rel="stylesheet" href="/roller-ui/theme/basic/login.css">
+</head>
+<body>
+<form method="POST" action="/roller-ui/roller_j_security_check"
+      name="loginForm">
+  <input type="text" name="j_username">
+  <input type="password" name="j_password">
+  <input type="submit" value="Login">
+</form>
+<div id="footer">
+  Powered by <a href="https://roller.apache.org">Apache Roller</a> 6.1.2
+</div>
+</body>
+</html>`
+
+	fp := &ApacheRollerLoginFingerprinter{}
+	resp := &http.Response{StatusCode: 200, Header: make(http.Header)}
 	resp.Header.Set("Content-Type", "text/html")
 
 	result, err := fp.Fingerprint(resp, []byte(body))
@@ -251,11 +372,71 @@ func TestApacheRollerFingerprinter_Fingerprint_MetaGeneratorPriority(t *testing.
 	if result == nil {
 		t.Fatal("Fingerprint() returned nil, want result")
 	}
-	if dm, ok := result.Metadata["detection_method"].(string); !ok || dm != "meta_generator" {
-		t.Errorf("detection_method = %q, want %q — meta_generator should take priority", dm, "meta_generator")
+	if result.Technology != "apache_roller_login" {
+		t.Errorf("Technology = %q, want %q", result.Technology, "apache_roller_login")
+	}
+	if result.Metadata["detection_method"] != "login_form" {
+		t.Errorf("detection_method = %v, want login_form", result.Metadata["detection_method"])
 	}
 	if result.Version != "6.1.2" {
 		t.Errorf("Version = %q, want %q", result.Version, "6.1.2")
+	}
+}
+
+func TestApacheRollerLogin_Fingerprint_RollerUIPathOnly(t *testing.T) {
+	body := `<html><head><title>Roller</title>
+<link href="/roller-ui/theme/basic/login.css" rel="stylesheet">
+</head><body>Content with /roller-ui/ resources</body></html>`
+
+	fp := &ApacheRollerLoginFingerprinter{}
+	resp := &http.Response{StatusCode: 200, Header: make(http.Header)}
+	resp.Header.Set("Content-Type", "text/html")
+
+	result, err := fp.Fingerprint(resp, []byte(body))
+	if err != nil {
+		t.Fatalf("Fingerprint() error = %v", err)
+	}
+	if result == nil {
+		t.Fatal("Fingerprint() returned nil, want result")
+	}
+	if result.Metadata["detection_method"] != "login_page" {
+		t.Errorf("detection_method = %v, want login_page", result.Metadata["detection_method"])
+	}
+}
+
+func TestApacheRollerLogin_Fingerprint_NotRoller(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+	}{
+		{
+			"Generic login page",
+			`<html><body><form action="/login" method="post"><input name="user"><input name="pass"></form></body></html>`,
+		},
+		{
+			"Empty body",
+			``,
+		},
+		{
+			"JSON response",
+			`{"error":"not found"}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fp := &ApacheRollerLoginFingerprinter{}
+			resp := &http.Response{StatusCode: 200, Header: make(http.Header)}
+			resp.Header.Set("Content-Type", "text/html")
+
+			result, err := fp.Fingerprint(resp, []byte(tt.body))
+			if err != nil {
+				t.Fatalf("Fingerprint() error = %v", err)
+			}
+			if result != nil {
+				t.Errorf("Fingerprint() = %+v, want nil", result)
+			}
+		})
 	}
 }
 

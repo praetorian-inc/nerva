@@ -12,20 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-/*
-Package fingerprinters provides HTTP fingerprinting for Apache Roller.
-
-# Detection Strategy
-
-Apache Roller is a Java-based open-source blog server. Detection uses
-the /roller-ui/ path which serves Roller's web interface, and looks for
-Roller-specific markers in the HTML: the meta generator tag and
-distinctive Roller theme/CSS paths.
-
-# CPE
-
-cpe:2.3:a:apache:roller:{version}:*:*:*:*:*:*:*
-*/
 package fingerprinters
 
 import (
@@ -35,71 +21,97 @@ import (
 	"strings"
 )
 
-// ApacheRollerFingerprinter actively probes /roller-ui/ for the Apache
-// Roller web interface.
-type ApacheRollerFingerprinter struct{}
+// ApacheRollerPassiveFingerprinter detects Roller on any page via
+// /roller-ui/ resource paths, the "Powered by" footer, and feed
+// generator tags. No ProbeEndpoint: runs on the root-page response.
+type ApacheRollerPassiveFingerprinter struct{}
 
-// apacheRollerGeneratorRegex matches the meta generator tag:
-// <meta name="generator" content="Apache Roller 6.1.2">
-var apacheRollerGeneratorRegex = regexp.MustCompile(`(?i)<meta\s+name=["']generator["']\s+content=["']Apache\s+Roller\s*(\d+\.\d+(?:\.\d+)?)?["']`)
+// ApacheRollerLoginFingerprinter actively probes /roller-ui/login.rol,
+// the non-redirecting login page. Also detects Roller from a 302
+// redirect on /roller-ui/ by inspecting the Location header.
+type ApacheRollerLoginFingerprinter struct{}
 
-// apacheRollerBodyRegex matches distinctive Roller markers in the HTML
-// body: /roller-ui/ paths in links/scripts, or the Roller login form.
-var apacheRollerBodyRegex = regexp.MustCompile(`(?i)(?:/roller-ui/(?:login|authoring|rendering|theme)|Apache\s+Roller\s+Weblogger)`)
+// Matches the footer: "Powered by <a ...>Apache Roller</a> 6.1.2" or
+// "Powered by Apache Roller 6.1.2" with optional version.
+var rollerPoweredByRegex = regexp.MustCompile(`(?i)Powered\s+by\s+(?:<a[^>]*>)?Apache\s+Roller(?:</a>)?\s*(\d+\.\d+(?:\.\d+)?)?\b`)
 
-var apacheRollerCPEVersionRegex = regexp.MustCompile(`^\d+\.\d+(?:\.\d+)?$`)
+// Matches Atom/RSS feed generator: <generator>Apache Roller 6.1.2</generator>
+var rollerGeneratorRegex = regexp.MustCompile(`(?i)<generator[^>]*>Apache\s+Roller\s*(\d+\.\d+(?:\.\d+)?)?</generator>`)
+
+// Matches the Roller login form: action="...j_security_check" with
+// Roller-specific form fields.
+var rollerLoginFormRegex = regexp.MustCompile(`(?i)<form[^>]*action=["'][^"']*j_security_check["'][^>]*>`)
+
+var rollerCPEVersionRegex = regexp.MustCompile(`^\d+\.\d+(?:\.\d+)?$`)
 
 func init() {
-	Register(&ApacheRollerFingerprinter{})
+	Register(&ApacheRollerPassiveFingerprinter{})
+	Register(&ApacheRollerLoginFingerprinter{})
 }
 
 func buildApacheRollerCPE(version string) string {
-	if version == "" || !apacheRollerCPEVersionRegex.MatchString(version) {
+	if version == "" || !rollerCPEVersionRegex.MatchString(version) {
 		version = "*"
 	}
 	return fmt.Sprintf("cpe:2.3:a:apache:roller:%s:*:*:*:*:*:*:*", version)
 }
 
-func (f *ApacheRollerFingerprinter) Name() string {
-	return "apache-roller"
+// ── ApacheRollerPassiveFingerprinter ────────────────────────────────────────
+
+func (f *ApacheRollerPassiveFingerprinter) Name() string {
+	return "apache_roller"
 }
 
-func (f *ApacheRollerFingerprinter) ProbeEndpoint() string {
-	return "/roller-ui/"
-}
-
-func (f *ApacheRollerFingerprinter) Match(resp *http.Response) bool {
-	if resp.StatusCode < 200 || resp.StatusCode > 499 {
+func (f *ApacheRollerPassiveFingerprinter) Match(resp *http.Response) bool {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return false
 	}
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
-	return strings.Contains(ct, "text/html")
+	return strings.Contains(ct, "text/html") || strings.Contains(ct, "xml")
 }
 
-func (f *ApacheRollerFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
-	if resp.StatusCode < 200 || resp.StatusCode > 499 {
+func (f *ApacheRollerPassiveFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, nil
 	}
-	if len(body) == 0 || len(body) > 2*1024*1024 {
+	if len(body) == 0 {
 		return nil, nil
+	}
+	if len(body) > 2*1024*1024 {
+		body = body[:2*1024*1024]
 	}
 
+	bodyStr := string(body)
 	version := ""
 	detectionMethod := ""
 
-	// Check for meta generator tag (strongest signal, may include version).
-	if m := apacheRollerGeneratorRegex.FindSubmatch(body); m != nil {
-		detectionMethod = "meta_generator"
-		if len(m) > 1 && len(m[1]) > 0 {
-			version = string(m[1])
+	// Check for /roller-ui/ resource paths (CSS, rendering, theme).
+	// These are distinctive to Roller and appear in every themed page.
+	hasRollerResources := strings.Contains(bodyStr, "/roller-ui/rendering/") ||
+		strings.Contains(bodyStr, "/roller-ui/theme/") ||
+		strings.Contains(bodyStr, "/roller-ui/images/")
+
+	// Check for "Powered by Apache Roller" footer (may include version).
+	if m := rollerPoweredByRegex.FindStringSubmatch(bodyStr); m != nil {
+		detectionMethod = "powered_by_footer"
+		if len(m) > 1 && m[1] != "" {
+			version = m[1]
 		}
 	}
 
-	// Fall back to body marker detection.
+	// Check feed generator tag.
 	if detectionMethod == "" {
-		if apacheRollerBodyRegex.Match(body) {
-			detectionMethod = "roller_ui_markers"
+		if m := rollerGeneratorRegex.FindStringSubmatch(bodyStr); m != nil {
+			detectionMethod = "feed_generator"
+			if len(m) > 1 && m[1] != "" {
+				version = m[1]
+			}
 		}
+	}
+
+	// Fall back to resource path detection (no version available).
+	if detectionMethod == "" && hasRollerResources {
+		detectionMethod = "roller_ui_resources"
 	}
 
 	if detectionMethod == "" {
@@ -107,7 +119,93 @@ func (f *ApacheRollerFingerprinter) Fingerprint(resp *http.Response, body []byte
 	}
 
 	return &FingerprintResult{
-		Technology: "apache-roller",
+		Technology: "apache_roller",
+		Version:    version,
+		CPEs:       []string{buildApacheRollerCPE(version)},
+		Metadata: map[string]any{
+			"detection_method": detectionMethod,
+		},
+	}, nil
+}
+
+// ── ApacheRollerLoginFingerprinter ──────────────────────────────────────────
+
+func (f *ApacheRollerLoginFingerprinter) Name() string {
+	return "apache_roller_login"
+}
+
+func (f *ApacheRollerLoginFingerprinter) ProbeEndpoint() string {
+	return "/roller-ui/login.rol"
+}
+
+func (f *ApacheRollerLoginFingerprinter) ProbeAccept() string {
+	return "text/html"
+}
+
+func (f *ApacheRollerLoginFingerprinter) Match(resp *http.Response) bool {
+	// Accept 2xx (login page served) and 3xx (redirect to login).
+	if resp.StatusCode >= 200 && resp.StatusCode < 400 {
+		if resp.StatusCode >= 300 {
+			loc := resp.Header.Get("Location")
+			return strings.Contains(loc, "/roller-ui/")
+		}
+		ct := strings.ToLower(resp.Header.Get("Content-Type"))
+		return strings.Contains(ct, "text/html")
+	}
+	return false
+}
+
+func (f *ApacheRollerLoginFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
+	// Handle redirect: Location containing /roller-ui/ confirms Roller.
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		loc := resp.Header.Get("Location")
+		if strings.Contains(loc, "/roller-ui/") {
+			return &FingerprintResult{
+				Technology: "apache_roller_login",
+				CPEs:       []string{buildApacheRollerCPE("")},
+				Metadata: map[string]any{
+					"detection_method": "login_redirect",
+				},
+			}, nil
+		}
+		return nil, nil
+	}
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, nil
+	}
+	if len(body) == 0 {
+		return nil, nil
+	}
+	if len(body) > 2*1024*1024 {
+		body = body[:2*1024*1024]
+	}
+
+	bodyStr := string(body)
+
+	// The Roller login page uses j_security_check and contains
+	// /roller-ui/ resource paths.
+	hasLoginForm := rollerLoginFormRegex.MatchString(bodyStr)
+	hasRollerResources := strings.Contains(bodyStr, "/roller-ui/")
+
+	if !hasLoginForm && !hasRollerResources {
+		return nil, nil
+	}
+
+	version := ""
+	if m := rollerPoweredByRegex.FindStringSubmatch(bodyStr); m != nil {
+		if len(m) > 1 && m[1] != "" {
+			version = m[1]
+		}
+	}
+
+	detectionMethod := "login_page"
+	if hasLoginForm {
+		detectionMethod = "login_form"
+	}
+
+	return &FingerprintResult{
+		Technology: "apache_roller_login",
 		Version:    version,
 		CPEs:       []string{buildApacheRollerCPE(version)},
 		Metadata: map[string]any{
