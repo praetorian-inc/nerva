@@ -3,6 +3,8 @@ package oseol
 import (
 	"encoding/hex"
 	"encoding/json"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -171,5 +173,67 @@ func TestEnrich_LifecycleBoundary(t *testing.T) {
 		if (len(service.SecurityFindings) > 0) != tc.want {
 			t.Fatalf("at %s: %+v", tc.at, service.SecurityFindings)
 		}
+	}
+}
+
+func TestEnrich_UbuntuRevisionCounterIsNotARelease(t *testing.T) {
+	const prefix = "cpe:2.3:o:"
+	const suffix = ":*:*:*:*:*:*:*"
+	ubuntu := func(release string) string { return prefix + "canonical:ubuntu_linux:" + release + suffix }
+	ubuntuRelease := regexp.MustCompile(`^cpe:2\.3:o:canonical:ubuntu_linux:[0-9]`)
+	tests := []struct {
+		name, protocol, raw string
+		include, exclude    []string
+		noUbuntuRelease     bool
+	}{
+		{name: "C1-ubuntu-9.6p1-counter-13.20", protocol: "ssh", raw: `{"banner":"SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.20"}`,
+			include: []string{ubuntu("24.04")}, exclude: []string{ubuntu("13.20")}},
+		{name: "C2d-real-counter-13.14-noble", protocol: "ssh", raw: `{"banner":"SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.14"}`,
+			include: []string{ubuntu("24.04")}, exclude: []string{ubuntu("13.14")}},
+		{name: "C3-counter-unknown-openssh-9.9-no-release", protocol: "ssh", raw: `{"banner":"SSH-2.0-OpenSSH_9.9p1 Ubuntu-3ubuntu13.20"}`,
+			noUbuntuRelease: true},
+		{name: "C4a-security-update-1ubuntu0.16.04.1", protocol: "ssh", raw: `{"banner":"SSH-2.0-OpenSSH_8.9p1 Ubuntu-1ubuntu0.16.04.1"}`,
+			include: []string{ubuntu("16.04")}},
+		{name: "C4b-nginx-0ubuntu0.16.04.2", protocol: "http", raw: `{"response_headers":{"Server":["nginx/1.10.3-0ubuntu0.16.04.2"]}}`,
+			include: []string{ubuntu("16.04")}},
+		{name: "C4c-ppa-plus-ubuntu22.04.1", protocol: "http", raw: `{"response_headers":{"Server":["Apache/2.4.62 (Ubuntu) PHP/8.1.34-9+ubuntu22.04.1+deb.sury.org+1"]}}`,
+			include: []string{ubuntu("22.04")}},
+		{name: "C4d-backport-tilde-ubuntu22.04.1-vs-table-24.04", protocol: "ssh", raw: `{"banner":"SSH-2.0-OpenSSH_9.6p1 1~ubuntu22.04.1"}`,
+			include: []string{ubuntu("22.04")}},
+		{name: "C4e-uppercase-Ubuntu0.16.04", protocol: "ssh", raw: `{"banner":"SSH-2.0-OpenSSH_8.9p1 Ubuntu-1Ubuntu0.16.04.1"}`,
+			include: []string{ubuntu("16.04")}},
+		{name: "C5-debian-13-openssh-10.0p2", protocol: "ssh", raw: `{"banner":"SSH-2.0-OpenSSH_10.0p2 Debian-7+deb13u4"}`,
+			include: []string{prefix + "debian:debian_linux:13" + suffix}, noUbuntuRelease: true},
+		{name: "C6a-ppa-criterion-text", protocol: "ssh", raw: `{"banner":"1:8.1.2-1+ubuntu22.04.1+deb.sury.org+1"}`,
+			include: []string{ubuntu("22.04")}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			service := &plugins.Service{Protocol: tc.protocol, Raw: json.RawMessage(tc.raw)}
+			Enrich(service, true)
+			var metadata struct {
+				CPEs []string `json:"cpes"`
+			}
+			if err := json.Unmarshal(service.Raw, &metadata); err != nil {
+				t.Fatalf("invalid raw %s: %v", service.Raw, err)
+			}
+			for _, want := range tc.include {
+				if !slices.Contains(metadata.CPEs, want) {
+					t.Errorf("missing %s in cpes %q", want, metadata.CPEs)
+				}
+			}
+			for _, banned := range tc.exclude {
+				if slices.Contains(metadata.CPEs, banned) {
+					t.Errorf("unexpected %s in cpes %q", banned, metadata.CPEs)
+				}
+			}
+			if tc.noUbuntuRelease {
+				for _, cpe := range metadata.CPEs {
+					if ubuntuRelease.MatchString(cpe) {
+						t.Errorf("unexpected Ubuntu release %s in cpes %q", cpe, metadata.CPEs)
+					}
+				}
+			}
+		})
 	}
 }

@@ -1,0 +1,14 @@
+{
+  "go": {
+    "include": [
+      "**/*.{go,mod,sum}",
+      "go.work",
+      ".golangci*",
+      "Makefile",
+      "**/testdata/**",
+      "pkg/plugins/oseol/data/lifecycle.json",
+      ".github/workflows/ci.yml",
+      ".github/ci-plan.json"
+    ]
+  }
+}

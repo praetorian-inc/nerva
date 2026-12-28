@@ -15,15 +15,12 @@
 package smbudp
 
 import (
-	"context"
-	"crypto/tls"
 	"fmt"
 	"net"
 	"time"
 
-	"github.com/quic-go/quic-go"
-
 	"github.com/praetorian-inc/nerva/pkg/plugins"
+	"github.com/praetorian-inc/nerva/pkg/plugins/quichandshake"
 )
 
 // SMB over QUIC detection plugin.
@@ -64,52 +61,34 @@ func (p *Plugin) Name() string {
 	return "smbudp"
 }
 
-// Run attempts a QUIC connection with ALPN "smb" to detect SMB over QUIC.
-//
-// The passed net.Conn is not used because quic-go manages its own UDP transport.
-// Instead, we dial directly using the target address.
 func (p *Plugin) Run(conn net.Conn, timeout time.Duration, target plugins.Target) (*plugins.Service, error) {
-	addr := target.Address.String()
-	if addr == "" {
+	if !target.Address.IsValid() {
 		return nil, nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-
-	tlsConf := &tls.Config{ //#nosec G402 -- InsecureSkipVerify required for scanning unknown hosts //nolint:gosec
-		NextProtos:         []string{alpnSMB},
-		InsecureSkipVerify: true,
-		MinVersion:         tls.VersionTLS13, // QUIC mandates TLS 1.3
-	}
-
-	quicConn, err := quic.DialAddr(ctx, addr, tlsConf, nil)
+	state, err := quichandshake.Handshake(target, timeout, []string{alpnSMB})
 	if err != nil {
-		// Connection failed -- either no QUIC, or QUIC is there but ALPN
-		// "smb" is not supported (e.g., it's HTTP/3 with ALPN "h3").
 		return nil, nil
 	}
-	defer quicConn.CloseWithError(0, "")
-
-	// Extract TLS state for metadata
-	tlsState := quicConn.ConnectionState().TLS
+	tlsState := state.TLS
 
 	metadata := plugins.ServiceSMBUDP{}
 
-	// Require explicit ALPN "smb" negotiation to avoid false positives
 	if tlsState.NegotiatedProtocol != alpnSMB {
 		return nil, nil
 	}
 
-	// Extract certificate information
 	if len(tlsState.PeerCertificates) > 0 {
 		cert := tlsState.PeerCertificates[0]
 		metadata.CertSubject = cert.Subject.String()
 		metadata.CertIssuer = cert.Issuer.String()
 	}
 
-	// Report supported QUIC versions from the connection
-	metadata.QUICVersions = []string{fmt.Sprintf("0x%08X", quicConn.ConnectionState().Version)}
+	metadata.QUICVersions = []string{fmt.Sprintf("0x%08X", state.Version)}
 
-	return plugins.CreateServiceFrom(target, metadata, true, "", plugins.UDP), nil
+	service := plugins.CreateServiceFrom(target, metadata, true, "", plugins.UDP)
+	if target.Misconfigs {
+		service.SecurityFindings = quichandshake.PQCFindings(target, timeout, tlsState)
+	}
+	return service, nil
 }

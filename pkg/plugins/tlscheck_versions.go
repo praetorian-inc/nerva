@@ -49,27 +49,36 @@ var offeredVersions = []uint16{
 	tls.VersionTLS11,
 }
 
-// ProbeTLSMisconfigs runs offered-version and weak-cipher probes on the same dialer.
 func ProbeTLSMisconfigs(dial func() (net.Conn, error), sni string) []SecurityFinding {
-	return mergeFindingsByID(ProbeOfferedTLSVersions(dial, sni), ProbeWeakCiphers(dial, sni))
+	versions, versionsHighest := probeOfferedTLSVersions(dial, sni)
+	ciphers, ciphersHighest := probeWeakCipherClasses(dial, sni)
+	findings := mergeFindingsByID(versions, ciphers)
+	return mergeFindingsByID(findings, keyExchangeFindings(nil, max(versionsHighest, ciphersHighest), dial, sni))
 }
 
-// ProbeOfferedTLSVersions dials via dial and sends a ClientHello whose
-// client_version is SSL 3.0, TLS 1.0, or TLS 1.1. A ServerHello is enough to
-// record that the version is offered, including mixed stacks that also speak
-// TLS 1.2. Probe errors emit nothing.
 func ProbeOfferedTLSVersions(dial func() (net.Conn, error), sni string) []SecurityFinding {
+	findings, _ := probeOfferedTLSVersions(dial, sni)
+	return findings
+}
+
+func probeOfferedTLSVersions(dial func() (net.Conn, error), sni string) ([]SecurityFinding, uint16) {
 	if dial == nil {
-		return nil
+		return nil, 0
 	}
 	deadline := time.Now().Add(weakCipherProbeTimeout)
 	seen := map[string]struct{}{}
 	var findings []SecurityFinding
+	var highest uint16
 	for _, ver := range offeredVersions {
 		if !time.Now().Before(deadline) {
 			break
 		}
-		f := probeOfferedVersion(dial, sni, ver, deadline)
+		selected, ok := probeOfferedVersion(dial, sni, ver, deadline)
+		if !ok {
+			continue
+		}
+		highest = max(highest, selected)
+		f := checkWeakTLSVersion(selected)
 		if f == nil {
 			continue
 		}
@@ -79,36 +88,32 @@ func ProbeOfferedTLSVersions(dial func() (net.Conn, error), sni string) []Securi
 		seen[f.ID] = struct{}{}
 		findings = append(findings, *f)
 	}
-	return findings
+	return findings, highest
 }
 
 func probeOfferedVersions(conn net.Conn) []SecurityFinding {
 	return ProbeOfferedTLSVersions(resolveRawDial(conn), resolveProbeSNI(conn))
 }
 
-func probeOfferedVersion(dial func() (net.Conn, error), sni string, clientVersion uint16, deadline time.Time) *SecurityFinding {
+func probeOfferedVersion(dial func() (net.Conn, error), sni string, clientVersion uint16, deadline time.Time) (uint16, bool) {
 	c, err := dial()
 	if err != nil {
-		return nil
+		return 0, false
 	}
 	defer c.Close()
 	_ = c.SetDeadline(deadline)
 	hello := buildVersionClientHello(clientVersion, sni)
 	if _, err := c.Write(hello); err != nil {
-		return nil
+		return 0, false
 	}
 	rec, err := readTLSRecord(c)
 	if err != nil || len(rec) < 6 {
-		return nil
+		return 0, false
 	}
 	if rec[0] != 0x16 {
-		return nil
+		return 0, false
 	}
-	selected, ok := selectedVersionFromHandshakeRecord(rec)
-	if !ok {
-		return nil
-	}
-	return checkWeakTLSVersion(selected)
+	return selectedVersionFromHandshakeRecord(rec)
 }
 
 func buildVersionClientHello(clientVersion uint16, sni string) []byte {

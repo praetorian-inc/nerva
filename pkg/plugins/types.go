@@ -1078,14 +1078,10 @@ func CreateHTTPServiceFrom(target Target, m Metadata, tls bool, version string, 
 type Target struct {
 	Address    netip.AddrPort
 	Host       string
-	Misconfigs bool // when true, plugins should populate SecurityFindings
-	Deep       bool // when true, plugins perform additional probes (e.g., admin path discovery)
-	// DialTCP, when non-nil, opens follow-up TCP connections through the scan
-	// engine (proxy-aware). Plugins that need a fresh socket MUST use this
-	// instead of net.DialTimeout. Nil means the caller did not provide an
-	// engine dialer; plugins may fall back to net.DialTimeout only for a
-	// concrete, non-unspecified address (unit tests).
-	DialTCP func(address string, timeout time.Duration) (net.Conn, error)
+	Misconfigs bool
+	Deep       bool
+	DialTCP    func(address string, timeout time.Duration) (net.Conn, error)
+	DialUDP    func(address string, timeout time.Duration) (net.Conn, error)
 }
 
 // FollowupTCP opens a fresh TCP connection through DialTCP when the scan
@@ -1095,6 +1091,13 @@ func (t Target) FollowupTCP(addr string, timeout time.Duration) (net.Conn, error
 		return t.DialTCP(addr, timeout)
 	}
 	return net.DialTimeout("tcp", addr, timeout)
+}
+
+func (t Target) FollowupUDP(addr string, timeout time.Duration) (net.Conn, error) {
+	if t.DialUDP != nil {
+		return t.DialUDP(addr, timeout)
+	}
+	return net.DialTimeout("udp", addr, timeout)
 }
 
 type Plugin interface {

@@ -19,10 +19,13 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/praetorian-inc/nerva/pkg/plugins"
 )
 
 // startMockSOCKS5UDPServer starts a minimal but *real* SOCKS5 server that
@@ -282,4 +285,35 @@ func TestDialSOCKS5UDP_RemoteAddrResolvesDomainTarget(t *testing.T) {
 	require.True(t, ok)
 	require.NotNil(t, remote.IP,
 		"RemoteAddr() must resolve a domain target to a real IP, not nil - tftp.go uses it as an actual destination address")
+}
+
+type followupUDPPlugin struct {
+	osEvidencePlugin
+	conn net.Conn
+}
+
+func (p *followupUDPPlugin) Run(_ net.Conn, timeout time.Duration, target plugins.Target) (*plugins.Service, error) {
+	conn, err := target.FollowupUDP("192.0.2.1:9", timeout)
+	p.conn = conn
+	return nil, err
+}
+
+func TestPluginRunner_FollowupUDPUsesEngineDial(t *testing.T) {
+	proxyAddr, cleanup := startMockSOCKS5UDPServer(t)
+	defer cleanup()
+
+	config := &Config{Proxy: "socks5://" + proxyAddr, DefaultTimeout: 2 * time.Second}
+	target := plugins.Target{Address: netip.MustParseAddrPort("0.0.0.0:443"), Host: "localhost"}
+	client, server := net.Pipe()
+	defer server.Close()
+	plugin := &followupUDPPlugin{osEvidencePlugin: osEvidencePlugin{plugins.UDP}}
+
+	_, err := simplePluginRunner(client, target, config, plugin)
+	require.NoError(t, err)
+	defer plugin.conn.Close()
+
+	relayed, ok := plugin.conn.(*socks5UDPConn)
+	require.True(t, ok, "follow-up UDP connection is %T, want *socks5UDPConn", plugin.conn)
+	require.Equal(t, "localhost", relayed.targetHost)
+	require.Equal(t, uint16(443), relayed.targetPort)
 }
