@@ -12,22 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-/*
-Package fingerprinters provides HTTP fingerprinting for GeoServer.
-
-# Detection Strategy
-
-GeoServer is an open-source geospatial data server. Detection uses
-the web admin interface at /geoserver/web/ which contains a distinctive
-HTML page with "GeoServer" in the title.
-
-A secondary active probe hits the OWS GetCapabilities endpoint which
-returns XML with a GeoServer-specific service identification block.
-
-# CPE
-
-cpe:2.3:a:osgeo:geoserver:{version}:*:*:*:*:*:*:*
-*/
 package fingerprinters
 
 import (
@@ -37,17 +21,19 @@ import (
 	"strings"
 )
 
-// GeoServerWebFingerprinter actively probes /geoserver/web/ for the
-// GeoServer admin interface.
 type GeoServerWebFingerprinter struct{}
 
-// GeoServerOWSFingerprinter actively probes the OWS GetCapabilities
-// endpoint for GeoServer-specific XML markers.
 type GeoServerOWSFingerprinter struct{}
 
-var geoserverTitleRegex = regexp.MustCompile(`(?i)<title>[^<]*GeoServer[^<]*</title>`)
+// Case-sensitive title match prevents path-reflection false positives
+// since the probe path /geoserver/web/ is lowercase.
+var geoserverTitleRegex = regexp.MustCompile(`<title>[^<]*GeoServer[^<]*</title>`)
 
-var geoserverVersionRegex = regexp.MustCompile(`(?i)GeoServer\s+(\d+\.\d+(?:\.\d+)?)`)
+// Matches the real GeoServer admin page footer: "running version <strong>2.27.0</strong>"
+var geoserverVersionStrongRegex = regexp.MustCompile(`running version\s*<strong>(\d+\.\d+(?:\.\d+)?)</strong>`)
+
+// Fallback version extraction from XML or other contexts.
+var geoserverVersionRegex = regexp.MustCompile(`GeoServer\s+(\d+\.\d+(?:\.\d+)?)`)
 
 var geoserverCPEVersionRegex = regexp.MustCompile(`^\d+\.\d+(?:\.\d+)?$`)
 
@@ -66,15 +52,19 @@ func buildGeoServerCPE(version string) string {
 // ── GeoServerWebFingerprinter ────────────────────────────────────────────────
 
 func (f *GeoServerWebFingerprinter) Name() string {
-	return "geoserver-web"
+	return "geoserver_web"
 }
 
 func (f *GeoServerWebFingerprinter) ProbeEndpoint() string {
 	return "/geoserver/web/"
 }
 
+func (f *GeoServerWebFingerprinter) ProbeAccept() string {
+	return "text/html"
+}
+
 func (f *GeoServerWebFingerprinter) Match(resp *http.Response) bool {
-	if resp.StatusCode < 200 || resp.StatusCode > 499 {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return false
 	}
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
@@ -82,24 +72,45 @@ func (f *GeoServerWebFingerprinter) Match(resp *http.Response) bool {
 }
 
 func (f *GeoServerWebFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
-	if resp.StatusCode < 200 || resp.StatusCode > 499 {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, nil
 	}
-	if len(body) == 0 || len(body) > 2*1024*1024 {
+	if len(body) == 0 {
 		return nil, nil
+	}
+	if len(body) > 2*1024*1024 {
+		body = body[:2*1024*1024]
 	}
 
+	bodyStr := string(body)
+
+	// Require case-sensitive "GeoServer" in <title> (probe path is lowercase,
+	// so reflected 404 pages won't match).
 	if !geoserverTitleRegex.Match(body) {
 		return nil, nil
 	}
 
+	// Require a secondary GeoServer-specific marker to avoid false positives
+	// from pages that happen to have "GeoServer" in the title.
+	hasWicket := strings.Contains(bodyStr, "org.apache.wicket") ||
+		strings.Contains(bodyStr, "wicket:id=")
+	hasGeoServerFooter := strings.Contains(bodyStr, "running version")
+	hasGeoServerClass := strings.Contains(bodyStr, "GeoServerApplication") ||
+		strings.Contains(bodyStr, "geoserver-web")
+	if !hasWicket && !hasGeoServerFooter && !hasGeoServerClass {
+		return nil, nil
+	}
+
+	// Try the real GeoServer footer pattern first.
 	version := ""
-	if m := geoserverVersionRegex.FindSubmatch(body); m != nil {
-		version = string(m[1])
+	if m := geoserverVersionStrongRegex.FindStringSubmatch(bodyStr); m != nil {
+		version = m[1]
+	} else if m := geoserverVersionRegex.FindStringSubmatch(bodyStr); m != nil {
+		version = m[1]
 	}
 
 	return &FingerprintResult{
-		Technology: "geoserver",
+		Technology: "geoserver_web",
 		Version:    version,
 		CPEs:       []string{buildGeoServerCPE(version)},
 		Metadata: map[string]any{
@@ -111,11 +122,15 @@ func (f *GeoServerWebFingerprinter) Fingerprint(resp *http.Response, body []byte
 // ── GeoServerOWSFingerprinter ────────────────────────────────────────────────
 
 func (f *GeoServerOWSFingerprinter) Name() string {
-	return "geoserver-ows"
+	return "geoserver_ows"
 }
 
 func (f *GeoServerOWSFingerprinter) ProbeEndpoint() string {
 	return "/geoserver/ows?service=WMS&version=1.1.1&request=GetCapabilities"
+}
+
+func (f *GeoServerOWSFingerprinter) ProbeAccept() string {
+	return "application/xml, text/xml"
 }
 
 func (f *GeoServerOWSFingerprinter) Match(resp *http.Response) bool {
@@ -123,15 +138,18 @@ func (f *GeoServerOWSFingerprinter) Match(resp *http.Response) bool {
 		return false
 	}
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
-	return strings.Contains(ct, "xml") || strings.Contains(ct, "text/xml") || strings.Contains(ct, "application/vnd.ogc")
+	return strings.Contains(ct, "xml") || strings.Contains(ct, "application/vnd.ogc")
 }
 
 func (f *GeoServerOWSFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, nil
 	}
-	if len(body) == 0 || len(body) > 4*1024*1024 {
+	if len(body) == 0 {
 		return nil, nil
+	}
+	if len(body) > 4*1024*1024 {
+		body = body[:4*1024*1024]
 	}
 
 	bodyStr := string(body)
@@ -139,7 +157,6 @@ func (f *GeoServerOWSFingerprinter) Fingerprint(resp *http.Response, body []byte
 		return nil, nil
 	}
 
-	// Look for GeoServer in the Title or Abstract elements of WMS capabilities.
 	if !strings.Contains(bodyStr, "WMS_Capabilities") && !strings.Contains(bodyStr, "WMT_MS_Capabilities") {
 		return nil, nil
 	}
@@ -150,7 +167,7 @@ func (f *GeoServerOWSFingerprinter) Fingerprint(resp *http.Response, body []byte
 	}
 
 	return &FingerprintResult{
-		Technology: "geoserver",
+		Technology: "geoserver_ows",
 		Version:    version,
 		CPEs:       []string{buildGeoServerCPE(version)},
 		Metadata: map[string]any{

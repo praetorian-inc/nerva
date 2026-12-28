@@ -21,8 +21,8 @@ import (
 
 func TestGeoServerWebFingerprinter_Name(t *testing.T) {
 	fp := &GeoServerWebFingerprinter{}
-	if got := fp.Name(); got != "geoserver-web" {
-		t.Errorf("Name() = %q, want %q", got, "geoserver-web")
+	if got := fp.Name(); got != "geoserver_web" {
+		t.Errorf("Name() = %q, want %q", got, "geoserver_web")
 	}
 }
 
@@ -30,6 +30,13 @@ func TestGeoServerWebFingerprinter_ProbeEndpoint(t *testing.T) {
 	fp := &GeoServerWebFingerprinter{}
 	if got := fp.ProbeEndpoint(); got != "/geoserver/web/" {
 		t.Errorf("ProbeEndpoint() = %q, want %q", got, "/geoserver/web/")
+	}
+}
+
+func TestGeoServerWebFingerprinter_ProbeAccept(t *testing.T) {
+	fp := &GeoServerWebFingerprinter{}
+	if got := fp.ProbeAccept(); got != "text/html" {
+		t.Errorf("ProbeAccept() = %q, want %q", got, "text/html")
 	}
 }
 
@@ -42,7 +49,8 @@ func TestGeoServerWebFingerprinter_Match(t *testing.T) {
 	}{
 		{"200 text/html", 200, "text/html", true},
 		{"200 text/html; charset=utf-8", 200, "text/html; charset=utf-8", true},
-		{"302 text/html", 302, "text/html", true},
+		{"302 text/html rejected (not 2xx)", 302, "text/html", false},
+		{"404 text/html rejected", 404, "text/html", false},
 		{"200 application/json", 200, "application/json", false},
 		{"500 text/html", 500, "text/html", false},
 		{"200 no content-type", 200, "", false},
@@ -66,11 +74,15 @@ func TestGeoServerWebFingerprinter_Match(t *testing.T) {
 }
 
 func TestGeoServerWebFingerprinter_Fingerprint_WithVersion(t *testing.T) {
+	// Uses the real GeoServer footer pattern with <strong> version tag
+	// and Wicket markers for secondary confirmation.
 	body := `<!DOCTYPE html>
 <html>
 <head><title>GeoServer: Welcome</title></head>
 <body>
-<span>GeoServer 2.23.1</span>
+<div wicket:id="header">
+<span>This GeoServer instance is running version <strong>2.23.1</strong></span>
+</div>
 </body>
 </html>`
 
@@ -88,8 +100,8 @@ func TestGeoServerWebFingerprinter_Fingerprint_WithVersion(t *testing.T) {
 	if result == nil {
 		t.Fatal("Fingerprint() returned nil, want result")
 	}
-	if result.Technology != "geoserver" {
-		t.Errorf("Technology = %q, want %q", result.Technology, "geoserver")
+	if result.Technology != "geoserver_web" {
+		t.Errorf("Technology = %q, want %q", result.Technology, "geoserver_web")
 	}
 	if result.Version != "2.23.1" {
 		t.Errorf("Version = %q, want %q", result.Version, "2.23.1")
@@ -97,13 +109,16 @@ func TestGeoServerWebFingerprinter_Fingerprint_WithVersion(t *testing.T) {
 	if len(result.CPEs) != 1 || result.CPEs[0] != "cpe:2.3:a:osgeo:geoserver:2.23.1:*:*:*:*:*:*:*" {
 		t.Errorf("CPEs = %v, want [cpe:2.3:a:osgeo:geoserver:2.23.1:*:*:*:*:*:*:*]", result.CPEs)
 	}
+	if result.Metadata["detection_method"] != "web_admin" {
+		t.Errorf("detection_method = %v, want web_admin", result.Metadata["detection_method"])
+	}
 }
 
 func TestGeoServerWebFingerprinter_Fingerprint_NoVersion(t *testing.T) {
 	body := `<!DOCTYPE html>
 <html>
 <head><title>GeoServer: Welcome</title></head>
-<body>Welcome to GeoServer</body>
+<body><div wicket:id="main">Welcome to GeoServer</div></body>
 </html>`
 
 	fp := &GeoServerWebFingerprinter{}
@@ -145,6 +160,14 @@ func TestGeoServerWebFingerprinter_Fingerprint_NotGeoServer(t *testing.T) {
 			"Empty body",
 			``,
 		},
+		{
+			"Reflected probe path in 404 (lowercase geoserver)",
+			`<html><head><title>404 Not Found - /geoserver/web/</title></head><body>Not Found</body></html>`,
+		},
+		{
+			"GeoServer in title but no secondary markers",
+			`<html><head><title>GeoServer: Welcome</title></head><body>Some page</body></html>`,
+		},
 	}
 
 	for _, tt := range tests {
@@ -169,8 +192,8 @@ func TestGeoServerWebFingerprinter_Fingerprint_NotGeoServer(t *testing.T) {
 
 func TestGeoServerOWSFingerprinter_Name(t *testing.T) {
 	fp := &GeoServerOWSFingerprinter{}
-	if got := fp.Name(); got != "geoserver-ows" {
-		t.Errorf("Name() = %q, want %q", got, "geoserver-ows")
+	if got := fp.Name(); got != "geoserver_ows" {
+		t.Errorf("Name() = %q, want %q", got, "geoserver_ows")
 	}
 }
 
@@ -179,6 +202,13 @@ func TestGeoServerOWSFingerprinter_ProbeEndpoint(t *testing.T) {
 	want := "/geoserver/ows?service=WMS&version=1.1.1&request=GetCapabilities"
 	if got := fp.ProbeEndpoint(); got != want {
 		t.Errorf("ProbeEndpoint() = %q, want %q", got, want)
+	}
+}
+
+func TestGeoServerOWSFingerprinter_ProbeAccept(t *testing.T) {
+	fp := &GeoServerOWSFingerprinter{}
+	if got := fp.ProbeAccept(); got != "application/xml, text/xml" {
+		t.Errorf("ProbeAccept() = %q, want %q", got, "application/xml, text/xml")
 	}
 }
 
@@ -237,11 +267,14 @@ func TestGeoServerOWSFingerprinter_Fingerprint_WMS(t *testing.T) {
 	if result == nil {
 		t.Fatal("Fingerprint() returned nil, want result")
 	}
-	if result.Technology != "geoserver" {
-		t.Errorf("Technology = %q, want %q", result.Technology, "geoserver")
+	if result.Technology != "geoserver_ows" {
+		t.Errorf("Technology = %q, want %q", result.Technology, "geoserver_ows")
 	}
 	if result.Version != "2.23.1" {
 		t.Errorf("Version = %q, want %q", result.Version, "2.23.1")
+	}
+	if result.Metadata["detection_method"] != "ows_capabilities" {
+		t.Errorf("detection_method = %v, want ows_capabilities", result.Metadata["detection_method"])
 	}
 }
 
@@ -267,8 +300,8 @@ func TestGeoServerOWSFingerprinter_Fingerprint_WMS_Capabilities(t *testing.T) {
 	if result == nil {
 		t.Fatal("Fingerprint() returned nil, want result")
 	}
-	if result.Technology != "geoserver" {
-		t.Errorf("Technology = %q, want %q", result.Technology, "geoserver")
+	if result.Technology != "geoserver_ows" {
+		t.Errorf("Technology = %q, want %q", result.Technology, "geoserver_ows")
 	}
 }
 
