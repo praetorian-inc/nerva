@@ -429,6 +429,14 @@ func TestGoExpvarFingerprinter_Fingerprint_NoMatch(t *testing.T) {
 			name: "JSON array",
 			body: []byte(`[1, 2, 3]`),
 		},
+		{
+			name: "memstats and cmdline are null",
+			body: []byte(`{"memstats": null, "cmdline": null}`),
+		},
+		{
+			name: "memstats is null and no cmdline",
+			body: []byte(`{"memstats": null, "other": "value"}`),
+		},
 	}
 
 	for _, tt := range tests {
@@ -506,16 +514,33 @@ func TestGoNetTraceFingerprinter_Match(t *testing.T) {
 }
 
 func TestGoNetTraceFingerprinter_Fingerprint_WithFamilies(t *testing.T) {
+	// Real x/net/trace HTML structure from golang.org/x/net/trace.Render
 	body := []byte(`<html>
-<head>
-<title>/debug/requests</title>
-</head>
-<body>
+	<head>
+	<title>/debug/requests</title>
+	<style type="text/css">
+		table#tr-status td.family { padding-right: 2em; }
+	</style>
+	</head>
+	<body>
 <h1>/debug/requests</h1>
-<table>
-<tr><td><a href="/debug/requests?fam=grpc.Recv">grpc.Recv</a></td><td>0</td><td>5</td></tr>
-<tr><td><a href="/debug/requests?fam=grpc.Send">grpc.Send</a></td><td>0</td><td>3</td></tr>
-<tr><td><a href="/debug/requests?fam=http.Handler">http.Handler</a></td><td>2</td><td>10</td></tr>
+<table id="tr-status">
+	<tr>
+		<td class="family">grpc.Recv</td>
+		<td class="active">
+			<a href="?fam=grpc.Recv&b=-1">[3 active]</a>
+		</td>
+	</tr>
+	<tr>
+		<td class="family">grpc.Send</td>
+		<td class="active empty">[0 active]</td>
+	</tr>
+	<tr>
+		<td class="family">http.Handler</td>
+		<td class="active">
+			<a href="?fam=http.Handler&b=-1">[2 active]</a>
+		</td>
+	</tr>
 </table>
 </body>
 </html>`)
@@ -544,6 +569,40 @@ func TestGoNetTraceFingerprinter_Fingerprint_WithFamilies(t *testing.T) {
 	assert.Contains(t, families, "http.Handler")
 }
 
+func TestGoNetTraceFingerprinter_Fingerprint_IdleServer(t *testing.T) {
+	// Real x/net/trace page with no recorded traces — should still detect.
+	body := []byte(`<html>
+	<head>
+	<title>/debug/requests</title>
+	<style type="text/css">
+		table#tr-status td.family { padding-right: 2em; }
+	</style>
+	</head>
+	<body>
+<h1>/debug/requests</h1>
+<table id="tr-status">
+</table>
+</body>
+</html>`)
+
+	fp := &GoNetTraceFingerprinter{}
+	header := http.Header{}
+	header.Set("Content-Type", "text/html")
+	resp := &http.Response{
+		StatusCode: 200,
+		Header:     header,
+		Body:       io.NopCloser(bytes.NewReader(body)),
+	}
+
+	result, err := fp.Fingerprint(resp, body)
+
+	require.NoError(t, err)
+	require.NotNil(t, result, "idle x/net/trace server should still be detected")
+	assert.Equal(t, "go_nettrace", result.Technology)
+	families := result.Metadata["trace_families"].([]string)
+	assert.Empty(t, families)
+}
+
 func TestGoNetTraceFingerprinter_Fingerprint_NoMatch(t *testing.T) {
 	tests := []struct {
 		name string
@@ -554,8 +613,12 @@ func TestGoNetTraceFingerprinter_Fingerprint_NoMatch(t *testing.T) {
 			body: []byte(`<html><body><h1>Welcome</h1></body></html>`),
 		},
 		{
-			name: "has title but no families",
+			name: "has title but no tr-status table",
 			body: []byte(`<html><head><title>/debug/requests</title></head><body></body></html>`),
+		},
+		{
+			name: "has table but wrong title",
+			body: []byte(`<html><head><title>Admin</title></head><body><table id="tr-status"></table></body></html>`),
 		},
 		{
 			name: "empty body",
@@ -584,10 +647,9 @@ func TestGoNetTraceFingerprinter_Fingerprint_NoMatch(t *testing.T) {
 
 func TestGoNetTraceFingerprinter_Fingerprint_DedupesFamilies(t *testing.T) {
 	body := []byte(`<html><head><title>/debug/requests</title></head><body>
-/debug/requests
-<table>
-<tr><td><a href="/debug/requests?fam=http.Handler">http.Handler</a></td></tr>
-<tr><td><a href="/debug/requests?fam=http.Handler">http.Handler</a></td></tr>
+<table id="tr-status">
+<tr><td class="family">http.Handler</td></tr>
+<tr><td class="family">http.Handler</td></tr>
 </table>
 </body></html>`)
 

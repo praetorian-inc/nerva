@@ -61,8 +61,12 @@ type GoExpvarFingerprinter struct{}
 type GoNetTraceFingerprinter struct{}
 
 // netTraceFamilyRegex extracts trace family names from the /debug/requests HTML.
-// Go's x/net/trace renders rows like: <tr><td><a href="...">family.name</a>
-var netTraceFamilyRegex = regexp.MustCompile(`<a href="/debug/requests\?fam=([^"&]+)`)
+// Real x/net/trace renders: <td class="family">familyName</td>
+var netTraceFamilyRegex = regexp.MustCompile(`<td class="family">([^<]+)</td>`)
+
+// maxMetadataEntries caps the number of entries stored in metadata lists
+// to prevent attacker-controlled responses from inflating scan output.
+const maxMetadataEntries = 100
 
 func init() {
 	Register(&GoPprofFingerprinter{})
@@ -175,22 +179,31 @@ func (f *GoExpvarFingerprinter) Fingerprint(resp *http.Response, body []byte) (*
 		return nil, nil
 	}
 
-	_, hasMemstats := vars["memstats"]
-	_, hasCmdline := vars["cmdline"]
+	memstatsRaw, hasMemstats := vars["memstats"]
+	cmdlineRaw, hasCmdline := vars["cmdline"]
 
 	// Require at least one Go-specific key to avoid matching arbitrary JSON endpoints.
-	if !hasMemstats && !hasCmdline {
+	// Also verify the values are not null — a JSON doc with {"memstats": null} is not expvar.
+	memstatsValid := hasMemstats && len(memstatsRaw) > 0 && string(memstatsRaw) != "null"
+	cmdlineValid := hasCmdline && len(cmdlineRaw) > 0 && string(cmdlineRaw) != "null"
+	if !memstatsValid && !cmdlineValid {
 		return nil, nil
 	}
 
 	metadata := map[string]any{
-		"has_memstats": hasMemstats,
-		"has_cmdline":  hasCmdline,
+		"has_memstats": memstatsValid,
+		"has_cmdline":  cmdlineValid,
 	}
 
 	exposedVars := make([]string, 0, len(vars))
 	for k := range vars {
-		exposedVars = append(exposedVars, k)
+		sanitized := sanitizeHTTPHeaderValue(k)
+		if sanitized != "" {
+			exposedVars = append(exposedVars, sanitized)
+		}
+		if len(exposedVars) >= maxMetadataEntries {
+			break
+		}
 	}
 	sort.Strings(exposedVars)
 	metadata["exposed_vars"] = exposedVars
@@ -219,23 +232,30 @@ func (f *GoNetTraceFingerprinter) Match(resp *http.Response) bool {
 func (f *GoNetTraceFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
 	bodyStr := string(body)
 
-	// Go's x/net/trace serves a page titled "/debug/requests".
-	if !strings.Contains(bodyStr, "/debug/requests") {
+	// Go's x/net/trace serves a page with <title>/debug/requests</title>
+	// and a status table with id="tr-status". Both are distinctive markers.
+	hasTitle := strings.Contains(bodyStr, "<title>/debug/requests</title>")
+	hasTable := strings.Contains(bodyStr, `id="tr-status"`)
+	if !hasTitle || !hasTable {
 		return nil, nil
 	}
 
-	// Extract trace families from links.
+	// Extract trace families from <td class="family">familyName</td>.
+	// An idle server with no recorded traces has zero families — still a valid detection.
 	matches := netTraceFamilyRegex.FindAllStringSubmatch(bodyStr, -1)
-	if len(matches) == 0 {
-		return nil, nil
-	}
 
 	families := make([]string, 0, len(matches))
 	seen := make(map[string]bool)
 	for _, match := range matches {
-		if len(match) == 2 && !seen[match[1]] {
-			families = append(families, match[1])
-			seen[match[1]] = true
+		if len(match) == 2 {
+			sanitized := sanitizeHTTPHeaderValue(strings.TrimSpace(match[1]))
+			if sanitized != "" && !seen[sanitized] {
+				families = append(families, sanitized)
+				seen[sanitized] = true
+			}
+			if len(families) >= maxMetadataEntries {
+				break
+			}
 		}
 	}
 
