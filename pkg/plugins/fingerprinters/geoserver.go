@@ -37,10 +37,11 @@ var geoserverVersionRegex = regexp.MustCompile(`GeoServer\s+(\d+\.\d+(?:\.\d+)?)
 
 var geoserverCPEVersionRegex = regexp.MustCompile(`^\d+\.\d+(?:\.\d+)?$`)
 
-// Requires "GeoServer" inside a WMS <Title> element. The <Abstract> is
-// operator-controlled and may mention GeoServer without the server
-// actually being GeoServer.
-var geoserverOWSServiceRegex = regexp.MustCompile(`(?i)<Title>[^<]*GeoServer[^<]*</Title>`)
+// Matches the <Service>...</Service> block in OGC capabilities XML.
+var geoserverServiceBlockRegex = regexp.MustCompile(`(?is)<Service>.*?</Service>`)
+
+// Matches "GeoServer" inside a <Title> element within the Service block.
+var geoserverServiceTitleRegex = regexp.MustCompile(`(?i)<Title>[^<]*GeoServer[^<]*</Title>`)
 
 func init() {
 	Register(&GeoServerWebFingerprinter{})
@@ -163,14 +164,18 @@ func (f *GeoServerOWSFingerprinter) Fingerprint(resp *http.Response, body []byte
 		return nil, nil
 	}
 
-	// Require "GeoServer" inside a <Title> or <Abstract> element to avoid
-	// false positives from operator metadata that merely mentions GeoServer.
-	if !geoserverOWSServiceRegex.MatchString(bodyStr) {
+	// Extract the <Service> block and require "GeoServer" in its <Title>.
+	// Layer <Title> elements can contain operator text like "GeoServer migration basemap"
+	// which would cause false positives if we searched the whole document.
+	serviceBlock := geoserverServiceBlockRegex.FindString(bodyStr)
+	if serviceBlock == "" || !geoserverServiceTitleRegex.MatchString(serviceBlock) {
 		return nil, nil
 	}
 
+	// Extract version from the Service block only to avoid picking up
+	// version-like strings from layer metadata.
 	version := ""
-	if m := geoserverVersionRegex.FindStringSubmatch(bodyStr); m != nil {
+	if m := geoserverVersionRegex.FindStringSubmatch(serviceBlock); m != nil {
 		version = m[1]
 	}
 

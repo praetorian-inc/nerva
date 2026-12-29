@@ -350,6 +350,10 @@ func TestGeoServerOWSFingerprinter_Fingerprint_NotGeoServer(t *testing.T) {
 			`<?xml version="1.0"?><WMS_Capabilities><Service><Title>Our Corporate WMS</Title><Abstract>Migrated from GeoServer 2.23.1</Abstract></Service></WMS_Capabilities>`,
 		},
 		{
+			"GeoServer in layer Title only",
+			`<?xml version="1.0"?><WMS_Capabilities><Service><Title>Corporate WMS</Title></Service><Capability><Layer><Title>GeoServer migration basemap</Title></Layer></Capability></WMS_Capabilities>`,
+		},
+		{
 			"Empty",
 			``,
 		},
