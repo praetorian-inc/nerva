@@ -24,13 +24,16 @@ import (
 	wappalyzer "github.com/projectdiscovery/wappalyzergo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/praetorian-inc/nerva/pkg/plugins"
 )
 
 // TestFingerprint_NodeJSVersionCPE drives fingerprint() with the real
 // wappalyzergo and the real fingerprinter registry, including the active probe
 // phase (LAB-9094 AC3). The server looks like an Express app: wappalyzer
 // implies an unversioned Node.js from X-Powered-By, and /metrics, when served,
-// carries the runtime version.
+// carries the runtime version. It also poses as an open Jenkins, so that there
+// is a non-Node.js technology and finding to prove the AC1 checks see results.
 func TestFingerprint_NodeJSVersionCPE(t *testing.T) {
 	const metrics = "# HELP nodejs_version_info Node.js version info.\n" +
 		"# TYPE nodejs_version_info gauge\n" +
@@ -39,14 +42,20 @@ func TestFingerprint_NodeJSVersionCPE(t *testing.T) {
 	wappalyzerClient, err := wappalyzer.New()
 	require.NoError(t, err)
 
-	scan := func(t *testing.T, serveMetrics bool) []string {
+	// misconfigs is on so that the findings returned are the ones a
+	// misconfiguration scan would report.
+	scan := func(t *testing.T, serveMetrics bool) ([]string, []fingerprintedTech, []plugins.SecurityFinding) {
 		t.Helper()
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case r.URL.Path == "/":
 				w.Header().Set("X-Powered-By", "Express")
+				w.Header().Set("X-Jenkins", "2.440.3")
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
 				_, _ = io.WriteString(w, "<!DOCTYPE html><html><head><title>app</title></head><body>ok</body></html>")
+			case r.URL.Path == "/script":
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				_, _ = io.WriteString(w, `<textarea name="script"></textarea>`)
 			case r.URL.Path == "/metrics" && serveMetrics:
 				w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 				_, _ = io.WriteString(w, metrics)
@@ -60,9 +69,9 @@ func TestFingerprint_NodeJSVersionCPE(t *testing.T) {
 		require.NoError(t, err)
 		defer resp.Body.Close()
 
-		_, cpes, _, _, _, _, _, err := fingerprint(resp, wappalyzerClient, server.Client(), server.URL, "", false)
+		_, cpes, _, techs, findings, _, _, err := fingerprint(resp, wappalyzerClient, server.Client(), server.URL, "", true)
 		require.NoError(t, err)
-		return cpes
+		return cpes, techs, findings
 	}
 
 	// Other active fingerprinters also probe the server, so assertions are
@@ -82,8 +91,33 @@ func TestFingerprint_NodeJSVersionCPE(t *testing.T) {
 		expressCPE    = "cpe:2.3:a:expressjs:express:*:*:*:*:*:*:*:*"
 	)
 
-	baseline := scan(t, false)
-	versioned := scan(t, true)
+	baseline, _, _ := scan(t, false)
+	versioned, techs, findings := scan(t, true)
+
+	// Run turns every fingerprintedTech into anonymous access plus an
+	// "<tech>-anon-access" finding, so Node.js must not be among them.
+	t.Run("detection via /metrics raises no finding or anonymous access", func(t *testing.T) {
+		require.Contains(t, versioned, testNodeVersionedCPE, "Node.js must have been detected via /metrics")
+
+		// Positive controls: without them both loops below pass on empty slices.
+		var techNames, findingIDs []string
+		for _, tech := range techs {
+			techNames = append(techNames, tech.name)
+		}
+		for _, finding := range findings {
+			findingIDs = append(findingIDs, finding.ID)
+		}
+		require.Contains(t, techNames, "jenkins:2.440.3")
+		require.Contains(t, findingIDs, "jenkins-script-console")
+
+		for _, tech := range techs {
+			assert.NotContains(t, strings.ToLower(tech.name), "node", "AC1: %q would set AnonymousAccess", tech.name)
+		}
+		for _, finding := range findings {
+			attributed := strings.ToLower(finding.ID + " " + finding.Description + " " + finding.Evidence)
+			assert.NotContains(t, attributed, "node", "AC1: no Node.js finding may be emitted: %+v", finding)
+		}
+	})
 
 	t.Run("without /metrics the wildcard is kept", func(t *testing.T) {
 		assert.Equal(t, []string{testNodeWildcardCPE}, withPrefix(baseline, nodePrefix))

@@ -35,9 +35,38 @@ plugin issues exactly one request, GET /json/version, and reads the
 	}
 
 Detection requires all three of: HTTP 200, a "Browser" value with a
-case-insensitive "node.js/" prefix, and a non-empty "Protocol-Version".
-Every TCP plugin is offered every open port once the port-priority phase is
-past, so a looser marker would mis-attribute unrelated JSON services.
+case-insensitive "node.js/" prefix, and a "Protocol-Version" matching
+inspectorProtocolVersionRe - a dotted pair of 1-4 digit numbers, not merely
+any non-empty string (see that regex below).
+
+# Where This Plugin Actually Runs (9229 Only)
+
+The strict conjunctive marker matters because of where the plugin runs, which
+is not what a reading of the plugin interface alone suggests.
+
+Port 9229 is NOT in commonHTTPPorts (services/http/http.go), so HTTPPlugin
+does not claim 9229 in the port-priority phase. Measured by asking every
+registered plugin directly - all 238 of them across TCP, TCPTLS, UDP and
+SCTP - this plugin is the SOLE claimant of PortPriority(9229), so it runs
+first there. That is exactly where the marker earns its keep: it is what
+separates a real Node inspector from Chrome DevTools or any other JSON
+service bound to 9229, whether by accident or deliberately (LAB-9094 AC4).
+
+Off 9229 the plugin is effectively unreachable. Every TCP plugin is literally
+offered every open port in the fallback pass - that loop applies no port test
+(pkg/scan/simple_scan.go) - but it is ordered by Priority() ASCENDING and
+returns on the first non-nil service. HTTPPlugin.Priority() is 0 against this
+plugin's 100, and HTTPPlugin.Run returns a service for ANY HTTP response (its
+only nil result is a request-construction failure). So on any non-9229
+HTTP-speaking port, HTTPPlugin claims the target before nodeinspector is
+reached. Offered is not the same as reached.
+
+LIMITATION, stated plainly: an inspector on a non-default port is not
+detected at all. The common case is still covered, because
+"node --inspect=0.0.0.0" defaults to port 9229. Fixing this for real would
+mean giving this plugin a negative Priority so it runs ahead of HTTPPlugin on
+every port - a tree-wide lever well outside LAB-9094's scope. Do not change
+PortPriority or Priority here expecting to widen coverage.
 
 # Host Header / DNS Rebinding Guard
 
@@ -46,9 +75,13 @@ answers 400 Bad Request and closes the socket. Only an IP literal or the
 exact name "localhost" is accepted. The probe URL is therefore built from
 conn.RemoteAddr() (an "IP:port" string) and the request's Host field is
 never assigned, so Go derives an IP-literal Host from the URL. Do not
-"fix" this by copying the scan target's hostname onto the request the way
-docker.go and milvus_metrics.go do - that reintroduces the 400 and the
-detection silently disappears for any named target.
+"fix" this by copying the scan target's hostname onto the request - that
+reintroduces the 400 and the detection silently disappears for any named
+target. Two plugins in the tree do send the target hostname: milvus_metrics.go
+assigns "req.Host = target.Host" on an http.Request, while docker.go builds
+no http.Request at all and formats the Host header into a hand-written
+request string. Same practice, two different mechanisms - do not go looking
+for "req.Host" in docker.go.
 
 # What We Do NOT Do
 
@@ -98,53 +131,16 @@ const NODEINSPECTOR = plugins.ProtoNodeInspector
 // fixed two-field JSON document under 200 bytes. A tighter bound was
 // considered and rejected. It would buy no safety, because both values that
 // can reach the scan payload are already bounded independently
-// (nodeVersionMaxLen for the version, inspectorProtocolVersionRe for the
-// protocol revision), and a tighter cap would silently convert an oversized
-// response from "detected" to "not detected". This cap bounds the transient
-// read allocation, nothing more.
+// (plugins.NodeJSVersionMaxLen for the version, inspectorProtocolVersionRe
+// for the protocol revision), and a tighter cap would silently convert an
+// oversized response from "detected" to "not detected". This cap bounds the
+// transient read allocation, nothing more.
 const maxResponseSize = int64(10 * 1024 * 1024)
-
-// nodeVersionMaxLen bounds the version candidate before any regex runs. The
-// longest real Node.js version string is a nightly tag at ~34 bytes.
-const nodeVersionMaxLen = 48
 
 // browserPrefix is the case-insensitive marker that identifies the Browser
 // field of a Node.js inspector as opposed to a Chrome DevTools endpoint,
 // which reports "Chrome/127.0.0.0" (LAB-9094 AC4).
 const browserPrefix = "node.js/"
-
-// nodeVersionRe validates a Node.js runtime version for CPE safety.
-//
-// Each component is a bounded run of digits with no leading zero, so
-// "024.24.0" and an unbounded digit run are both rejected; the optional
-// pre-release suffix allows only [0-9A-Za-z.-], so "_" cannot appear. The
-// "-" sits last in the class so it is a literal, not a range.
-//
-// The suffix class must include "-": nodejs.org's v8-canary dist index
-// currently lists builds such as 28.0.0-v8-canary20261222824905bca7, whose
-// suffix contains interior hyphens. Without "-" every canary build is
-// rejected.
-//
-// Versions known to pass: 0.10.48, 23.0.0-pre, 22.0.0-rc.1,
-// 23.0.0-nightly20240501abcdef1234 and 28.0.0-v8-canary20261222824905bca7.
-// Versions deliberately rejected: anything with a leading zero component, a
-// component over three digits, a suffix over 32 bytes, or any character
-// outside the classes above.
-//
-// The whole grammar stays a strict subset of cpeVersionToken
-// (^[A-Za-z0-9._-]+$) in pkg/plugins/services/http/http.go, so CPE safety is
-// unaffected by the "-".
-//
-// Go's regexp is RE2: "$" means end of text, not end of line, so a trailing
-// newline is rejected. Do not add (?m).
-//
-// There are three copies of this grammar and they MUST change together, or
-// detection silently regresses for whichever build shapes only some of them
-// accept: nodejsVersionRegex in pkg/plugins/fingerprinters/nodejs_metrics.go
-// and the embedded CPE grammar in nodejsVersionedCPERe in
-// pkg/plugins/services/http/http.go (LAB-9094).
-var nodeVersionRe = regexp.MustCompile(
-	`^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})(-[0-9A-Za-z.-]{1,32})?$`)
 
 // inspectorProtocolVersionRe validates the inspector wire protocol revision
 // ("1.1" as measured). Anything else is dropped from the payload.
@@ -167,30 +163,6 @@ func init() {
 	plugins.RegisterPlugin(&NodeInspectorPlugin{})
 }
 
-// normalizeNodeVersion strips one optional leading "v" from a raw version
-// candidate and returns it only if it is a safe, well-formed Node.js
-// version. It returns "" for anything else, which callers render as a
-// wildcard CPE version.
-//
-// The length check runs first and deliberately so: the candidate is
-// attacker-controlled and may be megabytes long, and neither ContainsAny
-// nor the regex should ever see it.
-func normalizeNodeVersion(raw string) string {
-	version := strings.TrimPrefix(raw, "v")
-	if len(version) > nodeVersionMaxLen {
-		return ""
-	}
-	// Redundant with the anchored regex below, but kept as the explicit CPE
-	// metacharacter guard used elsewhere in the tree (fingerprinters/tgi.go).
-	if strings.ContainsAny(version, `:*?\`) {
-		return ""
-	}
-	if !nodeVersionRe.MatchString(version) {
-		return ""
-	}
-	return version
-}
-
 // parseInspectorVersion extracts the Node.js runtime version and the
 // inspector protocol revision from a GET /json/version body. It is pure: no
 // I/O, no network, no global state.
@@ -211,7 +183,7 @@ func parseInspectorVersion(body []byte) (version string, protocolVersion string,
 		return "", "", false
 	}
 
-	version = normalizeNodeVersion(parsed.Browser[len(browserPrefix):])
+	version = plugins.NormalizeNodeJSVersion(parsed.Browser[len(browserPrefix):])
 	if inspectorProtocolVersionRe.MatchString(parsed.ProtocolVersion) {
 		protocolVersion = parsed.ProtocolVersion
 	}
@@ -234,7 +206,9 @@ func (p *NodeInspectorPlugin) Run(conn net.Conn, timeout time.Duration, target p
 	// Host must be an IP literal: Node's inspector rejects any DNS name with
 	// 400 and closes the socket. Deriving Host from the URL satisfies that
 	// guard. Do not "fix" this by assigning the request's Host field from
-	// the scan target's hostname the way docker.go and milvus_metrics.go do
+	// the scan target's hostname, the way milvus_metrics.go does with
+	// "req.Host = target.Host" (docker.go sends the target hostname too, but
+	// via a hand-built request string rather than an http.Request)
 	// (LAB-9094 D3).
 	versionURL := fmt.Sprintf("http://%s/json/version", conn.RemoteAddr().String())
 	req, err := http.NewRequest(http.MethodGet, versionURL, nil)
@@ -276,8 +250,11 @@ func (p *NodeInspectorPlugin) Run(conn net.Conn, timeout time.Duration, target p
 
 	version, protocolVersion, detected := parseInspectorVersion(body)
 	// Conjunctive detection marker: 200 (checked above) AND a node.js/
-	// Browser prefix AND a non-empty Protocol-Version. Anything weaker
-	// mis-attributes unrelated JSON services on non-9229 ports.
+	// Browser prefix AND a Protocol-Version that passed
+	// inspectorProtocolVersionRe (parseInspectorVersion leaves it empty
+	// otherwise). Anything weaker mis-attributes an unrelated JSON service
+	// bound to 9229 - which is the port this plugin actually runs on, as the
+	// package doc explains; it is not reached on other ports at all.
 	if !detected || protocolVersion == "" {
 		return nil, nil
 	}

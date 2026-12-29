@@ -383,27 +383,21 @@ func cpeWithWappalyzerVersion(tech, cpe string) string {
 const nodejsWildcardCPE = "cpe:2.3:a:nodejs:node.js:*:*:*:*:*:*:*:*"
 
 // nodejsVersionedCPERe matches a complete, versioned Node.js CPE and nothing
-// else. The version field embeds the same grammar as the validator in
-// pkg/plugins/fingerprinters/nodejs_metrics.go, so the pattern matches
-// exactly the strings that can be built from a version that passed
-// validation there; a malformed version can therefore never be used to push
-// the wildcard out. Matching is whole-string and anchored - no Contains, no
-// HasPrefix, and no splitting on ":" - so a sibling product such as
-// "cpe:2.3:a:nodejs:undici:*:*:*:*:*:*:*:*" cannot be mistaken for it.
+// else. The version field is composed from plugins.NodeJSVersionPattern, the
+// single source of truth both Node.js fingerprinters validate against, so
+// this pattern matches exactly the strings that can be built from a version
+// that passed validation there; a malformed version can therefore never be
+// used to push the wildcard out, and the grammar cannot drift out of step
+// with the emitters (LAB-9094 AC3). Matching is whole-string and anchored -
+// no Contains, no HasPrefix, and no splitting on ":" - so a sibling product
+// such as "cpe:2.3:a:nodejs:undici:*:*:*:*:*:*:*:*" cannot be mistaken for
+// it.
 //
-// There are three copies of this grammar and they MUST change together, or
-// this filter silently stops recognising a version shape the fingerprinters
-// still emit - leaving the wildcard CPE in place beside it (AC3): the
-// embedded version grammar below, nodejsVersionRegex in
-// pkg/plugins/fingerprinters/nodejs_metrics.go, and nodeVersionRe in
-// pkg/plugins/services/nodeinspector/nodeinspector.go (LAB-9094).
-//
-// The pre-release suffix class includes "-" (placed last, so it is a
-// literal and not a range) because Node's v8-canary builds carry interior
-// hyphens, e.g. 28.0.0-v8-canary20261222824905bca7. The grammar remains a
-// strict subset of cpeVersionToken, so CPE safety is unchanged.
+// The shared pattern is capturing where the former inline copy was
+// non-capturing. That is immaterial here: this regex is only ever used via
+// MatchString (see dropNodeJSWildcardCPE below), which ignores groups.
 var nodejsVersionedCPERe = regexp.MustCompile(
-	`^cpe:2\.3:a:nodejs:node\.js:(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})(?:-[0-9A-Za-z.-]{1,32})?:\*:\*:\*:\*:\*:\*:\*$`)
+	`^cpe:2\.3:a:nodejs:node\.js:` + plugins.NodeJSVersionPattern + `:\*:\*:\*:\*:\*:\*:\*$`)
 
 // dropNodeJSWildcardCPE removes the unversioned Node.js CPE when a versioned
 // one is present on the same service, so a scan reports one Node.js CPE

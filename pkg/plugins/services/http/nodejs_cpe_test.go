@@ -19,6 +19,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+
+	"github.com/praetorian-inc/nerva/pkg/plugins"
 )
 
 const (
@@ -36,6 +38,8 @@ func TestDropNodeJSWildcardCPE(t *testing.T) {
 		osWildcard = "cpe:2.3:o:nodejs:node.js:*:*:*:*:*:*:*:*"
 		prerelease = "cpe:2.3:a:nodejs:node.js:22.0.0-rc.1:*:*:*:*:*:*:*"
 		oldVersion = "cpe:2.3:a:nodejs:node.js:0.10.48:*:*:*:*:*:*:*"
+		canary     = "cpe:2.3:a:nodejs:node.js:28.0.0-v8-canary20261222824905bca7:*:*:*:*:*:*:*"
+		longSuffix = "cpe:2.3:a:nodejs:node.js:24.24.0-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:*:*:*:*:*:*:*"
 	)
 
 	tests := []struct {
@@ -62,6 +66,16 @@ func TestDropNodeJSWildcardCPE(t *testing.T) {
 			name: "pre-release version arms the filter",
 			in:   []string{testNodeWildcardCPE, prerelease},
 			want: []string{prerelease},
+		},
+		{
+			name: "v8-canary version with interior hyphens arms the filter",
+			in:   []string{testNodeWildcardCPE, canary},
+			want: []string{canary},
+		},
+		{
+			name: "32-byte suffix arms the filter",
+			in:   []string{testNodeWildcardCPE, longSuffix},
+			want: []string{longSuffix},
 		},
 		{
 			name: "zero major version arms the filter",
@@ -132,40 +146,26 @@ func TestDropNodeJSWildcardCPE(t *testing.T) {
 	}
 }
 
-// The Node.js version grammar is deliberately duplicated in three packages:
-// the copy embedded in nodejsVersionedCPERe here (http.go), nodeVersionRe in
-// pkg/plugins/services/nodeinspector/nodeinspector.go, and nodejsVersionRegex
-// in pkg/plugins/fingerprinters/nodejs_metrics.go. Each package tests its own
-// copy against this corpus (LAB-9094 AC3). The three corpora MUST stay
-// identical: change all of them together with all three grammars.
-func TestNodeVersionGrammarLockstep(t *testing.T) {
-	corpus := []struct {
-		version string
-		accept  bool
-	}{
-		{"24.24.0", true},
-		{"0.10.48", true},
-		{"23.0.0-pre", true},
-		{"22.0.0-rc.1", true},
-		{"23.0.0-nightly20240501abcdef1234", true},
-		{"28.0.0-v8-canary20261222824905bca7", true},
-		{"24.24.0-" + strings.Repeat("a", 32), true},
-		{"24.24.0-" + strings.Repeat("a", 33), false},
-
-		{"024.24.0", false},
-		{"1234.0.0", false},
-		{"-", false},
-		{"24.24.0-a_b", false},
-		{"24.24.0+build.1", false},
-		{"24.0.0:*:*", false},
-		{"v24.24.0", false},
-		{"24.24.0\n", false},
+// The grammar's doc comment claims it is a strict subset of cpeVersionToken,
+// because a matched version is interpolated into a CPE 2.3 version field. In
+// the other direction, every version the grammar accepts must also arm the
+// wildcard filter, or a narrowed nodejsVersionedCPERe would leave both CPEs on
+// the service. The seeds run under plain "go test".
+func FuzzNodeJSVersionIsCPESafe(f *testing.F) {
+	for _, s := range []string{"24.24.0", "0.10.48", "28.0.0-v8-canary20261222824905bca7",
+		"24.24.0-" + strings.Repeat("a", 32),
+		"24.24.0-a+b", "-", "024.24.0", "24.0.0:*:*", "24.24.0\n"} {
+		f.Add(s)
 	}
-
-	for _, tt := range corpus {
-		cpe := "cpe:2.3:a:nodejs:node.js:" + tt.version + ":*:*:*:*:*:*:*"
-		assert.Equal(t, tt.accept, nodejsVersionedCPERe.MatchString(cpe), "version %q", tt.version)
-	}
+	f.Fuzz(func(t *testing.T, s string) {
+		if plugins.NodeJSVersionRegex.MatchString(s) && !cpeVersionToken.MatchString(s) {
+			t.Fatalf("grammar accepts %q but the CPE version field rejects it", s)
+		}
+		if plugins.NodeJSVersionRegex.MatchString(s) &&
+			!nodejsVersionedCPERe.MatchString("cpe:2.3:a:nodejs:node.js:"+s+":*:*:*:*:*:*:*") {
+			t.Fatalf("grammar accepts %q but nodejsVersionedCPERe rejects its CPE", s)
+		}
+	})
 }
 
 // A CPE that is not a complete, well-formed, versioned Node.js application CPE
