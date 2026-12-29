@@ -19,7 +19,7 @@ var fortiProxyPathRegex = regexp.MustCompile(`(?i)(?:/fprx/|fortiproxy-login)`)
 func (f *FortiProxyFingerprinter) Name() string { return "fortinet-fortiproxy" }
 
 func (f *FortiProxyFingerprinter) Match(resp *http.Response) bool {
-	return resp.StatusCode >= 200 && resp.StatusCode < 400 &&
+	return resp.StatusCode >= 200 && resp.StatusCode < 500 &&
 		strings.ToLower(resp.Header.Get("Server")) == "xxxxxxxx-xxxxx"
 }
 
@@ -36,7 +36,7 @@ func (f *FortiProxyFingerprinter) Fingerprint(resp *http.Response, body []byte) 
 
 func buildFortiProxyCPE(version string) string {
 	if version == "" {
-		return "cpe:2.3:o:fortinet:fortiproxy:*:*:*:*:*:*:*:*"
+		return "cpe:2.3:a:fortinet:fortiproxy:*:*:*:*:*:*:*:*"
 	}
-	return fmt.Sprintf("cpe:2.3:o:fortinet:fortiproxy:%s:*:*:*:*:*:*:*", version)
+	return fmt.Sprintf("cpe:2.3:a:fortinet:fortiproxy:%s:*:*:*:*:*:*:*", version)
 }
