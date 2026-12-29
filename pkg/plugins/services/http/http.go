@@ -406,15 +406,23 @@ func (p *HTTPSPlugin) Name() string {
 }
 
 func followupClient(target plugins.Target, conn net.Conn, timeout time.Duration) *http.Client {
+	transport := &http.Transport{DisableKeepAlives: true}
+	if target.DialFollowup != nil {
+		// DialFollowup already returns a TLS connection for HTTPS targets.
+		dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return target.DialFollowup(ctx)
+		}
+		transport.DialContext = dial
+		transport.DialTLSContext = dial
+	} else {
+		transport.DialContext = func(context.Context, string, string) (net.Conn, error) {
+			return target.FollowupTCP(conn.RemoteAddr().String(), timeout)
+		}
+		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true, ServerName: target.Host} //#nosec G402 -- scanner must probe targets regardless of cert validity
+	}
 	return &http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			DialContext: func(context.Context, string, string) (net.Conn, error) {
-				return target.FollowupTCP(conn.RemoteAddr().String(), timeout)
-			},
-			DisableKeepAlives: true,
-			TLSClientConfig:   &tls.Config{InsecureSkipVerify: true, ServerName: target.Host}, //#nosec G402 -- scanner must probe targets regardless of cert validity
-		},
+		Timeout:   timeout,
+		Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},

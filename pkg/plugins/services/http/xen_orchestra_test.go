@@ -1,6 +1,7 @@
 package http
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -151,6 +153,57 @@ func TestXenOrchestra_FollowupUsesTargetDialTCP(t *testing.T) {
 			})
 
 			assert.Equal(t, tt.wantDials, dials.Load())
+		})
+	}
+}
+
+func TestXenOrchestra_FollowupUsesTargetDialFollowup(t *testing.T) {
+	tests := []struct {
+		name      string
+		newServer func(http.Handler) *httptest.Server
+	}{
+		{"http", httptest.NewServer},
+		{"https", httptest.NewTLSServer},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var upgradeRemoteAddr atomic.Value
+			server := tt.newServer(xenOrchestraHandler(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Upgrade") != "" {
+					upgradeRemoteAddr.Store(r.RemoteAddr)
+				}
+				serveXenOrchestraVersion(w, r)
+			}))
+			defer server.Close()
+
+			var dialer interface {
+				DialContext(ctx context.Context, network, address string) (net.Conn, error)
+			} = &net.Dialer{}
+			if server.TLS != nil {
+				trustedCerts := x509.NewCertPool()
+				trustedCerts.AddCert(server.Certificate())
+				// tls.Dialer completes the handshake, as the scan engine's DialFollowup does.
+				dialer = &tls.Dialer{Config: &tls.Config{RootCAs: trustedCerts, ServerName: "example.com", MinVersion: tls.VersionTLS12}}
+			}
+			var dialedAddrs sync.Map
+
+			_, payload := runAgainst(t, server, plugins.Target{
+				DialFollowup: func(ctx context.Context) (net.Conn, error) {
+					conn, err := dialer.DialContext(ctx, "tcp", server.Listener.Addr().String())
+					if err == nil {
+						dialedAddrs.Store(conn.LocalAddr().String(), true)
+					}
+					return conn, err
+				},
+				DialTCP: func(string, time.Duration) (net.Conn, error) {
+					assert.Fail(t, "DialTCP must not be used when DialFollowup is set")
+					return nil, net.ErrClosed
+				},
+			})
+
+			assertVersionedXenOrchestra(t, payload)
+			_, viaDialFollowup := dialedAddrs.Load(upgradeRemoteAddr.Load())
+			assert.True(t, viaDialFollowup, "WebSocket request did not arrive over a DialFollowup connection")
 		})
 	}
 }
