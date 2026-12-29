@@ -88,7 +88,7 @@ func assertSwitchvoxService(t *testing.T, svc *plugins.Service, wantProtocol str
 	assert.Equal(t, wantProtocol, svc.Protocol)
 	var out plugins.ServiceHTTP
 	require.NoError(t, json.Unmarshal(svc.Raw, &out))
-	assert.Equal(t, []string{"cpe:2.3:a:sangoma:switchvox:*:*:*:*:*:*:*:*"}, out.CPEs)
-	assert.Contains(t, out.Technologies, "sangoma-switchvox")
+	assert.Equal(t, []string{"cpe:2.3:a:sangoma:switchvox:8.4.0.2:*:*:*:*:*:*:*"}, out.CPEs)
+	assert.Contains(t, out.Technologies, "sangoma-switchvox:8.4.0.2")
 	assert.Equal(t, map[string]any{"vendor": "Sangoma", "product": "Switchvox", "build": "105309"}, out.FingerprintMetadata["sangoma-switchvox"])
 }

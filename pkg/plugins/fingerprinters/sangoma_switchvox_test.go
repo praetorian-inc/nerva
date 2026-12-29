@@ -50,7 +50,9 @@ func TestSwitchvoxFingerprinter_DetectsPortal(t *testing.T) {
 		{"v-prefixed version", 200, syntheticSwitchvoxBrandedPage + `<p>Switchvox v8.3</p>`, "8.3", "cpe:2.3:a:sangoma:switchvox:8.3:*:*:*:*:*:*:*", ""},
 		{"available update", 200, syntheticSwitchvoxAssetPage + `<p>Switchvox version 8.4.0.2 is available</p>`, "", switchvoxWildcardCPE, ""},
 		{"library version", 200, syntheticSwitchvoxAssetPage + `<script src="/jquery.js?v=8.3"></script>`, "", switchvoxWildcardCPE, ""},
-		{"captured portal", 200, string(captured), "", switchvoxWildcardCPE, "105309"},
+		{"captured portal", 200, string(captured), "8.4.0.2", "cpe:2.3:a:sangoma:switchvox:8.4.0.2:*:*:*:*:*:*:*", "105309"},
+		{"unknown build", 200, syntheticSwitchvoxAssetPage + `<script>var gJSON = ({"switchvox_version":"104634"});</script>`, "", switchvoxWildcardCPE, "104634"},
+		{"version text over build", 200, syntheticSwitchvoxAssetPage + `<p>Switchvox Version 8.3 (104997)</p><script>var gJSON = ({"switchvox_version":"104633"});</script>`, "8.3", "cpe:2.3:a:sangoma:switchvox:8.3:*:*:*:*:*:*:*", "104633"},
 		{"non-numeric build", 200, syntheticSwitchvoxAssetPage + `<script>var gJSON = ({"switchvox_version":"beta"});</script>`, "", switchvoxWildcardCPE, ""},
 	}
 	for _, tt := range tests {

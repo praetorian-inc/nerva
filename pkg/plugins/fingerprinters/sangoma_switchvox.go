@@ -75,7 +75,12 @@ func (f *SangomaSwitchvoxFingerprinter) Fingerprint(resp *http.Response, body []
 		"product": "Switchvox",
 	}
 	if m := switchvoxBuildRegex.FindSubmatch(body); m != nil {
-		metadata["build"] = string(m[1])
+		build := string(m[1])
+		metadata["build"] = build
+		if known, ok := switchvoxBuildVersions[build]; ok && version == "" {
+			version = known
+			cpeVersion = known
+		}
 	}
 	return &FingerprintResult{
 		Technology: "sangoma-switchvox",
