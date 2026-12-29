@@ -140,7 +140,7 @@ func (p *HTTPPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Ta
 	defer resp.Body.Close()
 
 	baseURL := fmt.Sprintf("http://%s", conn.RemoteAddr().String())
-	technologies, cpes, fingerprintMetadata, fingerprintedTechs, fpFindings, title, body, _ := p.FingerprintResponse(resp, &client, baseURL, target.Host, target.Misconfigs)
+	technologies, cpes, fingerprintMetadata, fingerprintedTechs, fpFindings, title, body, _ := p.FingerprintResponse(resp, &client, baseURL, target.Host, target.Misconfigs, followupClient(target, conn, timeout))
 
 	payload := plugins.ServiceHTTP{
 		Status:          resp.Status,
@@ -254,7 +254,7 @@ func (p *HTTPSPlugin) Run(
 	defer resp.Body.Close()
 
 	baseURL := fmt.Sprintf("https://%s", conn.RemoteAddr().String())
-	technologies, cpes, fingerprintMetadata, fingerprintedTechs, fpFindings, title, body, _ := p.FingerprintResponse(resp, &client, baseURL, target.Host, target.Misconfigs)
+	technologies, cpes, fingerprintMetadata, fingerprintedTechs, fpFindings, title, body, _ := p.FingerprintResponse(resp, &client, baseURL, target.Host, target.Misconfigs, followupClient(target, conn, timeout))
 
 	payload := plugins.ServiceHTTPS{
 		Status:          resp.Status,
@@ -351,12 +351,29 @@ func (p *HTTPPlugin) Name() string {
 func (p *HTTPSPlugin) Name() string {
 	return HTTPS
 }
-func (p *HTTPPlugin) FingerprintResponse(resp *http.Response, client *http.Client, baseURL string, host string, misconfigs bool) ([]string, []string, map[string]map[string]any, []fingerprintedTech, []plugins.SecurityFinding, string, []byte, error) {
-	return fingerprint(resp, p.analyzer, client, baseURL, host, misconfigs)
+
+func followupClient(target plugins.Target, conn net.Conn, timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			DialContext: func(context.Context, string, string) (net.Conn, error) {
+				return target.FollowupTCP(conn.RemoteAddr().String(), timeout)
+			},
+			DisableKeepAlives: true,
+			TLSClientConfig:   &tls.Config{InsecureSkipVerify: true, ServerName: target.Host}, //#nosec G402 -- scanner must probe targets regardless of cert validity
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
-func (p *HTTPSPlugin) FingerprintResponse(resp *http.Response, client *http.Client, baseURL string, host string, misconfigs bool) ([]string, []string, map[string]map[string]any, []fingerprintedTech, []plugins.SecurityFinding, string, []byte, error) {
-	return fingerprint(resp, p.analyzer, client, baseURL, host, misconfigs)
+func (p *HTTPPlugin) FingerprintResponse(resp *http.Response, client *http.Client, baseURL string, host string, misconfigs bool, followup *http.Client) ([]string, []string, map[string]map[string]any, []fingerprintedTech, []plugins.SecurityFinding, string, []byte, error) {
+	return fingerprint(resp, p.analyzer, client, baseURL, host, misconfigs, followup)
+}
+
+func (p *HTTPSPlugin) FingerprintResponse(resp *http.Response, client *http.Client, baseURL string, host string, misconfigs bool, followup *http.Client) ([]string, []string, map[string]map[string]any, []fingerprintedTech, []plugins.SecurityFinding, string, []byte, error) {
+	return fingerprint(resp, p.analyzer, client, baseURL, host, misconfigs, followup)
 }
 
 // cpeWithWappalyzerVersion writes the version Wappalyzer already parsed onto
@@ -526,7 +543,7 @@ func processFingerprintResult(result *fingerprinters.FingerprintResult) (string,
 	return tech, result.CPEs, result.Metadata, result.Severity
 }
 
-func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *http.Client, baseURL string, host string, misconfigs bool) ([]string, []string, map[string]map[string]any, []fingerprintedTech, []plugins.SecurityFinding, string, []byte, error) {
+func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *http.Client, baseURL string, host string, misconfigs bool, followup *http.Client) ([]string, []string, map[string]map[string]any, []fingerprintedTech, []plugins.SecurityFinding, string, []byte, error) {
 	var technologies, cpes []string
 	var fingerprintedTechs []fingerprintedTech
 	var fpFindings []plugins.SecurityFinding
@@ -633,6 +650,9 @@ func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *ht
 			// Run the specific fingerprinter (looked up above for Accept header)
 			if fp != nil && fp.Match(probeResp) {
 				if result, err := fp.Fingerprint(probeResp, probeBody); err == nil && result != nil {
+					if ff, ok := fp.(fingerprinters.FollowupHTTPFingerprinter); ok && followup != nil {
+						ff.Followup(followup, baseURL, host, result)
+					}
 					tech, resultCPEs, metadata, severity := processFingerprintResult(result)
 					if result.Technology != "" { // Guard against empty technology
 						technologies = append(technologies, tech)

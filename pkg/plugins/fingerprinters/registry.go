@@ -84,6 +84,11 @@ type DeepHTTPFingerprinter interface {
 	DeepProbe(client *http.Client, baseURL, host string) []plugins.SecurityFinding
 }
 
+type FollowupHTTPFingerprinter interface {
+	ActiveHTTPFingerprinter
+	Followup(client *http.Client, baseURL, host string, result *FingerprintResult)
+}
+
 // RunDeepProbes executes DeepHTTPFingerprinter.DeepProbe on all registered
 // fingerprinters that implement the interface.
 func RunDeepProbes(client *http.Client, baseURL, host string) []plugins.SecurityFinding {
