@@ -272,7 +272,7 @@ nerva -l huge-target-list.txt -W 50 -v
 
 **170+ service detection plugins** across TCP, UDP, and SCTP:
 
-### HTTP Fingerprint Modules (66)
+### HTTP Fingerprint Modules (68)
 
 Technology detection for web services, organized by category:
 
@@ -375,13 +375,14 @@ Technology detection for web services, organized by category:
 | Home Assistant | Home automation platform |
 | UniFi/EdgeOS | Ubiquiti network devices |
 
-#### Other (3)
+#### Other (4)
 
 | Module | Description |
 |--------|-------------|
 | .NET Remoting HTTP | Microsoft .NET Remoting HTTP channel |
 | Go pprof | Go profiling endpoints |
 | NATS | Message broker |
+| Node.js /metrics | Node.js runtime version via prom-client |
 
 ### Databases (20)
 
@@ -560,7 +561,7 @@ installation or unattended-access settings. Port numbers alone are not detection
 | Docker | TCP/TLS | 2375, 2376 |
 | X11 | TCP | 6000-6063 |
 
-### Developer Tools (8)
+### Developer Tools (9)
 
 | Protocol | Transport | Default Ports |
 |----------|-----------|---------------|
@@ -572,6 +573,7 @@ installation or unattended-access settings. Port numbers alone are not detection
 | JetDirect | TCP | 9100 |
 | CUPS/IPP | TCP | 631 |
 | SonarQube | TCP | 9000 |
+| Node.js Inspector | TCP | 9229 |
 
 ## Library Usage
 
