@@ -22,7 +22,7 @@ func (f *KestraFingerprinter) ProbeEndpoint() string           { return "/api/v1
 func (f *KestraFingerprinter) Match(resp *http.Response) bool  { return resp.StatusCode == 200 }
 
 func (f *KestraFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
-	if resp.StatusCode != 200 || len(body) > kestraMaxBodySize {
+	if len(body) > kestraMaxBodySize {
 		return nil, nil
 	}
 

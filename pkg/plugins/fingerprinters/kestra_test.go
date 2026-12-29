@@ -11,27 +11,25 @@ import (
 func TestKestraFingerprinter_Fingerprint(t *testing.T) {
 	tests := []struct {
 		name    string
-		status  int
 		body    string
 		wantNil bool
 		version string
 		edition string
 	}{
-		{"full config", 200, `{"version":"1.0.45","edition":"OSS","isTaskRunEnabled":true,"isMultitenancyEnabled":false}`, false, "1.0.45", "OSS"},
-		{"enterprise", 200, `{"version":"2.0.0","edition":"ENTERPRISE","isMultitenancyEnabled":true}`, false, "2.0.0", "ENTERPRISE"},
-		{"no CPE without valid version", 200, `{"version":"unknown","edition":"OSS","isTaskRunEnabled":true}`, false, "", "OSS"},
-		{"version only, no kestra keys", 200, `{"version":"1.3.21","status":"ok"}`, true, "", ""},
-		{"generic JSON", 200, `{"name":"some-app","version":"3.0.0","uptime":12345}`, true, "", ""},
-		{"non-JSON", 200, `<html><body>Not JSON</body></html>`, true, "", ""},
-		{"non-200", 401, `{"error":"unauthorized"}`, true, "", ""},
-		{"no version key", 200, `{"isTaskRunEnabled":true}`, true, "", ""},
-		{"null kestra keys", 200, `{"version":"1.0.0","isTaskRunEnabled":null}`, true, "", ""},
-		{"generic edition JSON", 200, `{"version":"2.0.0","edition":"Community","name":"nextcloud"}`, true, "", ""},
+		{"full config", `{"version":"1.0.45","edition":"OSS","isTaskRunEnabled":true,"isMultitenancyEnabled":false}`, false, "1.0.45", "OSS"},
+		{"enterprise", `{"version":"2.0.0","edition":"ENTERPRISE","isMultitenancyEnabled":true}`, false, "2.0.0", "ENTERPRISE"},
+		{"no CPE without valid version", `{"version":"unknown","edition":"OSS","isTaskRunEnabled":true}`, false, "", "OSS"},
+		{"version only, no kestra keys", `{"version":"1.3.21","status":"ok"}`, true, "", ""},
+		{"generic JSON", `{"name":"some-app","version":"3.0.0","uptime":12345}`, true, "", ""},
+		{"non-JSON", `<html><body>Not JSON</body></html>`, true, "", ""},
+		{"no version key", `{"isTaskRunEnabled":true}`, true, "", ""},
+		{"null kestra keys", `{"version":"1.0.0","isTaskRunEnabled":null}`, true, "", ""},
+		{"generic edition JSON", `{"version":"2.0.0","edition":"Community","name":"nextcloud"}`, true, "", ""},
 	}
 	fp := &KestraFingerprinter{}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			resp := &http.Response{StatusCode: tt.status, Header: http.Header{}}
+			resp := &http.Response{StatusCode: 200, Header: http.Header{}}
 			result, err := fp.Fingerprint(resp, []byte(tt.body))
 			require.NoError(t, err)
 			if tt.wantNil {
