@@ -340,11 +340,12 @@ Technology detection for web services, organized by category:
 | TeamCity | CI/CD server |
 | Vault | HashiCorp secrets management |
 
-#### Web Servers & Frameworks (10)
+#### Web Servers & Frameworks (11)
 
 | Module | Description |
 |--------|-------------|
 | Apache HTTPD | Apache HTTP Server |
+| Drupal | CMS platform |
 | Express.js | Node.js web framework |
 | GoAhead | Embedded web server |
 | Gotenberg | PDF generation service |
