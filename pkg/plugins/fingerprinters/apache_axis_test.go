@@ -16,16 +16,14 @@ func TestApacheAxisFingerprinter_Fingerprint(t *testing.T) {
 		wantNil bool
 		version string
 	}{
-		{"Axis 2 title", `<html><head><title>Axis 2 - Home</title></head><body>Welcome</body></html>`, false, ""},
-		{"List Services title", `<html><head><title>List Services</title></head></html>`, false, ""},
-		{"Available services title", `<html><head><title>Available services</title></head></html>`, false, ""},
-		{"body marker", `<html><body>org.apache.axis2.AxisFault: service not found</body></html>`, false, ""},
-		{"version slash", `<html><head><title>Axis 2 - Home</title></head><body>Axis2/1.8.2</body></html>`, false, "1.8.2"},
-		{"version space", `<html><head><title>Available services</title></head><body>Apache Axis2 version: 1.8.2</body></html>`, false, "1.8.2"},
-		{"no CPE without version", `<html><head><title>Axis 2 - Home</title></head><body>Welcome</body></html>`, false, ""},
-		{"Axis 1 not extracted", `<html><head><title>Axis 2 - Home</title></head><body>Powered by Axis 1.4</body></html>`, false, ""},
+		{"title + body marker", `<html><head><title>Axis 2 - Home</title></head><body>org.apache.axis2 loaded</body></html>`, false, ""},
+		{"version slash", `<html><head><title>Axis 2 - Home</title></head><body>axis2-web — Axis2/1.8.2</body></html>`, false, "1.8.2"},
+		{"version space", `<html><head><title>Available services</title></head><body>org.apache.axis2 — Apache Axis2 version: 1.8.2</body></html>`, false, "1.8.2"},
+		{"Axis 1 not extracted", `<html><head><title>Axis 2 - Home</title></head><body>axis2-web powered by Axis 1.4</body></html>`, false, ""},
+		{"title only rejects", `<html><head><title>Axis 2 - Home</title></head><body>Welcome</body></html>`, true, ""},
+		{"body marker only rejects", `<html><head><title>Error</title></head><body>org.apache.axis2.AxisFault</body></html>`, true, ""},
+		{"soft-404 rejects", `<html><head><title>Not Found: /axis2/services/listServices</title></head><body>Page not found</body></html>`, true, ""},
 		{"generic page", `<html><head><title>Welcome</title></head><body>Some app</body></html>`, true, ""},
-		{"SOAP without Axis", `<html><body>SOAP service endpoint</body></html>`, true, ""},
 	}
 	fp := &ApacheAxisFingerprinter{}
 	for _, tt := range tests {
