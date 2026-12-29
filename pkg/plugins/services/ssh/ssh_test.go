@@ -721,6 +721,34 @@ func TestSSHRecordedMinaSSHDMatches(t *testing.T) {
 	})
 }
 
+func TestSSHRecordedErlangMatches(t *testing.T) {
+	service, got := recordedSSHService(t, "erlang_ssh_5.2.9_first_read.bin")
+
+	if service.Protocol != plugins.ProtoSSH {
+		t.Errorf("Protocol = %q, want %q", service.Protocol, plugins.ProtoSSH)
+	}
+	if service.Version != "5.2.9" {
+		t.Errorf("Version = %q, want 5.2.9", service.Version)
+	}
+	if !slices.Equal(got.Technologies, []string{"erlang-otp"}) {
+		t.Errorf("Technologies = %v, want [erlang-otp]", got.Technologies)
+	}
+	wantCPEs := []string{
+		`cpe:2.3:a:erlang:erlang\/otp:*:*:*:*:*:*:*:*`,
+		`cpe:2.3:a:erlang:erlang\/ssh:5.2.9:*:*:*:*:*:*:*`,
+	}
+	if !slices.Equal(got.CPEs, wantCPEs) {
+		t.Errorf("CPEs = %v, want %v", got.CPEs, wantCPEs)
+	}
+	assertProductMetadata(t, got, "erlang-otp", map[string]any{
+		"vendor":               "Erlang",
+		"product":              "Erlang/OTP SSH",
+		"detection_method":     "ssh_banner",
+		"ssh_protocol_version": "2.0",
+		"banner":               "SSH-2.0-Erlang/5.2.9",
+	})
+}
+
 func TestSSHRecordedGerritRejected(t *testing.T) {
 	service, got := recordedSSHService(t, "gerrit_3.9.1_first_read.bin")
 
