@@ -21,16 +21,14 @@ import (
 	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"net"
 	"time"
 )
 
-// CheckTLS inspects the TLS connection state and returns security findings for
-// weak versions, expired certificates, self-signed certificates, and weak keys.
-// Returns nil if conn is not a *tls.Conn or no issues are found.
 func CheckTLS(conn net.Conn) []SecurityFinding {
-	tlsConn, ok := conn.(*tls.Conn)
+	tlsConn, ok := unwrapConn(conn).(*tls.Conn)
 	if !ok {
 		return nil
 	}
@@ -53,7 +51,21 @@ func CheckTLS(conn net.Conn) []SecurityFinding {
 		if f := checkWeakKey(leaf); f != nil {
 			findings = append(findings, *f)
 		}
+		if f := checkWeakSignature(leaf); f != nil {
+			findings = append(findings, *f)
+		}
+		sni := resolveProbeSNI(conn)
+		if f := checkHostnameMismatch(leaf, sni); f != nil {
+			findings = append(findings, *f)
+		}
+		if f := checkUntrustedCA(leaf, state.PeerCertificates); f != nil {
+			findings = append(findings, *f)
+		}
 	}
+
+	findings = append(findings, probeWeakCiphers(conn)...)
+	findings = mergeFindingsByID(findings, probeOfferedVersions(conn))
+	findings = mergeFindingsByID(findings, keyExchangeFindings(&state, 0, resolveRawDial(conn), resolveProbeSNI(conn)))
 
 	if len(findings) == 0 {
 		return nil
@@ -65,6 +77,8 @@ func CheckTLS(conn net.Conn) []SecurityFinding {
 // Exported because HTTP's http.go uses it too.
 func TLSVersionName(version uint16) string {
 	switch version {
+	case versionSSL30:
+		return "SSL 3.0"
 	case tls.VersionTLS10:
 		return "TLS 1.0"
 	case tls.VersionTLS11:
@@ -80,17 +94,24 @@ func TLSVersionName(version uint16) string {
 
 func checkWeakTLSVersion(version uint16) *SecurityFinding {
 	switch version {
+	case versionSSL30:
+		return &SecurityFinding{
+			ID:          findingTLSWeakVersionSSL3,
+			Severity:    SeverityLow,
+			Description: "Server offered SSL 3.0, which is broken (POODLE) and forbidden by PCI DSS",
+			Evidence:    "offered_version=" + TLSVersionName(version),
+		}
 	case tls.VersionTLS10:
 		return &SecurityFinding{
-			ID:          "tls-weak-version",
-			Severity:    SeverityHigh,
+			ID:          "tls-weak-version-10",
+			Severity:    SeverityLow,
 			Description: "Server negotiated TLS 1.0, which has known vulnerabilities (BEAST, POODLE)",
 			Evidence:    "negotiated_version=" + TLSVersionName(version),
 		}
 	case tls.VersionTLS11:
 		return &SecurityFinding{
-			ID:          "tls-weak-version",
-			Severity:    SeverityMedium,
+			ID:          "tls-weak-version-11",
+			Severity:    SeverityLow,
 			Description: "Server negotiated TLS 1.1, which is deprecated (RFC 8996)",
 			Evidence:    "negotiated_version=" + TLSVersionName(version),
 		}
@@ -107,7 +128,7 @@ func checkExpiredCert(cert *x509.Certificate) *SecurityFinding {
 	daysSince := int(now.Sub(cert.NotAfter).Hours() / 24)
 	return &SecurityFinding{
 		ID:          "tls-certificate-expired",
-		Severity:    SeverityMedium,
+		Severity:    SeverityLow,
 		Description: "TLS certificate has expired, indicating an abandoned or unmaintained service",
 		Evidence:    fmt.Sprintf("subject=%q, expired=%s, days_since_expiry=%d", cert.Subject.CommonName, cert.NotAfter.UTC().Format("2006-01-02"), daysSince),
 	}
@@ -160,4 +181,72 @@ func checkWeakKey(cert *x509.Certificate) *SecurityFinding {
 		}
 	}
 	return nil
+}
+
+func checkWeakSignature(cert *x509.Certificate) *SecurityFinding {
+	switch cert.SignatureAlgorithm {
+	case x509.MD5WithRSA:
+		return &SecurityFinding{
+			ID:          findingTLSWeakSignature,
+			Severity:    SeverityLow,
+			Description: "TLS certificate is signed with MD5, which is broken for certificate signatures",
+			Evidence:    fmt.Sprintf("signature_algorithm=%s", cert.SignatureAlgorithm),
+		}
+	case x509.SHA1WithRSA, x509.ECDSAWithSHA1:
+		return &SecurityFinding{
+			ID:          findingTLSWeakSignature,
+			Severity:    SeverityLow,
+			Description: "TLS certificate is signed with SHA-1, which is deprecated for certificate signatures",
+			Evidence:    fmt.Sprintf("signature_algorithm=%s", cert.SignatureAlgorithm),
+		}
+	default:
+		return nil
+	}
+}
+
+func checkHostnameMismatch(cert *x509.Certificate, sni string) *SecurityFinding {
+	if sni == "" || net.ParseIP(sni) != nil {
+		return nil
+	}
+	if err := cert.VerifyHostname(sni); err == nil {
+		return nil
+	}
+	return &SecurityFinding{
+		ID:          findingTLSCNMismatch,
+		Severity:    SeverityLow,
+		Description: "TLS certificate common name / SAN does not match the probed hostname",
+		Evidence:    fmt.Sprintf("sni=%q, subject=%q", sni, cert.Subject.CommonName),
+	}
+}
+
+func checkUntrustedCA(leaf *x509.Certificate, chain []*x509.Certificate) *SecurityFinding {
+	if checkSelfSignedCert(leaf, chain) != nil {
+		return nil
+	}
+	opts := x509.VerifyOptions{CurrentTime: leaf.NotBefore.Add(time.Second)}
+	if len(chain) > 1 {
+		inter := x509.NewCertPool()
+		for _, c := range chain[1:] {
+			inter.AddCert(c)
+		}
+		opts.Intermediates = inter
+	}
+	_, err := leaf.Verify(opts)
+	if err == nil {
+		return nil
+	}
+	var sysRoots x509.SystemRootsError
+	if errors.As(err, &sysRoots) {
+		return nil
+	}
+	var unknown x509.UnknownAuthorityError
+	if !errors.As(err, &unknown) {
+		return nil
+	}
+	return &SecurityFinding{
+		ID:          findingTLSUntrustedCA,
+		Severity:    SeverityLow,
+		Description: "TLS certificate is not chained to a public certificate authority",
+		Evidence:    fmt.Sprintf("subject=%q, issuer=%q, verify=%v", leaf.Subject.CommonName, leaf.Issuer.CommonName, err),
+	}
 }

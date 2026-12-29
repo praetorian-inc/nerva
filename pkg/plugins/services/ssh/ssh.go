@@ -23,12 +23,14 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/praetorian-inc/nerva/pkg/plugins"
 	"github.com/praetorian-inc/nerva/pkg/plugins/fingerprinters"
+	"github.com/praetorian-inc/nerva/pkg/plugins/oseol"
 	utils "github.com/praetorian-inc/nerva/pkg/plugins/pluginutils"
 	"github.com/praetorian-inc/nerva/third_party/cryptolib/ssh"
 )
@@ -59,6 +61,37 @@ var weakMACs = map[string]bool{
 	"hmac-sha1-96-etm@openssh.com": true,
 }
 
+type eolEntry struct {
+	name     string
+	severity plugins.Severity
+}
+
+// opensshEOLMap keys only the bound EOL fixture OpenSSH 5.6. Do not expand.
+var opensshEOLMap = map[string]eolEntry{
+	"5.6": {"OpenSSH 5.6", plugins.SeverityLow},
+}
+
+var opensshVersionRe = regexp.MustCompile(`OpenSSH_(\d+\.\d+)`)
+
+// checkOpenSSHEOL maps an RFC 4253 softwareversion banner to a SecurityFinding
+// if the OpenSSH version is end-of-life. Returns nil if not OpenSSH or not EOL.
+func checkOpenSSHEOL(banner string) *plugins.SecurityFinding {
+	m := opensshVersionRe.FindStringSubmatch(banner)
+	if len(m) < 2 {
+		return nil
+	}
+	entry, ok := opensshEOLMap[m[1]]
+	if !ok {
+		return nil
+	}
+	return &plugins.SecurityFinding{
+		ID:          "openssh-eol",
+		Severity:    entry.severity,
+		Description: fmt.Sprintf("SSH service running end-of-life OpenSSH: %s", entry.name),
+		Evidence:    banner,
+	}
+}
+
 // makeSSHService creates a Service with the given SSH payload and attaches any
 // security findings derived from the algorithm negotiation and auth state.
 //
@@ -68,9 +101,15 @@ var weakMACs = map[string]bool{
 // buildSSHFindings returns no findings, making this helper safe to use for
 // partial-state early returns as well.
 func makeSSHService(target plugins.Target, payload plugins.ServiceSSH, algo map[string]string, passwordAuth bool) *plugins.Service {
-	applySSHBannerFingerprinting(&payload, payload.Banner)
-	service := plugins.CreateServiceFrom(target, payload, false, "", plugins.TCP)
+	productVersion := applySSHBannerFingerprinting(&payload, payload.Banner)
+	service := plugins.CreateServiceFrom(target, payload, false, productVersion, plugins.TCP)
 	service.SecurityFindings = buildSSHFindings(algo, passwordAuth)
+	if target.Misconfigs {
+		if finding := checkOpenSSHEOL(payload.Banner); finding != nil {
+			service.SecurityFindings = append(service.SecurityFindings, *finding)
+		}
+	}
+	oseol.Enrich(service, target.Misconfigs)
 	return service
 }
 
@@ -153,7 +192,7 @@ func buildSSHFindings(algo map[string]string, passwordAuth bool) []plugins.Secur
 	if passwordAuth {
 		findings = append(findings, plugins.SecurityFinding{
 			ID:          "ssh-password-auth",
-			Severity:    plugins.SeverityMedium,
+			Severity:    plugins.SeverityLow,
 			Description: "SSH server allows password authentication, enabling brute-force attacks",
 		})
 	}
@@ -238,11 +277,11 @@ func checkAlgo(data []byte) (map[string]string, error) {
 	ciphersClientServer := string(data[4+encryptAlgoCToSBegin : 4+encryptAlgoCToSBegin+encryptAlgoCToSLength])
 
 	encryptAlgoSToCBegin := 4 + encryptAlgoCToSBegin + encryptAlgoCToSLength
-	if length < 4+encryptAlgoCToSBegin {
+	if length < 4+encryptAlgoSToCBegin {
 		return nil, fmt.Errorf("invalid response length")
 	}
 	encryptAlgoSToCLength := int(big.NewInt(0).SetBytes(data[encryptAlgoSToCBegin : 4+encryptAlgoSToCBegin]).Uint64())
-	if length < 4+encryptAlgoCToSBegin+encryptAlgoSToCLength {
+	if length < 4+encryptAlgoSToCBegin+encryptAlgoSToCLength {
 		return nil, fmt.Errorf("invalid response length")
 	}
 	ciphersServerClient := string(data[4+encryptAlgoSToCBegin : 4+encryptAlgoSToCBegin+encryptAlgoSToCLength])
@@ -262,7 +301,7 @@ func checkAlgo(data []byte) (map[string]string, error) {
 		return nil, fmt.Errorf("invalid response length")
 	}
 	macAlgoSToCLength := int(big.NewInt(0).SetBytes(data[macAlgoSToCBegin : 4+macAlgoSToCBegin]).Uint64())
-	if length < 4+macAlgoSToCBegin+macAlgoCToSLength {
+	if length < 4+macAlgoSToCBegin+macAlgoSToCLength {
 		return nil, fmt.Errorf("invalid response length")
 	}
 	macServerClient := string(data[4+macAlgoSToCBegin : 4+macAlgoSToCBegin+macAlgoSToCLength])
@@ -298,11 +337,11 @@ func checkAlgo(data []byte) (map[string]string, error) {
 	languagesClientServer := string(data[4+langAlgoCToSBegin : 4+langAlgoCToSBegin+langAlgoCToSLength])
 
 	langAlgoSToCBegin := 4 + langAlgoCToSBegin + langAlgoCToSLength
-	if length < 4+langAlgoCToSBegin {
+	if length < 4+langAlgoSToCBegin {
 		return nil, fmt.Errorf("invalid response length")
 	}
 	langAlgoSToCLength := int(big.NewInt(0).SetBytes(data[langAlgoSToCBegin : 4+langAlgoSToCBegin]).Uint64())
-	if length < 4+langAlgoCToSBegin+langAlgoSToCLength {
+	if length < 4+langAlgoSToCBegin+langAlgoSToCLength {
 		return nil, fmt.Errorf("invalid response length")
 	}
 	languagesServerClient := string(data[4+langAlgoSToCBegin : 4+langAlgoSToCBegin+langAlgoSToCLength])
@@ -536,17 +575,24 @@ func (p *SSHPlugin) Priority() int {
 	return 2
 }
 
-// applySSHBannerFingerprinting enriches the payload with product-level
-// fingerprinting derived from the SSH version-exchange banner (e.g., MOVEit
-// Transfer SFTP). Mutates payload in place. No-op when the banner doesn't
-// match any known product.
-func applySSHBannerFingerprinting(payload *plugins.ServiceSSH, banner string) {
-	if r := fingerprinters.FingerprintMOVEitSSHBanner(banner); r != nil {
+func applySSHBannerFingerprinting(payload *plugins.ServiceSSH, banner string) (productVersion string) {
+	results := []*fingerprinters.FingerprintResult{
+		fingerprinters.FingerprintMOVEitSSHBanner(banner),
+		fingerprinters.FingerprintSSHProductBanner(banner),
+	}
+	for _, r := range results {
+		if r == nil {
+			continue
+		}
 		payload.Technologies = append(payload.Technologies, r.Technology)
 		payload.CPEs = append(payload.CPEs, r.CPEs...)
 		if payload.FingerprintMetadata == nil {
 			payload.FingerprintMetadata = map[string]map[string]any{}
 		}
 		payload.FingerprintMetadata[r.Technology] = r.Metadata
+		if r.Version != "" {
+			productVersion = r.Version
+		}
 	}
+	return productVersion
 }

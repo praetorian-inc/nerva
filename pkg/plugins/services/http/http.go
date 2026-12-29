@@ -17,13 +17,16 @@ package http
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -31,6 +34,7 @@ import (
 
 	"github.com/praetorian-inc/nerva/pkg/plugins"
 	"github.com/praetorian-inc/nerva/pkg/plugins/fingerprinters"
+	"github.com/praetorian-inc/nerva/pkg/plugins/oseol"
 	utils "github.com/praetorian-inc/nerva/pkg/plugins/pluginutils"
 )
 
@@ -68,19 +72,23 @@ var (
 		8080: {},
 		8081: {},
 		8082: {}, // JFrog Platform Router
+		8123: {}, // ClickHouse HTTP interface
 		8200: {}, // HashiCorp Vault
 		8888: {},
 		9001: {},
 		9080: {},
 		9090: {},
 		9100: {},
+		9191: {}, // PaperCut MF/NG admin web interface
 	}
 
 	commonHTTPSPorts = map[int]struct{}{
 		443:  {},
+		4443: {}, // NAKIVO Backup & Replication web UI
 		5986: {}, // WinRM HTTPS
 		6443: {}, // Kubernetes API server default port
 		8443: {},
+		9192: {}, // PaperCut MF/NG secure admin web interface
 		9398: {}, // Veeam Backup Enterprise Manager legacy REST API
 		9443: {}, // Veeam Backup Enterprise Manager web UI (among others)
 	}
@@ -90,6 +98,9 @@ var (
 	// The leading name component avoids false positives from bare version-like numbers
 	// such as HTTP version fragments ("1.1 proxy").
 	serverVersionRe = regexp.MustCompile(`[A-Za-z][\w.-]*/\d+\.\d+`)
+
+	// cpeVersionToken is what CPE 2.3 accepts in the version field without quoting.
+	cpeVersionToken = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 )
 
 func (p *HTTPPlugin) PortPriority(port uint16) bool {
@@ -97,8 +108,81 @@ func (p *HTTPPlugin) PortPriority(port uint16) bool {
 	return ok
 }
 
+func probeBaseURL(scheme string, conn net.Conn, target plugins.Target) string {
+	address := conn.RemoteAddr().String()
+	if target.Address.IsValid() && target.Address.Port() != 0 {
+		address = target.Address.String()
+		if target.Address.Addr().IsUnspecified() && target.Host != "" {
+			address = net.JoinHostPort(target.Host, fmt.Sprint(target.Address.Port()))
+		}
+	}
+	return (&url.URL{Scheme: scheme, Host: address}).String()
+}
+
+type managedProbeConn struct {
+	net.Conn
+	closeOnce sync.Once
+	closeErr  error
+}
+
+func (c *managedProbeConn) Close() error {
+	c.closeOnce.Do(func() { c.closeErr = c.Conn.Close() })
+	return c.closeErr
+}
+
+func newProbeClient(conn net.Conn, followup func(context.Context) (net.Conn, error), timeout time.Duration, scheme string) *http.Client {
+	var mu sync.Mutex
+	initial := true
+	current := conn
+	if followup != nil {
+		current = &managedProbeConn{Conn: conn}
+	}
+	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if initial {
+			initial = false
+			return current, nil
+		}
+		if current != nil {
+			_ = current.Close()
+			current = nil
+		}
+		if followup == nil {
+			return nil, net.ErrClosed
+		}
+		next, err := followup(ctx)
+		if err != nil {
+			return nil, err
+		}
+		current = &managedProbeConn{Conn: next}
+		return current, nil
+	}
+	rejectDial := func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("HTTP probe changed schemes")
+	}
+	transport := &http.Transport{
+		DialContext:     rejectDial,
+		DialTLSContext:  rejectDial,
+		MaxConnsPerHost: 1,
+	}
+	if scheme == HTTPS {
+		transport.DialTLSContext = dial
+	} else {
+		transport.DialContext = dial
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
 func (p *HTTPPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Target) (*plugins.Service, error) {
-	req, err := http.NewRequest("GET", fmt.Sprintf("http://%s", conn.RemoteAddr().String()), nil)
+	baseURL := probeBaseURL(HTTP, conn, target)
+	req, err := http.NewRequest("GET", baseURL, nil)
 	if err != nil {
 		if errors.Is(err, syscall.ECONNREFUSED) {
 			return nil, nil
@@ -110,28 +194,15 @@ func (p *HTTPPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Ta
 		req.Host = target.Host
 	}
 
-	// http client with custom dialier to use the provided net.Conn
-	client := http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				return conn, nil
-			},
-		},
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client := newProbeClient(conn, target.DialFollowup, timeout, HTTP)
+	defer client.CloseIdleConnections()
 	req.Header.Set("User-Agent", USERAGENT)
 
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, &utils.RequestError{Message: err.Error()}
 	}
-	defer resp.Body.Close()
-
-	baseURL := fmt.Sprintf("http://%s", conn.RemoteAddr().String())
-	technologies, cpes, fingerprintMetadata, fingerprintedTechs, fpFindings, title, body, _ := p.FingerprintResponse(resp, &client, baseURL, target.Host, target.Misconfigs, target)
+	technologies, cpes, fingerprintMetadata, fingerprintedTechs, fpFindings, title, body, _ := p.FingerprintResponse(resp, client, baseURL, target.Host, target.Misconfigs)
 
 	payload := plugins.ServiceHTTP{
 		Status:          resp.Status,
@@ -174,6 +245,7 @@ func (p *HTTPPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Ta
 		service.AnonymousAccess = true
 		service.SecurityFindings = append(service.SecurityFindings, fpFindings...)
 	}
+	oseol.Enrich(service, target.Misconfigs)
 	if target.Misconfigs && resp.StatusCode/100 != 3 {
 		service.SecurityFindings = append(service.SecurityFindings, checkMissingSecurityHeaders(resp.Header, false)...)
 		if finding := checkCORSWildcard(resp.Header); finding != nil {
@@ -185,6 +257,18 @@ func (p *HTTPPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Ta
 		if finding := checkDirectoryListing(body); finding != nil {
 			service.SecurityFindings = append(service.SecurityFindings, *finding)
 		}
+	}
+	if target.Deep {
+		deepClient := client
+		if target.DialFollowup == nil {
+			client.CloseIdleConnections()
+			deepClient = &http.Client{
+				Timeout:       timeout,
+				Transport:     &http.Transport{DisableKeepAlives: true},
+				CheckRedirect: client.CheckRedirect,
+			}
+		}
+		service.SecurityFindings = append(service.SecurityFindings, fingerprinters.RunDeepProbes(deepClient, baseURL, target.Host)...)
 	}
 	return service, nil
 }
@@ -199,7 +283,8 @@ func (p *HTTPSPlugin) Run(
 	timeout time.Duration,
 	target plugins.Target,
 ) (*plugins.Service, error) {
-	req, err := http.NewRequest("GET", fmt.Sprintf("https://%s", conn.RemoteAddr().String()), nil)
+	baseURL := probeBaseURL(HTTPS, conn, target)
+	req, err := http.NewRequest("GET", baseURL, nil)
 	if err != nil {
 		if errors.Is(err, syscall.ECONNREFUSED) {
 			return nil, nil
@@ -211,28 +296,15 @@ func (p *HTTPSPlugin) Run(
 		req.Host = target.Host
 	}
 
-	// https client with custom dialer to use the provided net.Conn
-	client := http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				return conn, nil
-			},
-		},
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client := newProbeClient(conn, target.DialFollowup, timeout, HTTPS)
+	defer client.CloseIdleConnections()
 	req.Header.Set("User-Agent", USERAGENT)
 
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, &utils.RequestError{Message: err.Error()}
 	}
-	defer resp.Body.Close()
-
-	baseURL := fmt.Sprintf("https://%s", conn.RemoteAddr().String())
-	technologies, cpes, fingerprintMetadata, fingerprintedTechs, fpFindings, title, body, _ := p.FingerprintResponse(resp, &client, baseURL, target.Host, target.Misconfigs, target)
+	technologies, cpes, fingerprintMetadata, fingerprintedTechs, fpFindings, title, body, _ := p.FingerprintResponse(resp, client, baseURL, target.Host, target.Misconfigs)
 
 	payload := plugins.ServiceHTTPS{
 		Status:          resp.Status,
@@ -275,7 +347,9 @@ func (p *HTTPSPlugin) Run(
 		service.AnonymousAccess = true
 		service.SecurityFindings = append(service.SecurityFindings, fpFindings...)
 	}
+	oseol.Enrich(service, target.Misconfigs)
 	if target.Misconfigs {
+		client.CloseIdleConnections()
 		service.SecurityFindings = append(service.SecurityFindings, plugins.CheckTLS(conn)...)
 		if resp.StatusCode/100 != 3 {
 			service.SecurityFindings = append(service.SecurityFindings, checkMissingSecurityHeaders(resp.Header, true)...)
@@ -289,6 +363,21 @@ func (p *HTTPSPlugin) Run(
 				service.SecurityFindings = append(service.SecurityFindings, *finding)
 			}
 		}
+	}
+	if target.Deep {
+		deepClient := client
+		if target.DialFollowup == nil {
+			client.CloseIdleConnections()
+			deepClient = &http.Client{
+				Timeout: timeout,
+				Transport: &http.Transport{
+					DisableKeepAlives: true,
+					TLSClientConfig:   &tls.Config{InsecureSkipVerify: true, ServerName: target.Host}, //#nosec G402 -- scanner must probe targets regardless of cert validity
+				},
+				CheckRedirect: client.CheckRedirect,
+			}
+		}
+		service.SecurityFindings = append(service.SecurityFindings, fingerprinters.RunDeepProbes(deepClient, baseURL, target.Host)...)
 	}
 	return service, nil
 }
@@ -315,12 +404,100 @@ func (p *HTTPPlugin) Name() string {
 func (p *HTTPSPlugin) Name() string {
 	return HTTPS
 }
-func (p *HTTPPlugin) FingerprintResponse(resp *http.Response, client *http.Client, baseURL string, host string, misconfigs bool, target plugins.Target) ([]string, []string, map[string]map[string]any, []fingerprintedTech, []plugins.SecurityFinding, string, []byte, error) {
-	return fingerprint(resp, p.analyzer, client, baseURL, host, misconfigs, target)
+func (p *HTTPPlugin) FingerprintResponse(resp *http.Response, client *http.Client, baseURL string, host string, misconfigs bool) ([]string, []string, map[string]map[string]any, []fingerprintedTech, []plugins.SecurityFinding, string, []byte, error) {
+	return fingerprint(resp, p.analyzer, client, baseURL, host, misconfigs)
 }
 
-func (p *HTTPSPlugin) FingerprintResponse(resp *http.Response, client *http.Client, baseURL string, host string, misconfigs bool, target plugins.Target) ([]string, []string, map[string]map[string]any, []fingerprintedTech, []plugins.SecurityFinding, string, []byte, error) {
-	return fingerprint(resp, p.analyzer, client, baseURL, host, misconfigs, target)
+func (p *HTTPSPlugin) FingerprintResponse(resp *http.Response, client *http.Client, baseURL string, host string, misconfigs bool) ([]string, []string, map[string]map[string]any, []fingerprintedTech, []plugins.SecurityFinding, string, []byte, error) {
+	return fingerprint(resp, p.analyzer, client, baseURL, host, misconfigs)
+}
+
+// cpeWithWappalyzerVersion writes the version Wappalyzer already parsed onto
+// the technology name ("PHP:8.2.12") into a wildcard CPE. Guard reads CPEs only.
+func cpeWithWappalyzerVersion(tech, cpe string) string {
+	_, version, ok := strings.Cut(tech, ":")
+	if !ok || !cpeVersionToken.MatchString(version) {
+		return cpe
+	}
+	parts := strings.Split(cpe, ":")
+	if len(parts) < 6 || parts[5] != "*" {
+		return cpe
+	}
+	parts[5] = version
+	return strings.Join(parts, ":")
+}
+
+// dropNodeJSWildcardCPE removes the unversioned Node.js CPE when a versioned
+// one is present on the same service, so a scan reports one Node.js CPE
+// carrying the measured runtime version instead of two contradictory ones
+// (LAB-9094 AC3). wappalyzergo's Node.js entry carries no detection patterns
+// of its own and is reachable only through "implies" from 44 other apps
+// (Express, Next.js, Socket.io, ...), none of which ever carry a version, so
+// whenever wappalyzer names Node.js it names it with a "*" version. With no
+// versioned Node.js CPE present the input slice is returned untouched.
+//
+// This is not only presentation. The wildcard CPE is the CONSERVATIVE one for
+// CVE correlation - a "*" version typically matches the whole product - so
+// dropping it lets an attacker-controlled, self-reported version SUPPRESS CVE
+// matches that previously fired. That is intended: it is an explicit LAB-9094
+// acceptance criterion, and a host wanting to under-report could already just
+// expose nothing. It is written down here, not only in a PR description,
+// because it is a real narrowing of CVE matching driven by untrusted input.
+// The metrics fingerprinter emits version_verified: false alongside the
+// version, for downstream consumers that choose to honour it. That is
+// advisory and out-of-band, not a compensating control this function applies:
+// the flag lands in fingerprintMetadata["Node.js"], a different return value
+// from the cpes slice edited here, nothing joins the two, and
+// dropNodeJSWildcardCPE never consults it.
+//
+// Both halves of the test come from pkg/plugins, where the emitters build
+// their CPEs: NodeJSVersionedCPERegex is composed from the same affixes and
+// grammar as NodeJSCPE, so the matcher cannot drift away from what NodeJSCPE
+// builds FROM A NON-EMPTY VERSION. It says nothing about NodeJSCPE(""), which
+// is byte-identical to NodeJSWildcardCPE - the string this filter deletes,
+// not one the matcher matches. nodeinspector.go:180 calls NodeJSCPE(version)
+// and emits exactly that wildcard on its detected-but-unparseable-version
+// path; no live impact today, because inspector CPEs go into
+// ServiceNodeInspector.CPEs and never reach this function's cpes slice. The
+// matcher is whole-string and anchored - no Contains, no HasPrefix, no
+// splitting on ":" - so neither a malformed version nor a sibling product
+// such as "cpe:2.3:a:nodejs:undici:*:*:*:*:*:*:*:*" can push the wildcard
+// out.
+//
+// Two version grammars meet in this file: cpeWithWappalyzerVersion just above
+// writes a version into a CPE under the looser cpeVersionToken, so a version
+// it accepts but the Node grammar rejects ("20.1", say) cannot arm this
+// filter by itself and both CPEs survive. When something else arms it - the
+// metrics fingerprinter writing 24.24.0 next to wappalyzer's 20.1 - the
+// "20.1" CPE still survives, but not because the filter is disarmed: the
+// delete step is exact equality against NodeJSWildcardCPE, and a CPE carrying
+// any version is not that string. Conservative outcome either way, and
+// deliberate.
+//
+// The filter is deliberately product-specific rather than a generic
+// "wildcard loses to version" rule: a generic rule would change the output of
+// every fingerprinter in the tree at once and was not asked for. Generalise
+// it when a third product needs the same treatment.
+func dropNodeJSWildcardCPE(cpes []string) []string {
+	hasVersioned := false
+	for _, cpe := range cpes {
+		if plugins.NodeJSVersionedCPERegex.MatchString(cpe) {
+			hasVersioned = true
+			break
+		}
+	}
+	if !hasVersioned {
+		return cpes
+	}
+
+	filtered := make([]string, 0, len(cpes))
+	for _, cpe := range cpes {
+		if cpe == plugins.NodeJSWildcardCPE {
+			continue
+		}
+		filtered = append(filtered, cpe)
+	}
+	return filtered
 }
 
 // formatTechnologyWithVersion returns a technology string with version appended if present.
@@ -345,7 +522,7 @@ func checkMissingSecurityHeaders(headers http.Header, checkHSTS bool) []plugins.
 	if checkHSTS && headers.Get("Strict-Transport-Security") == "" {
 		findings = append(findings, plugins.SecurityFinding{
 			ID:          "http-missing-hsts",
-			Severity:    plugins.SeverityMedium,
+			Severity:    plugins.SeverityLow,
 			Description: "HTTP response missing Strict-Transport-Security header",
 			Evidence:    "header not present: Strict-Transport-Security",
 		})
@@ -371,8 +548,8 @@ func checkMissingSecurityHeaders(headers http.Header, checkHSTS bool) []plugins.
 }
 
 // checkCORSWildcard returns a SecurityFinding when Access-Control-Allow-Origin is set to "*".
-// Severity is elevated to Medium when Access-Control-Allow-Credentials is also "true",
-// since browsers reject this combination per the Fetch spec.
+// The credentials variant is Low since browsers reject the wildcard+credentials combination
+// per the Fetch spec; it signals a misconfiguration rather than an exploitable flaw.
 func checkCORSWildcard(headers http.Header) *plugins.SecurityFinding {
 	origin := headers.Get("Access-Control-Allow-Origin")
 	if origin != "*" {
@@ -381,7 +558,7 @@ func checkCORSWildcard(headers http.Header) *plugins.SecurityFinding {
 	if strings.EqualFold(headers.Get("Access-Control-Allow-Credentials"), "true") {
 		return &plugins.SecurityFinding{
 			ID:          "http-cors-wildcard-credentials",
-			Severity:    plugins.SeverityMedium,
+			Severity:    plugins.SeverityLow,
 			Description: "Server sends CORS wildcard with Access-Control-Allow-Credentials: true; browsers reject this combination per the Fetch spec, but it signals a server misconfiguration",
 			Evidence:    "Access-Control-Allow-Origin: * | Access-Control-Allow-Credentials: true",
 		}
@@ -475,7 +652,7 @@ func processFingerprintResult(result *fingerprinters.FingerprintResult) (string,
 	return tech, result.CPEs, result.Metadata, result.Severity
 }
 
-func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *http.Client, baseURL string, host string, misconfigs bool, target plugins.Target) ([]string, []string, map[string]map[string]any, []fingerprintedTech, []plugins.SecurityFinding, string, []byte, error) {
+func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *http.Client, baseURL string, host string, misconfigs bool) ([]string, []string, map[string]map[string]any, []fingerprintedTech, []plugins.SecurityFinding, string, []byte, error) {
 	var technologies, cpes []string
 	var fingerprintedTechs []fingerprintedTech
 	var fpFindings []plugins.SecurityFinding
@@ -484,13 +661,10 @@ func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *ht
 	fingerprintMetadata := make(map[string]map[string]any)
 	maxResponseSize := int64(10 * 1024 * 1024) // 10MB limit
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize))
+	_ = resp.Body.Close()
 	if err != nil {
 		return nil, nil, nil, nil, nil, "", nil, err
 	}
-	// Close body to release connection for reuse by active fingerprinters.
-	// Without this, the transport may not return the connection to the idle pool,
-	// causing subsequent probe requests (e.g., /varz, /version) to fail.
-	resp.Body.Close()
 
 	// Wappalyzer fingerprinting (existing)
 	// FingerprintWithInfo returns map[string]AppInfo with CPE data needed for vulnerability correlation;
@@ -500,7 +674,7 @@ func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *ht
 	for tech, appInfo := range fingerprintResult {
 		technologies = append(technologies, tech)
 		if cpe := appInfo.CPE; cpe != "" {
-			cpes = append(cpes, cpe)
+			cpes = append(cpes, cpeWithWappalyzerVersion(tech, cpe))
 		}
 	}
 
@@ -541,41 +715,8 @@ func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *ht
 		matchedFingerprinters = append(matchedFingerprinters, fp)
 	}
 
-	// Build probeClient for active fingerprinting probes.
-	// If a Dialer is available, create a fresh transport that dials new connections
-	// through the scanner core (respecting proxy, rate limits, SNI, host limits).
-	// For HTTPS the Dialer already completes the TLS handshake, so we use
-	// DialTLSContext to prevent the transport from doing a second handshake.
-	// Fall back to the original conn-pinned client when no Dialer is present.
-	var probeClient *http.Client
-	if client != nil && baseURL != "" && target.Dialer != nil {
-		isHTTPS := strings.HasPrefix(baseURL, "https")
-		var probeTransport *http.Transport
-		if isHTTPS {
-			probeTransport = &http.Transport{
-				DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-					return target.Dialer.DialTLS(ctx, target)
-				},
-			}
-		} else {
-			probeTransport = &http.Transport{
-				DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-					return target.Dialer.DialTCP(ctx, target)
-				},
-			}
-		}
-		probeClient = &http.Client{
-			Timeout:       client.Timeout,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-			Transport:     probeTransport,
-		}
-		defer probeTransport.CloseIdleConnections()
-	} else {
-		probeClient = client
-	}
-
 	// Active fingerprinters (probe specific endpoints)
-	if probeClient != nil && baseURL != "" {
+	if client != nil && baseURL != "" {
 		for fpName, endpoint := range fingerprinters.GetProbeEndpoints() {
 			// Don't re-probe "/"
 			if endpoint == "" || endpoint == "/" {
@@ -601,7 +742,7 @@ func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *ht
 				probeReq.Host = host
 			}
 
-			probeResp, err := probeClient.Do(probeReq)
+			probeResp, err := client.Do(probeReq)
 			if err != nil {
 				continue
 			}
@@ -641,13 +782,15 @@ func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *ht
 	}
 
 	// MisconfigHTTPFingerprinter phase: call CheckMisconfigs on matched fingerprinters
-	if misconfigs && probeClient != nil && baseURL != "" {
+	if misconfigs && client != nil && baseURL != "" {
 		for _, fp := range matchedFingerprinters {
 			if mfp, ok := fp.(fingerprinters.MisconfigHTTPFingerprinter); ok {
-				fpFindings = append(fpFindings, mfp.CheckMisconfigs(probeClient, baseURL, host)...)
+				fpFindings = append(fpFindings, mfp.CheckMisconfigs(client, baseURL, host)...)
 			}
 		}
 	}
+
+	cpes = dropNodeJSWildcardCPE(cpes)
 
 	return technologies, cpes, fingerprintMetadata, fingerprintedTechs, fpFindings, title, data, nil
 }

@@ -25,7 +25,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"golang.org/x/net/proxy"
@@ -50,7 +49,6 @@ type ProxyDialer struct {
 	timeout        time.Duration
 	dnsOrder       string
 	verbose        bool
-	udpWarnOnce    sync.Once
 	parsedProxyURL *url.URL
 	baseDialer     *net.Dialer
 }
@@ -108,7 +106,6 @@ func NewProxyDialer(config Config) (*ProxyDialer, error) {
 
 // dialHTTPConnect implements HTTP CONNECT tunneling for HTTP/HTTPS proxy schemes.
 func (pd *ProxyDialer) dialHTTPConnect(ctx context.Context, network, addr string) (net.Conn, error) {
-	// 1. Connect to the proxy server
 	proxyAddr := pd.parsedProxyURL.Host
 	if pd.parsedProxyURL.Port() == "" {
 		if pd.parsedProxyURL.Scheme == "https" {
@@ -121,10 +118,8 @@ func (pd *ProxyDialer) dialHTTPConnect(ctx context.Context, network, addr string
 	var conn net.Conn
 	var err error
 	if pd.parsedProxyURL.Scheme == "https" {
-		// TLS connection to proxy
-		conn, err = tls.DialWithDialer(pd.baseDialer, "tcp", proxyAddr, &tls.Config{
-			InsecureSkipVerify: true,
-		})
+		dialer := tls.Dialer{NetDialer: pd.baseDialer, Config: &tls.Config{InsecureSkipVerify: true}}
+		conn, err = dialer.DialContext(ctx, "tcp", proxyAddr)
 	} else {
 		conn, err = pd.baseDialer.DialContext(ctx, "tcp", proxyAddr)
 	}
@@ -132,10 +127,19 @@ func (pd *ProxyDialer) dialHTTPConnect(ctx context.Context, network, addr string
 		return nil, fmt.Errorf("failed to connect to HTTP proxy: %w", err)
 	}
 
-	// 2. Send CONNECT request
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	deadline := time.Now().Add(pd.timeout)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
+		conn.Close()
+		return nil, err
+	}
+
 	connectReq := fmt.Sprintf("CONNECT %s HTTP/1.1\r\nHost: %s\r\n", addr, addr)
 
-	// Add proxy auth if configured
 	if pd.parsedProxyURL.User != nil {
 		username := pd.parsedProxyURL.User.Username()
 		password, _ := pd.parsedProxyURL.User.Password()
@@ -144,17 +148,14 @@ func (pd *ProxyDialer) dialHTTPConnect(ctx context.Context, network, addr string
 	}
 	connectReq += "\r\n"
 
-	conn.SetDeadline(time.Now().Add(pd.timeout))
 	_, err = conn.Write([]byte(connectReq))
 	if err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("failed to send CONNECT: %w", err)
 	}
 
-	// 3. Read response
 	reader := bufio.NewReader(conn)
 	resp, err := http.ReadResponse(reader, nil)
-	conn.SetDeadline(time.Time{})
 	if err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("failed to read CONNECT response: %w", err)
@@ -166,6 +167,14 @@ func (pd *ProxyDialer) dialHTTPConnect(ctx context.Context, network, addr string
 		return nil, fmt.Errorf("HTTP CONNECT failed: %s", resp.Status)
 	}
 
+	if !stop() {
+		conn.Close()
+		return nil, ctx.Err()
+	}
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		conn.Close()
+		return nil, err
+	}
 	return conn, nil
 }
 
@@ -197,15 +206,18 @@ func (pd *ProxyDialer) DialContext(ctx context.Context, network, addr string) (n
 // DialTCP dials a TCP connection through the proxy.
 // Handles DNS fallback based on dnsOrder configuration.
 func (pd *ProxyDialer) DialTCP(host string, port uint16) (net.Conn, error) {
+	return pd.dialTCP(context.Background(), host, port)
+}
+
+func (pd *ProxyDialer) dialTCP(ctx context.Context, host string, port uint16) (net.Conn, error) {
 	addr := net.JoinHostPort(host, fmt.Sprintf("%d", port))
 
-	conn, err := pd.DialContext(context.Background(), "tcp", addr)
-	if err != nil && pd.dnsOrder == "pl" && host != "" {
-		// Proxy dial failed, fallback to local resolution
+	conn, err := pd.DialContext(ctx, "tcp", addr)
+	if err != nil && pd.dnsOrder == "pl" && host != "" && ctx.Err() == nil {
 		if pd.verbose {
 			log.Printf("proxy dial failed, falling back to local DNS resolution for %s\n", addr)
 		}
-		return resolveLocalFallback(host, port, "tcp", pd.baseDialer)
+		return resolveLocalFallback(ctx, host, port, "tcp", pd.baseDialer)
 	}
 
 	return conn, err
@@ -234,37 +246,35 @@ func (pd *ProxyDialer) DialTLS(host string, port uint16, tlsConfig *tls.Config) 
 }
 
 // DialUDP dials a UDP connection through the proxy.
-// Note: UDP through SOCKS5 has limitations. A warning is logged once per ProxyDialer instance.
+//
+// HTTP/HTTPS proxies cannot relay UDP (they only tunnel TCP via CONNECT), so
+// this requires a socks5/socks5h proxy. Unlike DialTCP/DialTLS, this does not
+// go through golang.org/x/net/proxy: that package's SOCKS5 client only
+// implements the CONNECT command and rejects any non-TCP network before ever
+// contacting the proxy (see golang.org/x/net/internal/socks.validateTarget),
+// so it can never succeed here regardless of what the proxy supports.
+// dialSOCKS5UDP performs the UDP ASSOCIATE handshake directly instead.
 func (pd *ProxyDialer) DialUDP(host string, port uint16) (net.Conn, error) {
-	// Log UDP limitation warning once per instance
-	pd.udpWarnOnce.Do(func() {
-		if pd.verbose {
-			log.Println("Warning: UDP through SOCKS5 proxy has limited support. Not all SOCKS5 servers support UDP.")
-		}
-	})
-
 	addr := net.JoinHostPort(host, fmt.Sprintf("%d", port))
 
-	proxyDialer, err := proxy.FromURL(pd.parsedProxyURL, pd.baseDialer)
-	if err != nil {
-		// Sanitize proxy URL in error message to avoid credential leakage
-		return nil, fmt.Errorf("failed to create proxy dialer for %s: %w", sanitizeProxyURL(pd.proxyURL), err)
+	scheme := strings.ToLower(pd.parsedProxyURL.Scheme)
+	if scheme != "socks5" {
+		return nil, fmt.Errorf("UDP scanning requires a socks5 proxy, got scheme %q (HTTP/HTTPS proxies cannot relay UDP)", scheme)
 	}
 
-	var conn net.Conn
-	// Try ContextDialer first (supports UDP)
-	if cd, ok := proxyDialer.(proxy.ContextDialer); ok {
-		conn, err = cd.DialContext(context.Background(), "udp", addr)
-	} else {
-		conn, err = proxyDialer.Dial("udp", addr)
+	var user, pass string
+	if pd.parsedProxyURL.User != nil {
+		user = pd.parsedProxyURL.User.Username()
+		pass, _ = pd.parsedProxyURL.User.Password()
 	}
+
+	conn, err := dialSOCKS5UDP(context.Background(), pd.baseDialer, pd.parsedProxyURL.Host, user, pass, pd.timeout, addr)
 
 	if err != nil && pd.dnsOrder == "pl" && host != "" {
-		// Proxy dial failed, fallback to local resolution
 		if pd.verbose {
-			log.Printf("proxy dial failed, falling back to local DNS resolution for %s\n", addr)
+			log.Printf("proxy UDP ASSOCIATE failed (%v), falling back to local DNS resolution for %s\n", err, addr)
 		}
-		return resolveLocalFallback(host, port, "udp", pd.baseDialer)
+		return resolveLocalFallback(context.Background(), host, port, "udp", pd.baseDialer)
 	}
 
 	return conn, err

@@ -114,6 +114,7 @@ func SCTPScan(ctx context.Context, targets []plugins.Target, config Config) ([]p
 		default:
 		}
 		target.Misconfigs = config.Misconfigs
+		target.Deep = config.Deep
 		result, err := safeScanTarget(target, func() (*plugins.Service, error) {
 			return config.SCTPScanTarget(target)
 		})
@@ -137,6 +138,7 @@ func UDPScan(ctx context.Context, targets []plugins.Target, config Config) ([]pl
 		default:
 		}
 		target.Misconfigs = config.Misconfigs
+		target.Deep = config.Deep
 		result, err := safeScanTarget(target, func() (*plugins.Service, error) {
 			return config.UDPScanTarget(target)
 		})
@@ -166,6 +168,10 @@ func safeScanTarget(target plugins.Target, fn func() (*plugins.Service, error)) 
 
 // ScanTargets fingerprints service(s) running given a list of targets.
 func ScanTargets(ctx context.Context, targets []plugins.Target, config Config) ([]plugins.Service, error) {
+	if err := config.normalizeDepth(); err != nil {
+		return nil, err
+	}
+
 	targets = ResolveTargets(targets, config)
 
 	if config.SCTP {
@@ -176,13 +182,10 @@ func ScanTargets(ctx context.Context, targets []plugins.Target, config Config) (
 	}
 
 	pool := NewScanPool(config)
+	config.probeRateLimiter = pool.rateLimiter
 	if config.OnProgress != nil {
 		pool.WithProgress(config.OnProgress)
 	}
-	// Propagate the pool's rate limiter into the config so that plugin-initiated
-	// probe connections (e.g., HTTP active probes via target.Dialer) respect the
-	// same throughput ceiling as scanner-initiated connections.
-	config.ProbeRateLimiter = pool.rateLimiter
 	fn := func(target plugins.Target) ([]plugins.Service, error) {
 		results, err := config.SimpleScanTarget(target)
 		if err != nil {
