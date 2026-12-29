@@ -15,6 +15,7 @@
 package plugins
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -216,6 +217,7 @@ const (
 	ProtoNRPE              = "nrpe"
 	ProtoNetbios           = "netbios"
 	ProtoNFS               = "nfs"
+	ProtoNodeInspector     = "node-inspector"
 	ProtoNTP               = "ntp"
 	ProtoOMRONFINS         = "omron-fins"
 	ProtoOPCUA             = "opcua"
@@ -1018,6 +1020,10 @@ func (e Service) Metadata() Metadata {
 		var p ServiceNFS
 		_ = json.Unmarshal(e.Raw, &p)
 		return p
+	case ProtoNodeInspector:
+		var p ServiceNodeInspector
+		_ = json.Unmarshal(e.Raw, &p)
+		return p
 	case ProtoPFCP:
 		var p ServicePFCP
 		_ = json.Unmarshal(e.Raw, &p)
@@ -1076,12 +1082,13 @@ func CreateHTTPServiceFrom(target Target, m Metadata, tls bool, version string, 
 }
 
 type Target struct {
-	Address    netip.AddrPort
-	Host       string
-	Misconfigs bool
-	Deep       bool
-	DialTCP    func(address string, timeout time.Duration) (net.Conn, error)
-	DialUDP    func(address string, timeout time.Duration) (net.Conn, error)
+	Address      netip.AddrPort
+	Host         string
+	Misconfigs   bool
+	Deep         bool
+	DialTCP      func(address string, timeout time.Duration) (net.Conn, error)
+	DialUDP      func(address string, timeout time.Duration) (net.Conn, error)
+	DialFollowup func(context.Context) (net.Conn, error) `json:"-"`
 }
 
 // FollowupTCP opens a fresh TCP connection through DialTCP when the scan
@@ -2276,6 +2283,13 @@ type ServiceNeo4j struct {
 }
 
 func (e ServiceNeo4j) Type() string { return ProtoNeo4j }
+
+type ServiceNodeInspector struct {
+	ProtocolVersion string   `json:"protocol_version,omitempty"` // Inspector wire protocol revision (e.g. "1.1")
+	CPEs            []string `json:"cpes,omitempty"`             // Common Platform Enumeration identifiers
+}
+
+func (e ServiceNodeInspector) Type() string { return ProtoNodeInspector }
 
 type ServiceNRPE struct {
 	CommandArgsEnabled *bool    `json:"command_args_enabled,omitempty"`
