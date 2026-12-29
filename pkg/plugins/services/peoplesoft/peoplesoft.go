@@ -309,7 +309,7 @@ func (p *PeopleSoftPlugin) Run(conn net.Conn, timeout time.Duration, target plug
 		PSToken: psToken,
 		CPEs:    buildPeopleSoftCPEs(version),
 	}
-	service := plugins.CreateServiceFrom(target, payload, false, version, plugins.TCP)
+	service := plugins.CreateHTTPServiceFrom(target, payload, false, version, plugins.TCP)
 	if target.Misconfigs {
 		service.AnonymousAccess = true
 		service.SecurityFindings = append(service.SecurityFindings, peopleSoftFinding())
@@ -335,7 +335,7 @@ func (p *PeopleSoftTLSPlugin) Run(conn net.Conn, timeout time.Duration, target p
 		PSToken: psToken,
 		CPEs:    buildPeopleSoftCPEs(version),
 	}
-	service := plugins.CreateServiceFrom(target, payload, true, version, plugins.TCPTLS)
+	service := plugins.CreateHTTPServiceFrom(target, payload, true, version, plugins.TCPTLS)
 	if target.Misconfigs {
 		service.AnonymousAccess = true
 		service.SecurityFindings = append(service.SecurityFindings, peopleSoftFinding())

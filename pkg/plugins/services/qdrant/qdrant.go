@@ -175,7 +175,7 @@ func (p *QdrantPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.
 	cpe := buildQdrantCPE(version)
 	payload.CPEs = []string{cpe}
 
-	return plugins.CreateServiceFrom(target, payload, false, version, plugins.TCP), nil
+	return plugins.CreateHTTPServiceFrom(target, payload, false, version, plugins.TCP), nil
 }
 
 func (p *QdrantPlugin) PortPriority(port uint16) bool {

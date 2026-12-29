@@ -515,7 +515,7 @@ func (p *Plugin) Run(conn net.Conn, timeout time.Duration, target plugins.Target
 		WSDLExposed: res.wsdlExposed,
 		CPEs:        []string{buildSOACPE(res.product, res.version)},
 	}
-	service := plugins.CreateServiceFrom(target, payload, false, "", plugins.TCP)
+	service := plugins.CreateHTTPServiceFrom(target, payload, false, "", plugins.TCP)
 	if target.Misconfigs {
 		if res.anonymous {
 			service.AnonymousAccess = true
@@ -553,7 +553,7 @@ func (p *TLSPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Tar
 		WSDLExposed: res.wsdlExposed,
 		CPEs:        []string{buildSOACPE(res.product, res.version)},
 	}
-	service := plugins.CreateServiceFrom(target, payload, true, "", plugins.TCPTLS)
+	service := plugins.CreateHTTPServiceFrom(target, payload, true, "", plugins.TCPTLS)
 	if target.Misconfigs {
 		if res.anonymous {
 			service.AnonymousAccess = true

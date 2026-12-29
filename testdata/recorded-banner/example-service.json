@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "product": "example-service",
+  "contains": ["Example-Service/", "ready"]
+}

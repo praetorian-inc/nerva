@@ -16,17 +16,19 @@ package scan
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
-	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/praetorian-inc/nerva/pkg/plugins"
+	"github.com/praetorian-inc/nerva/pkg/plugins/oseol"
 )
 
 var dialer = &net.Dialer{
@@ -68,19 +70,35 @@ func newPrefixConn(conn net.Conn, prefix []byte) net.Conn {
 	}
 }
 
+// tlsProbeConn carries a proxy-aware raw TCP dial so CheckTLS extra ClientHellos
+// reuse the scan's routing instead of net.Dial to RemoteAddr (which is the proxy).
+type tlsProbeConn struct {
+	net.Conn
+	dialRaw func() (net.Conn, error)
+	sni     string
+}
+
+func (c *tlsProbeConn) Unwrap() net.Conn { return c.Conn }
+
+func (c *tlsProbeConn) DialRawTCP() (net.Conn, error) { return c.dialRaw() }
+
+func (c *tlsProbeConn) ProbeSNI() string { return c.sni }
+
+func (c *Config) wrapTLSProbe(conn net.Conn, target plugins.Target) net.Conn {
+	sni := target.Host
+	return &tlsProbeConn{
+		Conn: conn,
+		sni:  sni,
+		dialRaw: func() (net.Conn, error) {
+			return c.DialTCP(target)
+		},
+	}
+}
+
 func init() {
 	setupPlugins()
-	cipherSuites := make([]uint16, 0)
-
-	for _, suite := range tls.CipherSuites() {
-		cipherSuites = append(cipherSuites, suite.ID)
-	}
-
-	for _, suite := range tls.InsecureCipherSuites() {
-		cipherSuites = append(cipherSuites, suite.ID)
-	}
 	tlsConfig.InsecureSkipVerify = true //nolint:gosec
-	tlsConfig.CipherSuites = cipherSuites
+	tlsConfig.CipherSuites = plugins.AllCipherSuiteIDs()
 	tlsConfig.MinVersion = tls.VersionTLS10
 	tlsConfig.Renegotiation = tls.RenegotiateFreelyAsClient
 }
@@ -204,13 +222,6 @@ func (c *Config) SCTPScanTarget(target plugins.Target) (*plugins.Service, error)
 	return nil, nil
 }
 
-// simpleScanTarget attempts to identify the service that is running on a given
-// port. The fingerprinter supports two modes of operation referred to as the
-// fast lane and slow lane. The fast lane aims to be as fast as possible and
-// only attempts to fingerprint services by mapping them to their default port.
-// The slow lane isn't as focused on performance and instead tries to be as
-// accurate as possible.
-
 func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, error) {
 	if err := c.normalizeDepth(); err != nil {
 		return nil, err
@@ -218,7 +229,6 @@ func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, er
 
 	port := target.Address.Port()
 
-	// first check the default port mappings for TCP / TLS
 	for _, plugin := range sortedTCPPlugins {
 		if !plugin.PortPriority(port) {
 			continue
@@ -238,12 +248,21 @@ func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, er
 	}
 
 	tlsConn, tlsErr := c.DialTLS(target)
+	defer func() {
+		if tlsConn != nil {
+			_ = tlsConn.Close()
+		}
+	}()
 	isTLS := tlsErr == nil
-	if isRemoteTLSAlert(tlsErr) {
-		// A peer TLS alert proves the port uses TLS, so skip plaintext probes.
+	if isTLSHandshakeFailure(tlsErr) {
 		if c.Verbose {
 			log.Printf("%v %v-> peer rejected TLS handshake; skipping plaintext probes\n",
 				target.Address.String(), target.Host)
+		}
+		if c.Misconfigs {
+			if svc := c.tlsAlertMisconfigService(target); svc != nil {
+				return []*plugins.Service{svc}, nil
+			}
 		}
 		return nil, nil
 	}
@@ -253,7 +272,9 @@ func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, er
 				continue
 			}
 
-			result, err := simplePluginRunner(tlsConn, target, c, plugin)
+			conn := tlsConn
+			tlsConn = nil
+			result, err := simplePluginRunner(conn, target, c, plugin)
 			if err != nil && c.Verbose {
 				log.Printf("error: %v scanning %v\n", err, target.Address.String())
 			}
@@ -268,12 +289,9 @@ func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, er
 		}
 	}
 
-	// if we're fast mode, return (because fast mode only checks the default port service mapping)
 	if c.FastMode {
 		return nil, nil
 	}
-
-	// Slow lane: pre-read banner to narrow plugin candidates before iterating.
 
 	if isTLS {
 		tlsCandidates := sortedTCPTLSPlugins
@@ -315,6 +333,13 @@ func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, er
 			}
 			if result != nil && err == nil {
 				return []*plugins.Service{result}, nil
+			}
+		}
+		if c.Misconfigs {
+			conn := tlsConn
+			tlsConn = nil
+			if svc := unrecognizedTLSService(target, conn); svc != nil {
+				return []*plugins.Service{svc}, nil
 			}
 		}
 	} else {
@@ -364,13 +389,35 @@ func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, er
 	return nil, nil
 }
 
-// isRemoteTLSAlert reports whether crypto/tls received a valid peer alert.
-func isRemoteTLSAlert(err error) bool {
-	var opErr *net.OpError
-	return errors.As(err, &opErr) && opErr.Op == "remote error"
+func isTLSHandshakeFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	if _, ok := plugins.RemoteTLSAlert(err); ok {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "protocol version") ||
+		strings.Contains(msg, "no_protocols_available") ||
+		strings.Contains(msg, "no protocols available")
 }
 
-// This will attempt to close the provided Conn after running the plugin.
+func (c *Config) tlsAlertMisconfigService(target plugins.Target) *plugins.Service {
+	dial := func() (net.Conn, error) {
+		return c.DialTCP(target)
+	}
+	return unknownTLSService(target, plugins.ProbeTLSMisconfigs(dial, target.Host))
+}
+
+func unknownTLSService(target plugins.Target, findings []plugins.SecurityFinding) *plugins.Service {
+	if len(findings) == 0 {
+		return nil
+	}
+	svc := plugins.CreateServiceFrom(target, nil, true, "", plugins.TCP)
+	svc.SecurityFindings = findings
+	return svc
+}
+
 func simplePluginRunner(
 	conn net.Conn,
 	target plugins.Target,
@@ -379,7 +426,6 @@ func simplePluginRunner(
 ) (*plugins.Service, error) {
 	defer conn.Close()
 
-	// Log probe start.
 	if config.Verbose {
 		log.Printf("%v %v-> scanning %v\n",
 			target.Address.String(),
@@ -390,9 +436,30 @@ func simplePluginRunner(
 
 	target.Misconfigs = config.Misconfigs
 	target.Deep = config.Deep
+	scanTarget := target
+	target.DialTCP = func(_ string, _ time.Duration) (net.Conn, error) {
+		return config.DialTCP(scanTarget)
+	}
+	target.DialUDP = func(_ string, _ time.Duration) (net.Conn, error) {
+		return config.DialUDP(scanTarget)
+	}
+	var dial func(context.Context, plugins.Target) (net.Conn, error)
+	switch plugin.Type() {
+	case plugins.TCP:
+		dial = config.dialTCP
+	case plugins.TCPTLS:
+		dial = config.dialTLS
+	}
+	if dial != nil {
+		target.DialFollowup = func(ctx context.Context) (net.Conn, error) {
+			return config.dialFollowup(ctx, scanTarget, dial)
+		}
+	}
 	result, err := plugin.Run(conn, config.DefaultTimeout, target)
+	if err == nil {
+		oseol.Enrich(result, config.Misconfigs)
+	}
 
-	// Log probe completion.
 	if config.Verbose {
 		log.Printf(
 			"%v %v-> completed %v\n",
@@ -402,6 +469,23 @@ func simplePluginRunner(
 		)
 	}
 	return result, err
+}
+
+func (c *Config) dialFollowup(
+	ctx context.Context, target plugins.Target, dial func(context.Context, plugins.Target) (net.Conn, error),
+) (net.Conn, error) {
+	timeout := c.DefaultTimeout
+	if timeout <= 0 {
+		timeout = dialer.Timeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if c.probeRateLimiter != nil {
+		if err := c.probeRateLimiter.Wait(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return dial(ctx, target)
 }
 
 // getProxyDialer returns a cached ProxyDialer or creates a new one.
@@ -443,57 +527,67 @@ func (c *Config) getProxyDialer() (*ProxyDialer, error) {
 }
 
 func (c *Config) DialTLS(target plugins.Target) (net.Conn, error) {
+	return c.dialTLS(context.Background(), target)
+}
+
+func (c *Config) dialTLS(ctx context.Context, target plugins.Target) (net.Conn, error) {
 	config := &tlsConfig
 	if target.Host != "" {
-		// make a new config clone to add the custom host for each new tls connection
 		cfg := config.Clone()
 		cfg.ServerName = target.Host
 		config = cfg
 	}
 
-	ip := target.Address.Addr().String()
-	port := target.Address.Port()
-	dialHost := ip
-	if ip == "0.0.0.0" && target.Host != "" {
-		dialHost = target.Host
+	raw, err := c.dialTCP(ctx, target)
+	if err != nil {
+		return nil, err
 	}
-
-	// Use ProxyDialer for TLS if proxy is configured
-	if c.Proxy != "" {
-		pd, err := c.getProxyDialer()
-		if err != nil {
-			return nil, err
+	conn, err := c.handshakeTLS(ctx, raw, target, config)
+	if outcome := plugins.ClassifyHandshakeError(err); outcome != plugins.HandshakeRejected && outcome != plugins.HandshakeAbrupt {
+		return conn, err
+	}
+	classical := config.Clone()
+	classical.CurvePreferences = plugins.ClassicalTLSGroups()
+	if raw, dialErr := c.dialTCP(ctx, target); dialErr == nil {
+		retry, retryErr := c.handshakeTLS(ctx, raw, target, classical)
+		if retryErr == nil {
+			return retry, nil
 		}
-		return pd.DialTLS(dialHost, port, config)
+		if !isTLSHandshakeFailure(err) && isTLSHandshakeFailure(retryErr) {
+			return nil, retryErr
+		}
 	}
-
-	// Non-proxy path: Dial TCP first, then wrap with TLS Client
-	conn, err := c.DialTCP(target)
-	if err != nil {
-		return nil, err
-	}
-
-	tlsConn := tls.Client(conn, config)
-	_ = conn.SetDeadline(time.Now().Add(c.DefaultTimeout))
-	err = tlsConn.Handshake()
-	_ = conn.SetDeadline(time.Time{})
-	if err != nil {
-		conn.Close()
-		return nil, err
-	}
-
-	return tlsConn, nil
+	return nil, err
 }
 
-func resolveLocalFallback(host string, port uint16, network string, d *net.Dialer) (net.Conn, error) {
-	addrs, err := net.LookupIP(host)
+func unrecognizedTLSService(target plugins.Target, conn net.Conn) *plugins.Service {
+	if conn == nil {
+		return nil
+	}
+	defer conn.Close()
+	return unknownTLSService(target, plugins.CheckTLS(conn))
+}
+
+func (c *Config) handshakeTLS(ctx context.Context, raw net.Conn, target plugins.Target, config *tls.Config) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.DefaultTimeout)
+	defer cancel()
+	tlsConn := tls.Client(raw, config)
+	if err := tlsConn.HandshakeContext(ctx); err != nil {
+		raw.Close()
+		return nil, err
+	}
+	return c.wrapTLSProbe(tlsConn, target), nil
+}
+
+func resolveLocalFallback(ctx context.Context, host string, port uint16, network string, d *net.Dialer) (net.Conn, error) {
+	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil {
 		return nil, fmt.Errorf("fallback dns resolution failed for %s: %w", host, err)
 	}
 	var lastErr error
 	for _, ip := range addrs {
 		addr := net.JoinHostPort(ip.String(), fmt.Sprintf("%d", port))
-		conn, err := d.Dial(network, addr)
+		conn, err := d.DialContext(ctx, network, addr)
 		if err == nil {
 			return conn, nil
 		}
@@ -503,6 +597,10 @@ func resolveLocalFallback(host string, port uint16, network string, d *net.Diale
 }
 
 func (c *Config) DialTCP(target plugins.Target) (net.Conn, error) {
+	return c.dialTCP(context.Background(), target)
+}
+
+func (c *Config) dialTCP(ctx context.Context, target plugins.Target) (net.Conn, error) {
 	ip := target.Address.Addr().String()
 	port := target.Address.Port()
 
@@ -512,16 +610,15 @@ func (c *Config) DialTCP(target plugins.Target) (net.Conn, error) {
 	}
 
 	if c.Proxy != "" {
-		// Use cached proxy dialer for performance
 		pd, err := c.getProxyDialer()
 		if err != nil {
 			return nil, err
 		}
-		return pd.DialTCP(dialHost, port)
+		return pd.dialTCP(ctx, dialHost, port)
 	}
 
 	addr := net.JoinHostPort(dialHost, fmt.Sprintf("%d", port))
-	return dialer.Dial("tcp", addr)
+	return dialer.DialContext(ctx, "tcp", addr)
 }
 
 func (c *Config) DialUDP(target plugins.Target) (net.Conn, error) {

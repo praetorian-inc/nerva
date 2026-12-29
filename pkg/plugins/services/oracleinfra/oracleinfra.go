@@ -496,7 +496,7 @@ func runInfra(conn net.Conn, timeout time.Duration, target plugins.Target, tls b
 // (TLS only) appends the generic TLS checks. Shared by both transport variants
 // (DRY).
 func finishInfra(conn net.Conn, target plugins.Target, payload plugins.ServiceOracleInfra, version string, tls bool, transport plugins.Protocol, anon bool, finding plugins.SecurityFinding) *plugins.Service {
-	service := plugins.CreateServiceFrom(target, payload, tls, version, transport)
+	service := plugins.CreateHTTPServiceFrom(target, payload, tls, version, transport)
 	if target.Misconfigs {
 		// AnonymousAccess and the "responded without credentials" exposure
 		// finding are asserted only when the surface actually answered
@@ -614,7 +614,7 @@ func (p *VBoxWebPlugin) Run(conn net.Conn, timeout time.Duration, target plugins
 	payload := plugins.ServiceVirtualBoxWeb{
 		CPEs: []string{buildVBoxCPE()},
 	}
-	service := plugins.CreateServiceFrom(target, payload, false, "", plugins.TCP)
+	service := plugins.CreateHTTPServiceFrom(target, payload, false, "", plugins.TCP)
 	if target.Misconfigs {
 		service.AnonymousAccess = true
 		service.SecurityFindings = append(service.SecurityFindings, vboxFinding())

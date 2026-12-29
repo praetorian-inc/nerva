@@ -19,6 +19,7 @@ import (
 	"encoding/binary"
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -404,6 +405,10 @@ func TestCheckEOLOSVersion(t *testing.T) {
 		{"6.2.9200", false, plugins.SeverityMedium},
 		{"6.3.9600", false, plugins.SeverityMedium},
 		{"10.0.19041", true, ""},
+		{"6.1", true, ""},
+		{"6.1.7601oops", true, ""},
+		{"6.1.7601.1", true, ""},
+		{"-6.1.7601", true, ""},
 		{"", true, ""},
 		{"invalid", true, ""},
 	}
@@ -426,6 +431,9 @@ func TestCheckEOLOSVersion(t *testing.T) {
 			}
 			if finding.Severity != tt.expectedSeverity {
 				t.Errorf("finding.Severity = %q, want %q", finding.Severity, tt.expectedSeverity)
+			}
+			if finding.Evidence != tt.osVersion || !strings.Contains(finding.Description, "Lifecycle:") {
+				t.Fatalf("RDP bypassed shared evidence/formatting: %+v", finding)
 			}
 		})
 	}
@@ -466,7 +474,7 @@ func createNTLMChallengeResponseWithVersion(major, minor, build uint16) []byte {
 	// Point to right after the 56-byte fixed header (offset from NTLM start = 56,
 	// but our buffer has a 4-byte ASN.1 prefix before NTLM, so NTLM starts at offset 4).
 	// DetectRDPAuth strips bytes before NTLMSSP, so offsets are relative to NTLM start.
-	targetInfoOffset := uint32(56) // offset from NTLM start
+	targetInfoOffset := uint32(56)                        // offset from NTLM start
 	_ = binary.Write(buf, binary.LittleEndian, uint16(4)) // terminator AV_PAIR = 4 bytes
 	_ = binary.Write(buf, binary.LittleEndian, uint16(4))
 	_ = binary.Write(buf, binary.LittleEndian, targetInfoOffset)
@@ -569,9 +577,9 @@ func TestRDPPlugin_NLADisabled(t *testing.T) {
 	// flags (0x00), length (0x08, 0x00), then selectedProtocol = 0x01 0x00 0x00 0x00.
 	nlaDisabledResponse := []byte{
 		0x03, 0x00, 0x00, 0x13, 0x0e, 0xd0, 0x00, 0x00, 0x12, 0x34, 0x00, // generic signature (11 bytes)
-		0x02,                   // typeNegRSP
-		0x00,                   // flags
-		0x08, 0x00,             // length
+		0x02,       // typeNegRSP
+		0x00,       // flags
+		0x08, 0x00, // length
 		0x01, 0x00, 0x00, 0x00, // selectedProtocol = 0x01 (SSL only)
 	}
 	conn := &mockConn{readData: nlaDisabledResponse}
@@ -606,9 +614,9 @@ func TestRDPPlugin_MisconfigsFalse(t *testing.T) {
 	// Same response as TestRDPPlugin_NLADisabled but with Misconfigs=false.
 	nlaDisabledResponse := []byte{
 		0x03, 0x00, 0x00, 0x13, 0x0e, 0xd0, 0x00, 0x00, 0x12, 0x34, 0x00, // generic signature (11 bytes)
-		0x02,                   // typeNegRSP
-		0x00,                   // flags
-		0x08, 0x00,             // length
+		0x02,       // typeNegRSP
+		0x00,       // flags
+		0x08, 0x00, // length
 		0x01, 0x00, 0x00, 0x00, // selectedProtocol = 0x01 (SSL only)
 	}
 	conn := &mockConn{readData: nlaDisabledResponse}
@@ -716,5 +724,49 @@ func TestTLSPlugin_EOL(t *testing.T) {
 	}
 	if service.SecurityFindings[0].Severity != plugins.SeverityHigh {
 		t.Errorf("SecurityFindings[0].Severity = %q, want high", service.SecurityFindings[0].Severity)
+	}
+}
+
+// TestDetectRDPAuthTargetInfoNearBufferEndNoPanic is a regression test: an NTLM
+// challenge with TargetInfoLen 1-3 whose offset leaves < 4 bytes (an AV_PAIR header)
+// before the buffer end previously overran.
+func TestDetectRDPAuthTargetInfoNearBufferEndNoPanic(t *testing.T) {
+	challenge := make([]byte, 56)
+	copy(challenge[0:8], []byte("NTLMSSP\x00"))
+	binary.LittleEndian.PutUint32(challenge[8:12], 2)   // MessageType
+	binary.LittleEndian.PutUint16(challenge[40:42], 1)  // TargetInfoLen
+	binary.LittleEndian.PutUint16(challenge[42:44], 1)  // TargetInfoMaxLen
+	binary.LittleEndian.PutUint32(challenge[44:48], 53) // offset: 3 bytes left
+	copy(challenge[52:56], []byte{0, 0, 0, 0x0F})       // Version[4:]
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		buf := make([]byte, 1024)
+		_, _ = c.Read(buf)
+		_, _ = c.Write(challenge)
+	}()
+
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	info, isRDP, err := DetectRDPAuth(conn, 2*time.Second)
+	if !isRDP || info == nil {
+		t.Errorf("expected recognised NTLM challenge, got isRDP=%v info=%v", isRDP, info)
+	}
+	if err == nil {
+		t.Error("expected error for invalid TargetInfo bounds")
 	}
 }

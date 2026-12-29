@@ -39,6 +39,11 @@ Detection Strategy (best-effort, non-fatal errors):
     - A redirect (301/302/303/307/308) Location header points to a
       /spatialstudio/ path
 
+  A redirect counts only when it moves the request to a different path; one
+  that repeats the requested path (ignoring host, scheme, port, query string,
+  letter case and a trailing slash) is NOT counted, because generic host and HTTPS
+  redirects preserve the path (see plugins.RedirectChangesPath).
+
   The bare substring "spatialstudio" echoed back in a soft-404 or
   access-denied page is NOT sufficient on its own; the plugin requires
   product-specific body markers or a structured API response.
@@ -211,7 +216,7 @@ func evaluateSpatialStudio(evs []spatialEvidence) (title string, version string,
 		}
 
 		// Spatial Studio signal: redirect to /spatialstudio/ context root.
-		if isRedirect(ev.statusCode) && locationPointsToSpatialStudio(ev.location) {
+		if isRedirect(ev.statusCode) && locationPointsToSpatialStudio(ev.location) && plugins.RedirectChangesPath(ev.path, ev.location) {
 			detected = true
 			matched = true
 		}
@@ -292,7 +297,7 @@ func (p *SpatialStudioPlugin) Run(conn net.Conn, timeout time.Duration, target p
 		Version: version,
 		CPEs:    []string{buildSpatialStudioCPE(version)},
 	}
-	service := plugins.CreateServiceFrom(target, payload, false, version, plugins.TCP)
+	service := plugins.CreateHTTPServiceFrom(target, payload, false, version, plugins.TCP)
 	if target.Misconfigs {
 		service.SecurityFindings = append(service.SecurityFindings, spatialStudioFinding())
 	}
@@ -318,7 +323,7 @@ func (p *SpatialStudioTLSPlugin) Run(conn net.Conn, timeout time.Duration, targe
 		Version: version,
 		CPEs:    []string{buildSpatialStudioCPE(version)},
 	}
-	service := plugins.CreateServiceFrom(target, payload, true, version, plugins.TCPTLS)
+	service := plugins.CreateHTTPServiceFrom(target, payload, true, version, plugins.TCPTLS)
 	if target.Misconfigs {
 		service.SecurityFindings = append(service.SecurityFindings, spatialStudioFinding())
 		service.SecurityFindings = append(service.SecurityFindings, plugins.CheckTLS(conn)...)

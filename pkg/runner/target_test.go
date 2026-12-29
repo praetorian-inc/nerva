@@ -122,6 +122,30 @@ func TestParseTarget(t *testing.T) {
 			wantErr:  false,
 		},
 		{
+			name:     "hostname with port defers resolution",
+			input:    "example.com:443",
+			wantAddr: "0.0.0.0:443",
+			wantHost: "example.com",
+		},
+		{
+			name:     "pinned IPv4 with hostname",
+			input:    "93.184.216.34:443|example.com",
+			wantAddr: "93.184.216.34:443",
+			wantHost: "example.com",
+		},
+		{
+			name:     "pinned IPv6 with hostname",
+			input:    "[2001:db8::1]:443|example.com",
+			wantAddr: "[2001:db8::1]:443",
+			wantHost: "example.com",
+		},
+		{
+			name:        "pinned form requires an IP",
+			input:       "example.com:443|example.com",
+			wantErr:     true,
+			errContains: "invalid target",
+		},
+		{
 			name:     "port zero",
 			input:    "192.168.1.1:0",
 			wantAddr: "192.168.1.1:0",

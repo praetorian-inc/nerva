@@ -228,10 +228,22 @@ func TestEvaluateSpatialStudio(t *testing.T) {
 			expected: true,
 		},
 		{
-			name: "308 Permanent Redirect to spatialstudio",
+			name: "308 trailing-slash redirect of /spatialstudio does not trigger",
 			evidence: []spatialEvidence{
 				{
 					path:       "/spatialstudio",
+					statusCode: http.StatusPermanentRedirect,
+					location:   "/spatialstudio/",
+					body:       "",
+				},
+			},
+			expected: false,
+		},
+		{
+			name: "308 Permanent Redirect from root to spatialstudio",
+			evidence: []spatialEvidence{
+				{
+					path:       "/",
 					statusCode: http.StatusPermanentRedirect,
 					location:   "/spatialstudio/",
 					body:       "",
@@ -605,4 +617,53 @@ func TestSpatialStudioSecurityFindings(t *testing.T) {
 func TestServiceSpatialStudio_Type(t *testing.T) {
 	s := plugins.ServiceSpatialStudio{Title: "test", Version: "1.0"}
 	assert.Equal(t, "oracle_spatial_studio", s.Type())
+}
+
+func TestEvaluateSpatialStudio_PathPreservingRedirectDoesNotTrigger(t *testing.T) {
+	paths := []string{"/spatialstudio", "/spatialstudio/api/v1/", "/spatialstudio/oauth/v1/"}
+	statuses := []int{301, 302, 307, 308}
+	for _, p := range paths {
+		for _, s := range statuses {
+			t.Run(fmt.Sprintf("%s_%d", p, s), func(t *testing.T) {
+				_, _, detected := evaluateSpatialStudio([]spatialEvidence{
+					{path: p, statusCode: s, location: "https://other.example.test" + p},
+				})
+				assert.False(t, detected)
+			})
+		}
+	}
+
+	t.Run("trailing slash added to /spatialstudio", func(t *testing.T) {
+		_, _, detected := evaluateSpatialStudio([]spatialEvidence{
+			{path: "/spatialstudio", statusCode: http.StatusMovedPermanently, location: "https://other.example.test/spatialstudio/"},
+		})
+		assert.False(t, detected)
+	})
+}
+
+func TestSpatialStudioPlugin_Run_NegativePathPreservingRedirect(t *testing.T) {
+	// Generic host/HTTPS redirects repeat the requested path on another host.
+	// That is not product evidence and must not detect.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Empty body: a body that echoes the URL trips the api/v1 substring signal that LAB-7049 owns.
+		w.Header().Set("Location", "https://other.example.test"+r.URL.Path)
+		w.WriteHeader(http.StatusMovedPermanently)
+	}))
+	defer server.Close()
+
+	addr := parseTestServerAddr(t, server.URL)
+	conn, err := net.DialTimeout("tcp", strings.TrimPrefix(server.URL, "http://"), 5*time.Second)
+	require.NoError(t, err)
+	defer conn.Close()
+
+	target := plugins.Target{
+		Host:    addr.Addr().String(),
+		Address: addr,
+	}
+
+	plugin := &SpatialStudioPlugin{}
+	service, err := plugin.Run(conn, 5*time.Second, target)
+
+	require.NoError(t, err)
+	assert.Nil(t, service)
 }

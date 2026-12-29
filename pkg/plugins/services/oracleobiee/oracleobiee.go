@@ -269,7 +269,7 @@ func (p *Plugin) Run(conn net.Conn, timeout time.Duration, target plugins.Target
 		Surface: surface,
 		CPEs:    []string{buildOBIEECPE(surface)},
 	}
-	return plugins.CreateServiceFrom(target, payload, false, "", plugins.TCP), nil
+	return plugins.CreateHTTPServiceFrom(target, payload, false, "", plugins.TCP), nil
 }
 
 func (p *Plugin) PortPriority(port uint16) bool { return port == 9704 || port == 9502 }
@@ -293,7 +293,7 @@ func (p *TLSPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Tar
 		Surface: surface,
 		CPEs:    []string{buildOBIEECPE(surface)},
 	}
-	service := plugins.CreateServiceFrom(target, payload, true, "", plugins.TCPTLS)
+	service := plugins.CreateHTTPServiceFrom(target, payload, true, "", plugins.TCPTLS)
 	if target.Misconfigs {
 		service.SecurityFindings = append(service.SecurityFindings, plugins.CheckTLS(conn)...)
 	}

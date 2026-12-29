@@ -503,6 +503,10 @@ func TestORDSPlugin_Run_PositiveViaServerHeaderVersion(t *testing.T) {
 	assert.True(t, ordsService.AICapable)
 	require.Len(t, ordsService.CPEs, 1)
 	assert.Contains(t, ordsService.CPEs, "cpe:2.3:a:oracle:rest_data_services:24.1.0:*:*:*:*:*:*:*")
+
+	// Product protocol is preserved; the HTTP base is reported separately.
+	assert.Equal(t, plugins.ProtoOracleORDS, service.Protocol)
+	assert.Equal(t, plugins.ProtoHTTP, service.BaseProtocol)
 }
 
 func TestORDSPlugin_Run_PositiveViaAPEXHeader(t *testing.T) {
@@ -691,6 +695,9 @@ func TestORDSTLSPlugin_Run_PositiveViaServerHeaderVersion(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, ordsService.AICapable)
 	assert.Contains(t, ordsService.CPEs, "cpe:2.3:a:oracle:rest_data_services:22.4.3:*:*:*:*:*:*:*")
+
+	assert.Equal(t, plugins.ProtoOracleORDS, service.Protocol)
+	assert.Equal(t, plugins.ProtoHTTPS, service.BaseProtocol)
 }
 
 func TestORDSTLSPlugin_Metadata(t *testing.T) {

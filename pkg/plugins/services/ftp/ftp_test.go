@@ -18,11 +18,14 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/ory/dockertest/v3"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/praetorian-inc/nerva/pkg/plugins"
 	"github.com/praetorian-inc/nerva/pkg/test"
@@ -121,6 +124,315 @@ func TestFTPSecurityFindings(t *testing.T) {
 	if service.AnonymousAccess {
 		t.Error("expected AnonymousAccess to be false")
 	}
+}
+
+func TestFTPAnonymousLoginIndependentOfBannerFamily(t *testing.T) {
+	// I3: anonymous success must emit ftp-anonymous-login for more than one
+	// banner family once isFTPBanner has already accepted the service.
+	banners := []struct {
+		name   string
+		banner string
+	}{
+		{"generic-low-confidence", "220 Welcome\r\n"},
+		{"vsftpd", "220 (vsFTPd 3.0.5)\r\n"},
+		{"proftpd", "220 ProFTPD 1.3.5 Server (Debian)\r\n"},
+		{"filezilla", "220 FileZilla Server version 0.9.60\r\n"},
+		{"microsoft-iis", "220 Microsoft FTP Service\r\n"},
+	}
+
+	for _, tc := range banners {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			defer listener.Close()
+
+			go func() {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				_, _ = conn.Write([]byte(tc.banner))
+				buf := make([]byte, 256)
+				n, err := conn.Read(buf)
+				if err != nil || n == 0 {
+					return
+				}
+				if strings.HasPrefix(string(buf[:n]), "USER anonymous") {
+					_, _ = conn.Write([]byte("230 Login successful.\r\n"))
+				}
+			}()
+
+			conn, err := net.DialTimeout("tcp", listener.Addr().String(), 5*time.Second)
+			require.NoError(t, err)
+			defer conn.Close()
+
+			plugin := &FTPPlugin{}
+			service, err := plugin.Run(conn, 5*time.Second, plugins.Target{
+				Host:       "127.0.0.1",
+				Address:    netip.MustParseAddrPort("127.0.0.1:21"),
+				Misconfigs: true,
+			})
+			require.NoError(t, err)
+			require.NotNil(t, service)
+			assert.True(t, service.AnonymousAccess, "230 must set AnonymousAccess for family %s", tc.name)
+			assert.Contains(t, securityFindingIDs(service), "ftp-anonymous-login")
+		})
+	}
+}
+
+// TestFTPAnonymousLoginSingleShot proves I5: one documented-default attempt
+// (USER anonymous, conventional anonymous@example.com PASS only if 331). A
+// password list would fail this. Rejected rows must still detect the service
+// and keep the ftp-cleartext finding.
+func TestFTPAnonymousLoginSingleShot(t *testing.T) {
+	cases := []struct {
+		name          string
+		userReply     string
+		passReply     string
+		wantUSER      int
+		wantPASS      int
+		wantAnonymous bool
+	}{
+		{
+			name:          "230-on-user",
+			userReply:     "230 Login successful.\r\n",
+			wantUSER:      1,
+			wantPASS:      0,
+			wantAnonymous: true,
+		},
+		{
+			name:          "331-then-230",
+			userReply:     "331 Please specify the password.\r\n",
+			passReply:     "230 Login successful.\r\n",
+			wantUSER:      1,
+			wantPASS:      1,
+			wantAnonymous: true,
+		},
+		{
+			name:          "530-reject",
+			userReply:     "530 Login incorrect.\r\n",
+			wantUSER:      1,
+			wantPASS:      0,
+			wantAnonymous: false,
+		},
+		{
+			name:          "331-then-530",
+			userReply:     "331 Please specify the password.\r\n",
+			passReply:     "530 Login incorrect.\r\n",
+			wantUSER:      1,
+			wantPASS:      1,
+			wantAnonymous: false,
+		},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var cmds []string
+
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			defer listener.Close()
+
+			go func() {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				_, _ = conn.Write([]byte("220 (vsFTPd 3.0.5)\r\n"))
+				buf := make([]byte, 256)
+				for {
+					n, err := conn.Read(buf)
+					if err != nil || n == 0 {
+						return
+					}
+					line := string(buf[:n])
+					mu.Lock()
+					cmds = append(cmds, line)
+					mu.Unlock()
+					switch {
+					case strings.HasPrefix(line, "USER "):
+						_, _ = conn.Write([]byte(tc.userReply))
+					case strings.HasPrefix(line, "PASS"):
+						if tc.passReply != "" {
+							_, _ = conn.Write([]byte(tc.passReply))
+						}
+					}
+				}
+			}()
+
+			conn, err := net.DialTimeout("tcp", listener.Addr().String(), 5*time.Second)
+			require.NoError(t, err)
+			defer conn.Close()
+
+			plugin := &FTPPlugin{}
+			service, err := plugin.Run(conn, 5*time.Second, plugins.Target{
+				Host:       "127.0.0.1",
+				Address:    netip.MustParseAddrPort("127.0.0.1:21"),
+				Misconfigs: true,
+			})
+			require.NoError(t, err)
+			require.NotNil(t, service)
+			assert.Equal(t, tc.wantAnonymous, service.AnonymousAccess)
+
+			mu.Lock()
+			got := append([]string(nil), cmds...)
+			mu.Unlock()
+
+			userN, passN := 0, 0
+			for _, c := range got {
+				switch {
+				case strings.HasPrefix(c, "USER "):
+					userN++
+					assert.Truef(t, strings.HasPrefix(c, "USER anonymous"), "documented default only, got %q", c)
+				case strings.HasPrefix(c, "PASS"):
+					passN++
+					assert.Truef(t, strings.HasPrefix(c, "PASS anonymous@example.com"), "anonymous identification password, got %q", c)
+				}
+			}
+			assert.Equal(t, tc.wantUSER, userN)
+			assert.Equal(t, tc.wantPASS, passN)
+			assert.Contains(t, securityFindingIDs(service), "ftp-cleartext")
+			if tc.wantAnonymous {
+				assert.Contains(t, securityFindingIDs(service), "ftp-anonymous-login")
+			} else {
+				assert.NotContains(t, securityFindingIDs(service), "ftp-anonymous-login")
+			}
+		})
+	}
+}
+
+// runFTPMock starts a one-connection mock server running handler, dials it, and
+// runs the plugin against it. The handler goroutine is released at test end.
+func runFTPMock(t *testing.T, addr string, misconfigs bool, timeout time.Duration, handler func(net.Conn)) (*plugins.Service, error) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { listener.Close() })
+
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		handler(conn)
+	}()
+
+	conn, err := net.DialTimeout("tcp", listener.Addr().String(), 5*time.Second)
+	require.NoError(t, err)
+	t.Cleanup(func() { conn.Close() })
+
+	return (&FTPPlugin{}).Run(conn, timeout, plugins.Target{
+		Host:       "127.0.0.1",
+		Address:    netip.MustParseAddrPort(addr),
+		Misconfigs: misconfigs,
+	})
+}
+
+// TestFTPMultilineWelcomeWithDigitContinuationThenAnonymous guards the
+// textproto multiline framing: a continuation line starting with digits and a
+// space ("100 users max") must not be mistaken for the final greeting line.
+func TestFTPMultilineWelcomeWithDigitContinuationThenAnonymous(t *testing.T) {
+	service, err := runFTPMock(t, "127.0.0.1:21", true, 5*time.Second, func(conn net.Conn) {
+		for _, part := range []string{"220-Welcome\r\n", "100 users max\r\n", "220 Ready.\r\n"} {
+			_, _ = conn.Write([]byte(part))
+			time.Sleep(10 * time.Millisecond)
+		}
+		buf := make([]byte, 256)
+		n, err := conn.Read(buf)
+		if err != nil || n == 0 {
+			return
+		}
+		if strings.HasPrefix(string(buf[:n]), "USER anonymous") {
+			_, _ = conn.Write([]byte("230 Login successful.\r\n"))
+		}
+	})
+	require.NoError(t, err)
+	require.NotNil(t, service)
+	assert.True(t, service.AnonymousAccess)
+	assert.Contains(t, securityFindingIDs(service), "ftp-anonymous-login")
+}
+
+// TestFTPNonFTPBannerReturnsImmediately proves a non-FTP banner is rejected
+// without draining until the timeout.
+func TestFTPNonFTPBannerReturnsImmediately(t *testing.T) {
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
+
+	start := time.Now()
+	service, err := runFTPMock(t, "127.0.0.1:1234", true, 2*time.Second, func(conn net.Conn) {
+		_, _ = conn.Write([]byte("+OK dovecot ready\r\n"))
+		<-done // stay idle, connection open
+	})
+	elapsed := time.Since(start)
+
+	require.NoError(t, err)
+	assert.Nil(t, service)
+	assert.Less(t, elapsed, 500*time.Millisecond)
+}
+
+// TestFTPMisconfigsFalseSendsNoUserCommand verifies the anonymous probe is
+// skipped entirely when Misconfigs is disabled.
+func TestFTPMisconfigsFalseSendsNoUserCommand(t *testing.T) {
+	var mu sync.Mutex
+	var received []string
+
+	service, err := runFTPMock(t, "127.0.0.1:21", false, 5*time.Second, func(conn net.Conn) {
+		_, _ = conn.Write([]byte("220 (vsFTPd 3.0.5)\r\n"))
+		buf := make([]byte, 256)
+		for {
+			n, err := conn.Read(buf)
+			if n > 0 {
+				mu.Lock()
+				received = append(received, string(buf[:n]))
+				mu.Unlock()
+			}
+			if err != nil {
+				return
+			}
+		}
+	})
+	require.NoError(t, err)
+	require.NotNil(t, service)
+	assert.False(t, service.AnonymousAccess)
+	assert.NotContains(t, securityFindingIDs(service), "ftp-anonymous-login")
+
+	time.Sleep(100 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Empty(t, received, "no commands may be sent when Misconfigs is false")
+}
+
+// TestFTPMultiline331ReplyDetectsAnonymous guards multiline 331- handling: the
+// whole reply must be consumed before PASS is read.
+func TestFTPMultiline331ReplyDetectsAnonymous(t *testing.T) {
+	service, err := runFTPMock(t, "127.0.0.1:21", true, 5*time.Second, func(conn net.Conn) {
+		_, _ = conn.Write([]byte("220 (vsFTPd 3.0.5)\r\n"))
+		buf := make([]byte, 256)
+		n, err := conn.Read(buf)
+		if err != nil || n == 0 || !strings.HasPrefix(string(buf[:n]), "USER anonymous") {
+			return
+		}
+		_, _ = conn.Write([]byte("331-Guest login ok,\r\n"))
+		time.Sleep(10 * time.Millisecond)
+		_, _ = conn.Write([]byte("331 send your email as password.\r\n"))
+		n, err = conn.Read(buf)
+		if err != nil || n == 0 {
+			return
+		}
+		if strings.HasPrefix(string(buf[:n]), "PASS") {
+			_, _ = conn.Write([]byte("230 Logged in.\r\n"))
+		}
+	})
+	require.NoError(t, err)
+	require.NotNil(t, service)
+	assert.True(t, service.AnonymousAccess)
+	assert.Contains(t, securityFindingIDs(service), "ftp-anonymous-login")
 }
 
 // TestIsFTPBanner tests the core FTP detection logic with confidence scoring
@@ -300,4 +612,12 @@ func TestBuildFTPCPE(t *testing.T) {
 			assert.Equal(t, tt.wantCPE, cpe, "CPE mismatch for: %s", tt.name)
 		})
 	}
+}
+
+func securityFindingIDs(s *plugins.Service) []string {
+	ids := make([]string, 0, len(s.SecurityFindings))
+	for _, f := range s.SecurityFindings {
+		ids = append(ids, f.ID)
+	}
+	return ids
 }

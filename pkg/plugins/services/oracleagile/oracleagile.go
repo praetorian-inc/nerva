@@ -238,7 +238,7 @@ func (p *AgilePLMPlugin) Run(conn net.Conn, timeout time.Duration, target plugin
 		Build: build,
 		CPEs:  []string{buildAgilePLMCPE(version)},
 	}
-	service := plugins.CreateServiceFrom(target, payload, false, version, plugins.TCP)
+	service := plugins.CreateHTTPServiceFrom(target, payload, false, version, plugins.TCP)
 	if target.Misconfigs {
 		service.AnonymousAccess = ev.statusCode >= 200 && ev.statusCode < 300
 		service.SecurityFindings = append(service.SecurityFindings, agileFinding())
@@ -267,7 +267,7 @@ func (p *AgilePLMTLSPlugin) Run(conn net.Conn, timeout time.Duration, target plu
 		Build: build,
 		CPEs:  []string{buildAgilePLMCPE(version)},
 	}
-	service := plugins.CreateServiceFrom(target, payload, true, version, plugins.TCPTLS)
+	service := plugins.CreateHTTPServiceFrom(target, payload, true, version, plugins.TCPTLS)
 	if target.Misconfigs {
 		service.AnonymousAccess = ev.statusCode >= 200 && ev.statusCode < 300
 		service.SecurityFindings = append(service.SecurityFindings, agileFinding())

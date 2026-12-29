@@ -406,7 +406,7 @@ func (p *GlassFishPlugin) Run(conn net.Conn, timeout time.Duration, target plugi
 		AdminConsole: adminConsole,
 		CPEs:         buildGlassFishCPEs(product, version),
 	}
-	service := plugins.CreateServiceFrom(target, payload, false, version, plugins.TCP)
+	service := plugins.CreateHTTPServiceFrom(target, payload, false, version, plugins.TCP)
 	if target.Misconfigs {
 		applyMisconfigs(service, adminConsole, statusCode)
 	}
@@ -437,7 +437,7 @@ func (p *GlassFishTLSPlugin) Run(conn net.Conn, timeout time.Duration, target pl
 		AdminConsole: adminConsole,
 		CPEs:         buildGlassFishCPEs(product, version),
 	}
-	service := plugins.CreateServiceFrom(target, payload, true, version, plugins.TCPTLS)
+	service := plugins.CreateHTTPServiceFrom(target, payload, true, version, plugins.TCPTLS)
 	if target.Misconfigs {
 		applyMisconfigs(service, adminConsole, statusCode)
 		service.SecurityFindings = append(service.SecurityFindings, plugins.CheckTLS(conn)...)

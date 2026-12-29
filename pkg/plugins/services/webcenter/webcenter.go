@@ -462,7 +462,7 @@ func (p *WebCenterPlugin) Run(conn net.Conn, timeout time.Duration, target plugi
 		Component: component,
 		CPEs:      []string{buildWebCenterCPE(component, version)},
 	}
-	service := plugins.CreateServiceFrom(target, payload, false, version, plugins.TCP)
+	service := plugins.CreateHTTPServiceFrom(target, payload, false, version, plugins.TCP)
 	if target.Misconfigs {
 		if surfaceReachable {
 			service.AnonymousAccess = true
@@ -493,7 +493,7 @@ func (p *WebCenterTLSPlugin) Run(conn net.Conn, timeout time.Duration, target pl
 		Component: component,
 		CPEs:      []string{buildWebCenterCPE(component, version)},
 	}
-	service := plugins.CreateServiceFrom(target, payload, true, version, plugins.TCPTLS)
+	service := plugins.CreateHTTPServiceFrom(target, payload, true, version, plugins.TCPTLS)
 	if target.Misconfigs {
 		if surfaceReachable {
 			service.AnonymousAccess = true

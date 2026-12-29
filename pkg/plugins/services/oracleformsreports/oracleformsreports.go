@@ -514,7 +514,7 @@ func (p *FormsPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.T
 		FusionMiddleware: fusion,
 		CPEs:             []string{buildFormsCPE()},
 	}
-	service := plugins.CreateServiceFrom(target, payload, false, "", plugins.TCP)
+	service := plugins.CreateHTTPServiceFrom(target, payload, false, "", plugins.TCP)
 	// A servlet marker on a 401/403 is not anonymous access: only report anonymous
 	// access / the finding when the classifier response was a 2xx success.
 	if target.Misconfigs && isSuccessStatus(ev.statusCode) {
@@ -544,7 +544,7 @@ func (p *FormsTLSPlugin) Run(conn net.Conn, timeout time.Duration, target plugin
 		FusionMiddleware: fusion,
 		CPEs:             []string{buildFormsCPE()},
 	}
-	service := plugins.CreateServiceFrom(target, payload, true, "", plugins.TCPTLS)
+	service := plugins.CreateHTTPServiceFrom(target, payload, true, "", plugins.TCPTLS)
 	if target.Misconfigs {
 		if isSuccessStatus(ev.statusCode) {
 			service.AnonymousAccess = true
@@ -577,7 +577,7 @@ func (p *ReportsPlugin) Run(conn net.Conn, timeout time.Duration, target plugins
 		FusionMiddleware: fusion,
 		CPEs:             []string{buildReportsCPE(version)},
 	}
-	service := plugins.CreateServiceFrom(target, payload, false, version, plugins.TCP)
+	service := plugins.CreateHTTPServiceFrom(target, payload, false, version, plugins.TCP)
 	if target.Misconfigs {
 		if isSuccessStatus(ev.statusCode) {
 			service.AnonymousAccess = true
@@ -613,7 +613,7 @@ func (p *ReportsTLSPlugin) Run(conn net.Conn, timeout time.Duration, target plug
 		FusionMiddleware: fusion,
 		CPEs:             []string{buildReportsCPE(version)},
 	}
-	service := plugins.CreateServiceFrom(target, payload, true, version, plugins.TCPTLS)
+	service := plugins.CreateHTTPServiceFrom(target, payload, true, version, plugins.TCPTLS)
 	if target.Misconfigs {
 		if isSuccessStatus(ev.statusCode) {
 			service.AnonymousAccess = true
