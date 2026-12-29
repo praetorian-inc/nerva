@@ -280,6 +280,7 @@ func TestApacheRollerLoginFingerprinter_Match(t *testing.T) {
 		{"301 HTTP-to-HTTPS echo of probe path", 301, "", "https://example.com/roller-ui/login.rol", false},
 		{"302 SSO redirect with probe path in query", 302, "", "https://sso.example.com/authorize?redirect_uri=https://target.example.com/roller-ui/login.rol", false},
 		{"302 OAuth redirect with return_url", 302, "", "/login?next=/roller-ui/login.rol", false},
+		{"302 relative SSO with scheme in query", 302, "", "/login?return_url=https://target.example.com/roller-ui/login.rol&state=xyz", false},
 		{"404 text/html rejected", 404, "text/html", "", false},
 		{"500 text/html rejected", 500, "text/html", "", false},
 		{"200 application/json rejected", 200, "application/json", "", false},

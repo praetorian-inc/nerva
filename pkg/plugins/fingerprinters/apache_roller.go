@@ -158,23 +158,23 @@ func (f *ApacheRollerLoginFingerprinter) Match(resp *http.Response) bool {
 // Roller-specific path that is NOT just the probe path echoed back
 // (e.g., HTTP→HTTPS upgrade preserving /roller-ui/login.rol).
 func isRollerRedirect(loc string) bool {
-	// Extract the path from the Location (may be absolute or relative).
+	// Strip query string FIRST — a relative URL like
+	// /login?return_url=https://target/roller-ui/login.rol has ://
+	// inside the query that would confuse scheme detection.
 	path := loc
-	if idx := strings.Index(loc, "://"); idx >= 0 {
-		rest := loc[idx+3:]
+	if idx := strings.Index(path, "?"); idx >= 0 {
+		path = path[:idx]
+	}
+	// Extract path from absolute URL (scheme://host/path).
+	if idx := strings.Index(path, "://"); idx >= 0 {
+		rest := path[idx+3:]
 		if slashIdx := strings.Index(rest, "/"); slashIdx >= 0 {
 			path = rest[slashIdx:]
 		}
 	}
-	// Strip query string — /roller-ui/ in a query param (e.g., SSO
-	// redirect_uri) is not evidence of Roller.
-	if idx := strings.Index(path, "?"); idx >= 0 {
-		path = path[:idx]
-	}
 	if !strings.Contains(path, "/roller-ui/") {
 		return false
 	}
-	// Reject if the redirect is just echoing the probe path back.
 	return path != "/roller-ui/login.rol"
 }
 
@@ -183,7 +183,6 @@ func (f *ApacheRollerLoginFingerprinter) Fingerprint(resp *http.Response, body [
 		if isRollerRedirect(resp.Header.Get("Location")) {
 			return &FingerprintResult{
 				Technology: "apache_roller_login",
-				CPEs:       []string{buildApacheRollerCPE("")},
 				Metadata: map[string]any{
 					"detection_method": "login_redirect",
 				},
