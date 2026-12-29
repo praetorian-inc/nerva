@@ -15,3 +15,5 @@
 --privileged  # docker run --privileged, required for the pptpd fixture in pkg/plugins/services/pptp
 --sentinel    # redis-server --sentinel mode, named in pkg/plugins/services/redissentinel
 --platform    # docker run --platform, in the IRIS fixture comments in pkg/plugins/fingerprinters/iris.go and iris_live_test.go
+--inspect     # node --inspect, the Node.js runtime flag that opens the inspector probed by pkg/plugins/services/nodeinspector
+--inspect-brk # node --inspect-brk, the same Node.js runtime flag with a startup breakpoint, named in pkg/plugins/services/nodeinspector
