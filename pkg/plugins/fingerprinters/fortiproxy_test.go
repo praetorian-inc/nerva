@@ -82,6 +82,17 @@ func TestFortiProxyFingerprinter_Fingerprint_GenericFortinetPage(t *testing.T) {
 	assert.Nil(t, result, "Generic Fortinet page without FortiProxy markers should not match")
 }
 
+func TestFortiGateFingerprinter_ExcludesFortiProxy(t *testing.T) {
+	resp := &http.Response{
+		StatusCode: 200,
+		Header:     http.Header{"Server": {"xxxxxxxx-xxxxx"}},
+	}
+	body := []byte(`<html><head><title>FortiProxy Login</title></head><body></body></html>`)
+	result, err := (&FortiGateFingerprinter{}).Fingerprint(resp, body)
+	require.NoError(t, err)
+	assert.Nil(t, result, "FortiGate should not match when FortiProxy markers present")
+}
+
 func TestBuildFortiProxyCPE(t *testing.T) {
 	assert.Equal(t, "cpe:2.3:o:fortinet:fortiproxy:*:*:*:*:*:*:*:*", buildFortiProxyCPE(""))
 	assert.Equal(t, "cpe:2.3:o:fortinet:fortiproxy:7.4.1:*:*:*:*:*:*:*", buildFortiProxyCPE("7.4.1"))
