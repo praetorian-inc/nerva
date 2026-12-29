@@ -42,7 +42,7 @@ func TestCiscoIOSXEFingerprinter_Fingerprint_WithTitle(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.Equal(t, "cisco-ios-xe", result.Technology)
-	assert.Equal(t, true, result.Metadata["title_confirmed"])
+	assert.Equal(t, "Cisco", result.Metadata["vendor"])
 	assert.Contains(t, result.CPEs[0], "cisco:ios_xe")
 }
 
@@ -51,7 +51,7 @@ func TestCiscoIOSXEFingerprinter_Fingerprint_WithVersion(t *testing.T) {
 		StatusCode: 200,
 		Header:     http.Header{"Server": {"cisco-IOS"}},
 	}
-	body := []byte(`<html><head><title>IOS XE Web Device Manager</title></head><body>Version 17.9.4</body></html>`)
+	body := []byte(`<html><head><title>IOS XE Web Device Manager</title></head><body>Cisco IOS XE Version 17.9.4</body></html>`)
 	result, err := (&CiscoIOSXEFingerprinter{}).Fingerprint(resp, body)
 	require.NoError(t, err)
 	require.NotNil(t, result)
@@ -67,8 +67,30 @@ func TestCiscoIOSXEFingerprinter_Fingerprint_ServerOnlyNoTitle(t *testing.T) {
 	body := []byte(`<html><body>Some page</body></html>`)
 	result, err := (&CiscoIOSXEFingerprinter{}).Fingerprint(resp, body)
 	require.NoError(t, err)
-	require.NotNil(t, result, "Server header alone should be sufficient")
-	assert.Equal(t, "cisco-ios-xe", result.Technology)
+	assert.Nil(t, result, "Server header alone should not match — could be classic IOS")
+}
+
+func TestCiscoIOSXEFingerprinter_Fingerprint_ClassicIOS(t *testing.T) {
+	resp := &http.Response{
+		StatusCode: 200,
+		Header:     http.Header{"Server": {"cisco-IOS"}},
+	}
+	body := []byte(`<html><head><title>Cisco Router</title></head><body>IOS 15.2</body></html>`)
+	result, err := (&CiscoIOSXEFingerprinter{}).Fingerprint(resp, body)
+	require.NoError(t, err)
+	assert.Nil(t, result, "Classic IOS without IOS XE title should not match")
+}
+
+func TestCiscoIOSXEFingerprinter_Fingerprint_VersionWithLetterSuffix(t *testing.T) {
+	resp := &http.Response{
+		StatusCode: 200,
+		Header:     http.Header{"Server": {"cisco-IOS"}},
+	}
+	body := []byte(`<html><head><title>IOS XE Web Device Manager</title></head><body>Cisco IOS XE Version 17.9.4a</body></html>`)
+	result, err := (&CiscoIOSXEFingerprinter{}).Fingerprint(resp, body)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.Equal(t, "17.9.4a", result.Version)
 }
 
 func TestCiscoIOSXEFingerprinter_Fingerprint_NoServerHeader(t *testing.T) {

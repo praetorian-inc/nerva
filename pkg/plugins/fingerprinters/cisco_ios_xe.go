@@ -23,7 +23,7 @@ func init() {
 }
 
 var ciscoIOSXETitleRegex = regexp.MustCompile(`(?i)<title[^>]*>[^<]*(?:IOS[\s-]*XE|Web\s*Device\s*Manager)[^<]*</title>`)
-var ciscoIOSXEVersionRegex = regexp.MustCompile(`(?i)Version\s+(\d+\.\d+(?:\.\d+)*)`)
+var ciscoIOSXEVersionRegex = regexp.MustCompile(`(?i)(?:IOS[\s-]*XE|Cisco)[^<]{0,50}Version\s+(\d+\.\d+(?:\.\d+)*[a-z]?)`)
 
 func (f *CiscoIOSXEFingerprinter) Name() string {
 	return "cisco-ios-xe"
@@ -53,18 +53,14 @@ func (f *CiscoIOSXEFingerprinter) Fingerprint(resp *http.Response, body []byte) 
 	bodyStr := string(body)
 	titleMatch := ciscoIOSXETitleRegex.MatchString(bodyStr)
 
-	// Require Server header — title alone is too weak
-	if !serverMatch {
+	// Require both Server header AND title to distinguish IOS XE from classic IOS
+	if !serverMatch || !titleMatch {
 		return nil, nil
 	}
 
 	metadata := map[string]any{
 		"vendor":  "Cisco",
 		"product": "IOS XE Web UI",
-	}
-
-	if titleMatch {
-		metadata["title_confirmed"] = true
 	}
 
 	version := ""
