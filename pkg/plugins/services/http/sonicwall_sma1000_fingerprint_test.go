@@ -18,6 +18,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	wappalyzer "github.com/projectdiscovery/wappalyzergo"
@@ -70,6 +71,21 @@ func TestFingerprint_SonicWallSMA1000(t *testing.T) {
 			version:    "*",
 			method:     "extraweb-asset",
 		},
+		{
+			name: "server header on every response and portal on the WorkPlace probe",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Server", "SMA/12.4.3-03434")
+				if r.URL.Path != "/workplace/home.action" {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "text/html")
+				_, _ = io.WriteString(w, `<title>SonicWall WorkPlace</title><script src="/__extraweb__/login.js"></script>`)
+			},
+			technology: "sonicwall-sma1000:12.4.3-03434",
+			version:    "12.4.3-03434",
+			method:     "server-header",
+		},
 	}
 
 	for _, tt := range tests {
@@ -77,6 +93,13 @@ func TestFingerprint_SonicWallSMA1000(t *testing.T) {
 			technologies, cpes, metadata, techs := scanSMA1000TestServer(t, wappalyzerClient, tt.handler)
 
 			assert.Contains(t, technologies, tt.technology)
+			smaCount := 0
+			for _, technology := range technologies {
+				if strings.HasPrefix(technology, "sonicwall-sma1000") {
+					smaCount++
+				}
+			}
+			require.Equal(t, 1, smaCount, "technologies: %v", technologies)
 			assert.Equal(t, []string{
 				"cpe:2.3:o:sonicwall:sma1000_firmware:" + tt.version + ":*:*:*:*:*:*:*",
 				"cpe:2.3:o:sonicwall:sma6210_firmware:" + tt.version + ":*:*:*:*:*:*:*",

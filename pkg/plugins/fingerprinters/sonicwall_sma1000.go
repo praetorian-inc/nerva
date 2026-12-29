@@ -22,7 +22,10 @@ import (
 	"strings"
 )
 
-const sma1000MaxVersionLen = 32
+const (
+	sma1000MaxVersionLen = 32
+	sma1000MaxBodySize   = 1 << 20
+)
 
 var (
 	sma1000ServerPattern   = regexp.MustCompile(`(?i)^SMA/([0-9]\S*)`)
@@ -86,6 +89,15 @@ func (f *SonicWallSMA1000Fingerprinter) Fingerprint(resp *http.Response, body []
 	}, nil
 }
 
+// Fingerprint skips responses with an SMA Server header. That header is normally sent on every path,
+// so the root fingerprinter has already reported the host, and the HTTP engine does not deduplicate.
+func (f *SonicWallSMA1000WorkPlaceFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
+	if resp != nil && sma1000ServerPattern.MatchString(resp.Header.Get("Server")) {
+		return nil, nil
+	}
+	return f.SonicWallSMA1000Fingerprinter.Fingerprint(resp, body)
+}
+
 func sma1000HeaderEvidence(h http.Header) string {
 	if sma1000ServerPattern.MatchString(h.Get("Server")) {
 		return "server-header"
@@ -99,6 +111,9 @@ func sma1000HeaderEvidence(h http.Header) string {
 }
 
 func sma1000BodyEvidence(body []byte) string {
+	if len(body) > sma1000MaxBodySize {
+		body = body[:sma1000MaxBodySize]
+	}
 	hasAsset := bytes.Contains(body, sma1000AssetPath)
 	if !hasAsset && !sma1000AMCTitlePattern.Match(body) {
 		return ""

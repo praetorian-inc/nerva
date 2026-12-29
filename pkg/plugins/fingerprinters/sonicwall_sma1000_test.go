@@ -138,3 +138,32 @@ func TestSonicWallSMA1000_Negative(t *testing.T) {
 		})
 	}
 }
+
+func TestSonicWallSMA1000_WorkPlaceSkipsSMAServerHeader(t *testing.T) {
+	f := &SonicWallSMA1000WorkPlaceFingerprinter{}
+	body := []byte(`<title>SonicWall WorkPlace</title><script src="/__extraweb__/login.js"></script>`)
+
+	result, err := f.Fingerprint(sma1000Response(200, map[string]string{"Server": "SMA/12.4.3-03434"}), body)
+	require.NoError(t, err)
+	assert.Nil(t, result)
+
+	result, err = f.Fingerprint(sma1000Response(200, nil), body)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.Equal(t, "extraweb-asset", result.Metadata["detection_method"])
+}
+
+func TestSonicWallSMA1000_BodyCap(t *testing.T) {
+	f := &SonicWallSMA1000Fingerprinter{}
+	markup := `<title>SonicWall WorkPlace</title><script src="/__extraweb__/login.js"></script>`
+	padding := strings.Repeat(" ", 1<<20)
+
+	result, err := f.Fingerprint(sma1000Response(200, nil), []byte(padding+markup))
+	require.NoError(t, err)
+	assert.Nil(t, result)
+
+	result, err = f.Fingerprint(sma1000Response(200, nil), []byte(markup+padding))
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.Equal(t, "extraweb-asset", result.Metadata["detection_method"])
+}
