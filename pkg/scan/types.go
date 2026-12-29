@@ -18,6 +18,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"golang.org/x/time/rate"
 )
 
 const (
@@ -99,4 +101,6 @@ type Config struct {
 	Deep bool
 
 	OnProgress ProgressCallback
+
+	probeRateLimiter *rate.Limiter
 }
