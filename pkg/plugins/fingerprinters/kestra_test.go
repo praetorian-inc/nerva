@@ -86,6 +86,23 @@ func TestKestraFingerprinter_Fingerprint_GenericEditionJSON(t *testing.T) {
 	assert.Nil(t, result, "Generic JSON with version+edition but no Kestra keys should not match")
 }
 
+func TestKestraFingerprinter_Fingerprint_NullKestraKeys(t *testing.T) {
+	resp := &http.Response{StatusCode: 200, Header: http.Header{}}
+	body := []byte(`{"version":"1.0.0","isTaskRunEnabled":null}`)
+	result, err := (&KestraFingerprinter{}).Fingerprint(resp, body)
+	require.NoError(t, err)
+	assert.Nil(t, result, "Null Kestra-specific keys should not match")
+}
+
+func TestKestraFingerprinter_Fingerprint_OversizedBody(t *testing.T) {
+	resp := &http.Response{StatusCode: 200, Header: http.Header{}}
+	body := make([]byte, 3*1024*1024)
+	copy(body, []byte(`{"version":"1.0.0","isTaskRunEnabled":true}`))
+	result, err := (&KestraFingerprinter{}).Fingerprint(resp, body)
+	require.NoError(t, err)
+	assert.Nil(t, result, "Body over 2 MiB should be rejected")
+}
+
 func TestKestraFingerprinter_ProbeEndpoint(t *testing.T) {
 	assert.Equal(t, "/api/v1/configs", (&KestraFingerprinter{}).ProbeEndpoint())
 }
