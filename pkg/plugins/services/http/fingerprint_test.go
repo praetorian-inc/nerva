@@ -23,6 +23,7 @@ import (
 
 	wappalyzer "github.com/projectdiscovery/wappalyzergo"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/praetorian-inc/nerva/pkg/plugins/fingerprinters"
 )
@@ -188,6 +189,67 @@ func TestFingerprint_PHPTechnologyCPE(t *testing.T) {
 			}
 			assert.Contains(t, technologies, tt.wantTech)
 			assert.Contains(t, cpes, tt.wantCPE)
+		})
+	}
+}
+
+func TestFingerprint_WingFTP(t *testing.T) {
+	wappalyzerClient, err := wappalyzer.New()
+	require.NoError(t, err)
+
+	tests := []struct {
+		name            string
+		statusCode      int
+		serverHeader    string
+		body            string
+		wantTechnology  string
+		wantCPE         string
+		detectionMethod string
+	}{
+		{
+			name:            "versionless header on 404",
+			statusCode:      404,
+			serverHeader:    "Wing FTP Server(UNREGISTERED)",
+			wantTechnology:  "wing-ftp",
+			wantCPE:         "cpe:2.3:a:wftpserver:wing_ftp_server:*:*:*:*:*:*:*:*",
+			detectionMethod: "server_header",
+		},
+		{
+			name:            "Free Edition login page behind a proxy",
+			statusCode:      200,
+			serverHeader:    "nginx",
+			body:            `<title>Wing FTP Server - Web Client</title><a href="https://www.wftpserver.com/">Wing FTP Server v7.4.3</a>`,
+			wantTechnology:  "wing-ftp:7.4.3",
+			wantCPE:         "cpe:2.3:a:wftpserver:wing_ftp_server:7.4.3:*:*:*:*:*:*:*",
+			detectionMethod: "title",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := &http.Response{
+				StatusCode: tt.statusCode,
+				Header:     http.Header{"Server": {tt.serverHeader}},
+				Body:       io.NopCloser(strings.NewReader(tt.body)),
+			}
+			technologies, cpes, metadata, _, _, _, _, err := fingerprint(resp, wappalyzerClient, nil, "", "", false)
+			require.NoError(t, err)
+
+			var wingTechnologies, wingCPEs []string
+			for _, technology := range technologies {
+				if strings.HasPrefix(technology, "wing-ftp") {
+					wingTechnologies = append(wingTechnologies, technology)
+				}
+			}
+			for _, cpe := range cpes {
+				if strings.Contains(cpe, "wing_ftp_server") {
+					wingCPEs = append(wingCPEs, cpe)
+				}
+			}
+			assert.Equal(t, []string{tt.wantTechnology}, wingTechnologies)
+			assert.Equal(t, []string{tt.wantCPE}, wingCPEs)
+			require.Contains(t, metadata, "wing-ftp")
+			assert.Equal(t, tt.detectionMethod, metadata["wing-ftp"]["detection_method"])
 		})
 	}
 }

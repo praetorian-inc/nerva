@@ -68,6 +68,7 @@ var sshBannerProducts = []sshBannerProduct{
 	newSSHBannerProduct(sshDottedVersion+`_(?i:openssh|sshlib) (?i:globalscape)`, "globalscape-eft", "Globalscape", "EFT", "cpe:2.3:a:globalscape:eft_server"),
 	newSSHBannerProduct(`(?i:vshell)_(?P<cpe>[0-9]+_[0-9]+_[0-9]+)(?P<rest>_[0-9]+) (?i:vshell)`, "vshell", "VanDyke Software", "VShell", "cpe:2.3:a:vandyke:vshell"),
 	newSSHBannerProduct(`(?i:netscreen)`, "juniper-screenos", "Juniper", "ScreenOS", "cpe:2.3:o:juniper:screenos"),
+	newSSHBannerProduct(`(?i:wingftpserver|weonlydo-wingftp)`, "wing-ftp", "Wing FTP Software", "Wing FTP Server", "cpe:2.3:a:wftpserver:wing_ftp_server"),
 }
 
 func FingerprintSSHProductBanner(banner string) *FingerprintResult {
