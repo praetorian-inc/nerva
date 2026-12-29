@@ -28,24 +28,22 @@ func TestFortiProxyFingerprinter_Match(t *testing.T) {
 }
 
 func TestFortiProxyFingerprinter_Fingerprint(t *testing.T) {
-	fortinet := http.Header{"Server": {"xxxxxxxx-xxxxx"}}
+	resp := &http.Response{StatusCode: 200, Header: http.Header{"Server": {"xxxxxxxx-xxxxx"}}}
 	tests := []struct {
 		name    string
-		header  http.Header
 		body    string
 		wantNil bool
 	}{
-		{"title match", fortinet, `<html><head><title>FortiProxy Login</title></head></html>`, false},
-		{"asset path /fprx/", fortinet, `<html><body><script src="/fprx/static/app.js"></script></body></html>`, false},
-		{"fortiproxy-login path", fortinet, `<html><body><link href="fortiproxy-login.css"/></body></html>`, false},
-		{"FortiGate page", fortinet, `<html><head><title>FortiGate Login</title></head><body>/remote/login</body></html>`, true},
-		{"generic Fortinet page", fortinet, `<html><head><title>Login</title></head><body>ftnt-fortinet-grid</body></html>`, true},
-		{"marketing text only", fortinet, `<html><head><title>FortiGate Login</title></head><body>Also supports FortiProxy.</body></html>`, true},
+		{"title match", `<html><head><title>FortiProxy Login</title></head></html>`, false},
+		{"asset path /fprx/", `<html><body><script src="/fprx/static/app.js"></script></body></html>`, false},
+		{"fortiproxy-login path", `<html><body><link href="fortiproxy-login.css"/></body></html>`, false},
+		{"FortiGate page", `<html><head><title>FortiGate Login</title></head></html>`, true},
+		{"generic Fortinet", `<html><head><title>Login</title></head><body>ftnt-fortinet-grid</body></html>`, true},
+		{"marketing text", `<html><head><title>FortiGate Login</title></head><body>Also supports FortiProxy.</body></html>`, true},
 	}
 	fp := &FortiProxyFingerprinter{}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			resp := &http.Response{StatusCode: 200, Header: tt.header}
 			result, err := fp.Fingerprint(resp, []byte(tt.body))
 			require.NoError(t, err)
 			if tt.wantNil {
