@@ -112,8 +112,9 @@ func parseNodeLines(body string) ([]plugins.EPMDNodeRecord, error) {
 				Info:    fmt.Sprintf("invalid node port: %s", portStr),
 			}
 		}
-		if len(name) > 256 {
-			name = string([]rune(name)[:256])
+		runes := []rune(name)
+		if len(runes) > 256 {
+			name = string(runes[:256])
 		}
 		nodes = append(nodes, plugins.EPMDNodeRecord{
 			Name: name,
@@ -152,10 +153,35 @@ func (p *EPMDPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Ta
 	return DetectEPMD(conn, target, timeout)
 }
 
+const maxEPMDResponseSize = 32768
+
 func DetectEPMD(conn net.Conn, target plugins.Target, timeout time.Duration) (*plugins.Service, error) {
-	response, err := utils.SendRecv(conn, namesReq, timeout)
-	if err != nil || len(response) == 0 {
+	if err := utils.Send(conn, namesReq, timeout); err != nil {
 		return nil, err
+	}
+
+	// Read in a loop with a short per-read deadline. EPMD closes the
+	// connection after sending all node lines, so reads finish at EOF.
+	// Non-EPMD services that keep the connection open hit the per-read
+	// deadline after the first chunk — much faster than the full timeout.
+	readTimeout := 500 * time.Millisecond
+	if readTimeout > timeout {
+		readTimeout = timeout
+	}
+	var response []byte
+	buf := make([]byte, 4096)
+	for len(response) < maxEPMDResponseSize {
+		_ = conn.SetReadDeadline(time.Now().Add(readTimeout))
+		n, err := conn.Read(buf)
+		if n > 0 {
+			response = append(response, buf[:n]...)
+		}
+		if err != nil {
+			break
+		}
+	}
+	if len(response) == 0 {
+		return nil, nil
 	}
 
 	nodes, err := checkEPMDResponse(response, target.Address.Port())
