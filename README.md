@@ -276,12 +276,13 @@ nerva -l huge-target-list.txt -W 50 -v
 
 Technology detection for web services, organized by category:
 
-#### Firewalls & Network Security (12)
+#### Firewalls & Network Security (13)
 
 | Module | Description |
 |--------|-------------|
 | Checkpoint | Check Point Security Gateway |
 | Cisco ASA/FTD | Cisco firewall/VPN appliances |
+| Cisco FMC | Cisco Secure Firewall Management Center (formerly Firepower) |
 | FortiGate | Fortinet firewall/VPN |
 | GlobalProtect | Palo Alto Networks VPN |
 | Juniper | Juniper SRX firewalls |

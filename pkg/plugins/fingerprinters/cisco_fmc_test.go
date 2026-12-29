@@ -1,0 +1,112 @@
+package fingerprinters
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	ciscoFMCFixtureBrand   = "Cisco Secure Firewall Management Center"
+	ciscoFMCFixtureVersion = "'version': '7.4.2'"
+)
+
+func ciscoFMCLoginPage(t *testing.T, replacements ...string) []byte {
+	t.Helper()
+	body, err := os.ReadFile(filepath.Join("testdata", "cisco_fmc_login_reconstructed.html"))
+	require.NoError(t, err)
+	page := string(body)
+	for i := 0; i < len(replacements); i += 2 {
+		require.Contains(t, page, replacements[i])
+		page = strings.ReplaceAll(page, replacements[i], replacements[i+1])
+	}
+	return []byte(page)
+}
+
+func ciscoFMCResponse(status int) *http.Response {
+	return &http.Response{StatusCode: status}
+}
+
+func ciscoFMCDetection(version, cpeVersion string) *FingerprintResult {
+	return &FingerprintResult{
+		Technology: "cisco-fmc",
+		Version:    version,
+		CPEs:       []string{"cpe:2.3:a:cisco:secure_firewall_management_center:" + cpeVersion + ":*:*:*:*:*:*:*"},
+		Metadata: map[string]any{
+			"vendor":  "Cisco",
+			"product": "Secure Firewall Management Center",
+		},
+	}
+}
+
+func TestCiscoFMCFingerprinter_Versioned(t *testing.T) {
+	tests := []struct {
+		name         string
+		replacements []string
+		version      string
+	}{
+		{"current brand", nil, "7.4.2"},
+		{"former brand", []string{ciscoFMCFixtureBrand, "Cisco Firepower Management Center"}, "7.4.2"},
+		{"four part version", []string{"7.4.2", "7.0.6.3"}, "7.0.6.3"},
+		{"two digit major", []string{"7.4.2", "10.0.1"}, "10.0.1"},
+		{"double quoted object", []string{ciscoFMCFixtureVersion, `"version":"7.4.2"`}, "7.4.2"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := (&CiscoFMCFingerprinter{}).Fingerprint(ciscoFMCResponse(200), ciscoFMCLoginPage(t, tt.replacements...))
+
+			require.NoError(t, err)
+			assert.Equal(t, ciscoFMCDetection(tt.version, tt.version), result)
+		})
+	}
+}
+
+func TestCiscoFMCFingerprinter_WithoutUsableVersion(t *testing.T) {
+	tests := map[string]string{
+		"absent":              "'locale': 'en'",
+		"CPE field injection": "'version': '7.4.2:*'",
+		"other version key":   "'schema_version': '7.4.2'",
+	}
+	for name, replacement := range tests {
+		t.Run(name, func(t *testing.T) {
+			result, err := (&CiscoFMCFingerprinter{}).Fingerprint(ciscoFMCResponse(200), ciscoFMCLoginPage(t, ciscoFMCFixtureVersion, replacement))
+
+			require.NoError(t, err)
+			assert.Equal(t, ciscoFMCDetection("", "*"), result)
+		})
+	}
+}
+
+func TestCiscoFMCFingerprinter_OtherPages(t *testing.T) {
+	tests := map[string][]byte{
+		"article naming the product": ciscoFMCLoginPage(t, "/img/cisco-icon.svg", "/favicon.ico"),
+		"firepower device manager":   ciscoFMCLoginPage(t, ciscoFMCFixtureBrand, "Cisco Firepower Device Manager"),
+		"ftd login":                  []byte(`<html><title>Firepower Threat Defense</title><body>/+CSCOE+/logon.html Cisco Firepower</body></html>`),
+		"asa webvpn":                 []byte(`<html><title>SSL VPN Service</title><body><form action="/+webvpn+/index.html">Cisco ASA</form></body></html>`),
+		"generic single page app":    []byte(`<html><title>App</title><body><div id="root"></div><script src="/app.js"></script></body></html>`),
+	}
+	for name, body := range tests {
+		t.Run(name, func(t *testing.T) {
+			result, err := (&CiscoFMCFingerprinter{}).Fingerprint(ciscoFMCResponse(200), body)
+
+			require.NoError(t, err)
+			assert.Nil(t, result)
+		})
+	}
+}
+
+func TestCiscoFMCFingerprinter_RequiresOKStatus(t *testing.T) {
+	for _, status := range []int{http.StatusFound, http.StatusNotFound} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			result, err := (&CiscoFMCFingerprinter{}).Fingerprint(ciscoFMCResponse(status), ciscoFMCLoginPage(t))
+
+			require.NoError(t, err)
+			assert.Nil(t, result)
+		})
+	}
+}
