@@ -16,6 +16,8 @@ package fingerprinters
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"testing"
@@ -660,6 +662,89 @@ func TestGoNetTraceFingerprinter_Fingerprint_NoMatch(t *testing.T) {
 			assert.Nil(t, result)
 		})
 	}
+}
+
+func TestGoExpvarFingerprinter_Fingerprint_MetadataCap(t *testing.T) {
+	vars := map[string]any{
+		"memstats": map[string]any{"Alloc": 1234},
+	}
+	for i := 0; i < 150; i++ {
+		vars[fmt.Sprintf("var_%03d", i)] = i
+	}
+	jsonBody, _ := json.Marshal(vars)
+
+	fp := &GoExpvarFingerprinter{}
+	header := http.Header{}
+	header.Set("Content-Type", "application/json")
+	resp := &http.Response{
+		StatusCode: 200,
+		Header:     header,
+		Body:       io.NopCloser(bytes.NewReader(jsonBody)),
+	}
+
+	result, err := fp.Fingerprint(resp, jsonBody)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	exposedVars := result.Metadata["exposed_vars"].([]string)
+	assert.LessOrEqual(t, len(exposedVars), maxMetadataEntries)
+	// Verify deterministic (sorted) order
+	for i := 1; i < len(exposedVars); i++ {
+		assert.True(t, exposedVars[i-1] <= exposedVars[i], "exposed_vars not sorted at index %d", i)
+	}
+}
+
+func TestGoExpvarFingerprinter_Fingerprint_SanitizesControlChars(t *testing.T) {
+	vars := map[string]any{
+		"memstats":      map[string]any{"Alloc": 1234},
+		"clean_var":     1,
+		"\x00evil\x01":  2,
+	}
+	jsonBody, _ := json.Marshal(vars)
+
+	fp := &GoExpvarFingerprinter{}
+	header := http.Header{}
+	header.Set("Content-Type", "application/json")
+	resp := &http.Response{
+		StatusCode: 200,
+		Header:     header,
+		Body:       io.NopCloser(bytes.NewReader(jsonBody)),
+	}
+
+	result, err := fp.Fingerprint(resp, jsonBody)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	exposedVars := result.Metadata["exposed_vars"].([]string)
+	for _, v := range exposedVars {
+		for _, c := range v {
+			assert.False(t, c < 0x20 || (c >= 0x7f && c <= 0x9f),
+				"control character found in sanitized var: %q", v)
+		}
+	}
+}
+
+func TestGoNetTraceFingerprinter_Fingerprint_MetadataCap(t *testing.T) {
+	var buf bytes.Buffer
+	buf.WriteString(`<html><head><title>/debug/requests</title></head><body><table id="tr-status">`)
+	for i := 0; i < 150; i++ {
+		fmt.Fprintf(&buf, `<tr><td class="family">family_%03d</td></tr>`, i)
+	}
+	buf.WriteString(`</table></body></html>`)
+	body := buf.Bytes()
+
+	fp := &GoNetTraceFingerprinter{}
+	header := http.Header{}
+	header.Set("Content-Type", "text/html")
+	resp := &http.Response{
+		StatusCode: 200,
+		Header:     header,
+		Body:       io.NopCloser(bytes.NewReader(body)),
+	}
+
+	result, err := fp.Fingerprint(resp, body)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	families := result.Metadata["trace_families"].([]string)
+	assert.LessOrEqual(t, len(families), maxMetadataEntries)
 }
 
 func TestGoNetTraceFingerprinter_Fingerprint_DedupesFamilies(t *testing.T) {
