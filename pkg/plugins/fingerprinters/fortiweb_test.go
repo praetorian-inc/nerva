@@ -16,6 +16,7 @@ func TestFortiWebFingerprinter_Match(t *testing.T) {
 		want   bool
 	}{
 		{"obfuscated Fortinet header", 200, "xxxxxxxx-xxxxx", true},
+		{"403 accepted", 403, "xxxxxxxx-xxxxx", true},
 		{"nginx header", 200, "nginx", false},
 		{"server error", 500, "xxxxxxxx-xxxxx", false},
 	}

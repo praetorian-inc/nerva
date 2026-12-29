@@ -19,7 +19,7 @@ var fortiWebPathRegex = regexp.MustCompile(`(?i)(?:/fwb/|fortiweb-login)`)
 func (f *FortiWebFingerprinter) Name() string { return "fortinet-fortiweb" }
 
 func (f *FortiWebFingerprinter) Match(resp *http.Response) bool {
-	return resp.StatusCode >= 200 && resp.StatusCode < 400 &&
+	return resp.StatusCode >= 200 && resp.StatusCode < 500 &&
 		strings.ToLower(resp.Header.Get("Server")) == "xxxxxxxx-xxxxx"
 }
 
