@@ -58,7 +58,6 @@ func TestIvantiSentryFingerprinter_Detects(t *testing.T) {
 		CPEs: []string{
 			"cpe:2.3:a:ivanti:standalone_sentry:10.5.1:*:*:*:*:*:*:*",
 			"cpe:2.3:a:ivanti:mobileiron_sentry:10.5.1:*:*:*:*:*:*:*",
-			"cpe:2.3:a:mobileiron:sentry:10.5.1:*:*:*:*:*:*:*",
 		},
 		Metadata: map[string]any{
 			"vendor":               "Ivanti",
@@ -88,7 +87,7 @@ func TestIvantiSentryFingerprinter_Version(t *testing.T) {
 		{"long major", `<link href="css/login.css?2026.5.1">`, ""},
 		{"date stamp", `<link href="css/login.css?10.20260610.1">`, ""},
 		{"text after the version", `<link href="css/login.css?10.5.1:*:evil">`, ""},
-		{"near-miss paths", `"css/loginXcss?10.5.1" "js/login.css?10.5.1" "css/login.css#10.5.1"`, ""},
+		{"near-miss paths", `"css/loginXcss?10.5.1" "js/login.css?10.5.1" "css/login.css#10.5.1" "highlight.js?11.9.0"`, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -100,7 +99,6 @@ func TestIvantiSentryFingerprinter_Version(t *testing.T) {
 				assert.Equal(t, []string{
 					"cpe:2.3:a:ivanti:standalone_sentry:*:*:*:*:*:*:*:*",
 					"cpe:2.3:a:ivanti:mobileiron_sentry:*:*:*:*:*:*:*:*",
-					"cpe:2.3:a:mobileiron:sentry:*:*:*:*:*:*:*:*",
 				}, result.CPEs)
 			}
 		})

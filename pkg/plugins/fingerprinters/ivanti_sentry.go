@@ -50,10 +50,11 @@ is never requested.
 
 	cpe:2.3:a:ivanti:standalone_sentry:{version}:*:*:*:*:*:*:*
 	cpe:2.3:a:ivanti:mobileiron_sentry:{version}:*:*:*:*:*:*:*
-	cpe:2.3:a:mobileiron:sentry:{version}:*:*:*:*:*:*:*
 
-NVD files each CVE under one of these names only: CVE-2026-10520 under the first,
-CVE-2023-38035 under the second and CVE-2020-15505 under the third.
+NVD files CVE-2026-10520 under the first name and CVE-2023-38035 only under the
+second. The older name mobileiron:sentry is left out: under it NVD applies
+CVE-2020-15506 and CVE-2020-15507 to every release up to 10.6, although neither
+describes Sentry, so patched releases would match.
 */
 package fingerprinters
 
@@ -130,6 +131,5 @@ func buildIvantiSentryCPEs(version string) []string {
 	return []string{
 		fmt.Sprintf("cpe:2.3:a:ivanti:standalone_sentry:%s:*:*:*:*:*:*:*", version),
 		fmt.Sprintf("cpe:2.3:a:ivanti:mobileiron_sentry:%s:*:*:*:*:*:*:*", version),
-		fmt.Sprintf("cpe:2.3:a:mobileiron:sentry:%s:*:*:*:*:*:*:*", version),
 	}
 }
