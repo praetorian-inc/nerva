@@ -2,16 +2,27 @@ package fingerprinters
 
 import (
 	"bytes"
-	"encoding/binary"
+	"compress/gzip"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/praetorian-inc/nerva/pkg/plugins"
 )
 
-const citrixNetScalerVersionName = "citrix-netscaler-version"
+const (
+	citrixNetScalerVersionName = "citrix-netscaler-version"
+	citrixRDXMaxHeaderRead     = 128
+)
+
+var (
+	_ ActiveHTTPFingerprinter      = (*CitrixNetScalerVersionFingerprinter)(nil)
+	_ AcceptHeaderProvider         = (*CitrixNetScalerVersionFingerprinter)(nil)
+	_ AcceptEncodingHeaderProvider = (*CitrixNetScalerVersionFingerprinter)(nil)
+)
 
 func init() {
 	Register(&CitrixNetScalerVersionFingerprinter{})
@@ -31,43 +42,85 @@ func (f *CitrixNetScalerVersionFingerprinter) ProbeAccept() string {
 	return "*/*"
 }
 
+func (f *CitrixNetScalerVersionFingerprinter) ProbeAcceptEncoding() string {
+	return "gzip"
+}
+
 func (f *CitrixNetScalerVersionFingerprinter) Match(resp *http.Response) bool {
 	return resp != nil && resp.StatusCode == http.StatusOK
 }
 
-func (f *CitrixNetScalerVersionFingerprinter) Fingerprint(_ *http.Response, body []byte) (*FingerprintResult, error) {
+func (f *CitrixNetScalerVersionFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
 	stamp, ok := citrixNetScalerRDXStamp(body)
+	if !ok && hasGzipContentEncoding(resp) {
+		if unwrapped, peeled := peelGzipPrefix(body); peeled {
+			stamp, ok = citrixNetScalerRDXStamp(unwrapped)
+		}
+	}
 	if !ok {
 		return nil, nil
 	}
 	return citrixNetScalerVersionResult(stamp), nil
 }
 
+func hasGzipContentEncoding(resp *http.Response) bool {
+	if resp == nil {
+		return false
+	}
+	var last string
+	for _, value := range resp.Header.Values("Content-Encoding") {
+		for _, token := range strings.Split(value, ",") {
+			if enc := strings.TrimSpace(token); enc != "" {
+				last = enc
+			}
+		}
+	}
+	return strings.EqualFold(last, "gzip") || strings.EqualFold(last, "x-gzip")
+}
+
+func peelGzipPrefix(body []byte) ([]byte, bool) {
+	gr, err := gzip.NewReader(bytes.NewReader(body))
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = gr.Close() }()
+	gr.Multistream(false)
+
+	prefix, err := io.ReadAll(io.LimitReader(gr, citrixRDXMaxHeaderRead))
+	if err != nil || len(prefix) == 0 {
+		return nil, false
+	}
+	return prefix, true
+}
+
 func citrixNetScalerRDXStamp(body []byte) (uint32, bool) {
-	if len(body) < 10 || !bytes.Equal(body[:4], []byte{0x1f, 0x8b, 0x08, 0x08}) {
+	gr, err := gzip.NewReader(bytes.NewReader(body))
+	if err != nil {
 		return 0, false
 	}
-	limit := 10 + 64
-	if limit > len(body) {
-		limit = len(body)
-	}
-	nul := bytes.IndexByte(body[10:limit], 0)
-	if nul < 0 || string(body[10:10+nul]) != "rdx_en.json" {
+	defer func() { _ = gr.Close() }()
+	if gr.Header.Name != "rdx_en.json" {
 		return 0, false
 	}
-	return binary.LittleEndian.Uint32(body[4:8]), true
+	if gr.Header.ModTime.IsZero() {
+		return 0, true
+	}
+	return uint32(gr.Header.ModTime.Unix()), true
 }
 
 func citrixNetScalerVersionResult(stamp uint32) *FingerprintResult {
+	metadata := map[string]any{
+		"detection_method": "rdx_en_gzip_mtime",
+		"version_status":   "undetermined",
+		"rdx_en_stamp":     stamp,
+	}
+	if stamp != 0 {
+		metadata["rdx_en_date"] = time.Unix(int64(stamp), 0).UTC().Format(time.RFC3339)
+	}
 	result := &FingerprintResult{
 		Technology: citrixNetScalerVersionName,
 		CPEs:       []string{buildCitrixNetScalerCPE("")},
-		Metadata: map[string]any{
-			"detection_method": "rdx_en_gzip_mtime",
-			"version_status":   "undetermined",
-			"rdx_en_stamp":     stamp,
-			"rdx_en_date":      time.Unix(int64(stamp), 0).UTC().Format(time.RFC3339),
-		},
+		Metadata:   metadata,
 	}
 	if stamp == 0 {
 		return result
@@ -76,13 +129,14 @@ func citrixNetScalerVersionResult(stamp uint32) *FingerprintResult {
 	if !ok {
 		return result
 	}
-	if _, parsed := parseCitrixNetScalerBuild(build); !parsed {
+	parsedBuild, parsed := parseCitrixNetScalerBuild(build)
+	if !parsed {
 		return result
 	}
 	result.Version = build
 	result.CPEs = []string{buildCitrixNetScalerCPE(build)}
 	result.Metadata["version_status"] = "resolved"
-	affected, eol, threshold := ctx697096Affected(build)
+	affected, eol, threshold := ctx697096AffectedBuild(parsedBuild)
 	if !affected {
 		return result
 	}
@@ -141,6 +195,10 @@ func ctx697096Affected(version string) (affected bool, eol bool, threshold strin
 	if !ok {
 		return false, false, ""
 	}
+	return ctx697096AffectedBuild(build)
+}
+
+func ctx697096AffectedBuild(build [4]int) (affected bool, eol bool, threshold string) {
 	major, minor, firmware, patch := build[0], build[1], build[2], build[3]
 	if major == 13 && minor == 1 && firmware == 37 {
 		if patch < 279 {

@@ -1,3 +1,10 @@
+// Sources:
+//   - Fox-IT citrix-netscaler-triage (scan-citrix-netscaler-version.py, commit 7a4b2be2f943633381bd55803d455de43f633a08):
+//     https://github.com/fox-it/citrix-netscaler-triage
+//     https://gist.github.com/fox-srt/c7eb3cbc6b4bf9bb5a874fa208277e86
+//   - Black Lantern Security citrix-netscaler-triage fork (scan-citrix-netscaler-version.py, commit 0aaec9ff2122772204f5a5108b91ea072a949102):
+//     https://github.com/blacklanternsecurity/citrix-netscaler-triage
+
 package fingerprinters
 
 var citrixNetScalerMTIMEBuilds = map[uint32]string{
@@ -220,4 +227,6 @@ var citrixNetScalerMTIMEBuilds = map[uint32]string{
 	1762655407: "14.1-56.74",
 	1762663520: "13.1-61.23",
 	1762830097: "12.1-55.333",
+	1768297927: "13.1-61.26",
+	1772953492: "13.1-37.262",
 }

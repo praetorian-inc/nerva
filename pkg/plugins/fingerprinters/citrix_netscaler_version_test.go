@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,7 +15,7 @@ import (
 	"github.com/praetorian-inc/nerva/pkg/plugins"
 )
 
-func citrixRDXGzip(t *testing.T, name string, stamp uint32) []byte {
+func citrixGzipPayload(t *testing.T, name string, stamp uint32, payload []byte) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	w := gzip.NewWriter(&buf)
@@ -22,10 +23,31 @@ func citrixRDXGzip(t *testing.T, name string, stamp uint32) []byte {
 	if stamp != 0 {
 		w.ModTime = time.Unix(int64(stamp), 0)
 	}
-	_, err := w.Write([]byte(`{}`))
+	_, err := w.Write(payload)
 	require.NoError(t, err)
 	require.NoError(t, w.Close())
 	return buf.Bytes()
+}
+
+func citrixRDXGzip(t *testing.T, name string, stamp uint32) []byte {
+	t.Helper()
+	return citrixGzipPayload(t, name, stamp, []byte(`{}`))
+}
+
+func citrixLargeRDXGzip(t *testing.T, stamp uint32) []byte {
+	t.Helper()
+	var b strings.Builder
+	b.WriteByte('{')
+	for i := 0; i < 64; i++ {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, `"k%02d_%x":"v_%x_%d"`, i, (i*37+13)%997, (i*73+29)%991, i*i+17)
+	}
+	b.WriteByte('}')
+	inner := citrixGzipPayload(t, "rdx_en.json", stamp, []byte(b.String()))
+	require.Greater(t, len(inner), 128)
+	return inner
 }
 
 func TestCitrixNetScalerVersion_Identity(t *testing.T) {
@@ -33,12 +55,22 @@ func TestCitrixNetScalerVersion_Identity(t *testing.T) {
 	assert.Equal(t, "citrix-netscaler-version", fp.Name())
 	assert.Equal(t, "/vpn/js/rdx/core/lang/rdx_en.json.gz", fp.ProbeEndpoint())
 	assert.Equal(t, "*/*", fp.ProbeAccept())
+	assert.Equal(t, "gzip", fp.ProbeAcceptEncoding())
 
 	saved := httpFingerprinters
 	t.Cleanup(func() { httpFingerprinters = saved })
 	httpFingerprinters = nil
 	Register(fp)
 	assert.Equal(t, fp.ProbeEndpoint(), GetProbeEndpoints()["citrix-netscaler-version"])
+}
+
+func TestCitrixNetScalerVersion_BuildTableInvariants(t *testing.T) {
+	assert.Len(t, citrixNetScalerMTIMEBuilds, 221)
+	for stamp, build := range citrixNetScalerMTIMEBuilds {
+		assert.NotZero(t, stamp, "build %q", build)
+		_, ok := parseCitrixNetScalerBuild(build)
+		assert.True(t, ok, "stamp %d build %q", stamp, build)
+	}
 }
 
 func TestCitrixNetScalerVersion_StampMapsToOwnBuild(t *testing.T) {
@@ -49,6 +81,8 @@ func TestCitrixNetScalerVersion_StampMapsToOwnBuild(t *testing.T) {
 	}{
 		{stamp: 1762663520, build: "13.1-61.23"},
 		{stamp: 1762655407, build: "14.1-56.74"},
+		{stamp: 1768297927, build: "13.1-61.26"},
+		{stamp: 1772953492, build: "13.1-37.262"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.build, func(t *testing.T) {
@@ -77,6 +111,8 @@ func TestCitrixNetScalerVersion_AffectedBuildsEmitFinding(t *testing.T) {
 		{stamp: 1762655407, build: "14.1-56.74", threshold: "14.1-73.37"},
 		{stamp: 1762663520, build: "13.1-61.23", threshold: "13.1-64.23"},
 		{stamp: 1761904279, build: "13.1-37.250", threshold: "13.1-37.279"},
+		{stamp: 1768297927, build: "13.1-61.26", threshold: "13.1-64.23"},
+		{stamp: 1772953492, build: "13.1-37.262", threshold: "13.1-37.279"},
 		{stamp: 1695316368, build: "12.1-55.300", eol: true},
 		{stamp: 1702908964, build: "12.1-65.39", eol: true},
 		{stamp: 1674582275, build: "13.0-90.7", eol: true},
@@ -123,6 +159,7 @@ func TestCitrixNetScalerVersion_PatchedBuildEmitsNoFinding(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, fixed)
 	assert.Equal(t, patchedBuild, fixed.Version)
+	assert.Equal(t, []string{buildCitrixNetScalerCPE(patchedBuild)}, fixed.CPEs)
 	assert.Equal(t, "resolved", fixed.Metadata["version_status"])
 	assert.Empty(t, fixed.SecurityFindings)
 	assert.Empty(t, fixed.Severity)
@@ -132,12 +169,17 @@ func TestCtx697096Affected(t *testing.T) {
 	cases := []struct {
 		version   string
 		affected  bool
+		eol       bool
 		threshold string
 	}{
+		{version: "14.1-72.999", affected: true, threshold: "14.1-73.37"},
 		{version: "14.1-73.36", affected: true, threshold: "14.1-73.37"},
 		{version: "14.1-73.37", affected: false},
 		{version: "14.1-73.38", affected: false},
+		{version: "14.1-74.0", affected: false},
 		{version: "14.1.73.36", affected: true, threshold: "14.1-73.37"},
+		{version: "13.1-36.999", affected: true, threshold: "13.1-64.23"},
+		{version: "13.1-38.0", affected: true, threshold: "13.1-64.23"},
 		{version: "13.1-64.22", affected: true, threshold: "13.1-64.23"},
 		{version: "13.1-64.23", affected: false},
 		{version: "13.1-64.24", affected: false},
@@ -147,15 +189,30 @@ func TestCtx697096Affected(t *testing.T) {
 		{version: "13.1-37.280", affected: false},
 		{version: "13.1.37.279", affected: false},
 		{version: "13.1-9.112", affected: true, threshold: "13.1-64.23"},
+		{version: "11.1-65.23", affected: true, eol: true},
+		{version: "12.0-63.21", affected: true, eol: true},
+		{version: "12.1-55.333", affected: true, eol: true},
+		{version: "13.0-92.31", affected: true, eol: true},
 		{version: "14.2-0.1", affected: false},
 		{version: "15.0-0.1", affected: false},
 		{version: "12.2-0.1", affected: false},
 		{version: "10.5-0.1", affected: false},
+		{version: "", affected: false},
+		{version: "14.1-73", affected: false},
+		{version: "14.1-73.37.1", affected: false},
+		{version: "14.1--73.37", affected: false},
+		{version: "14.1-73.abc", affected: false},
+		{version: "14.1-73.999999999999999999999", affected: false},
 	}
 	for _, tc := range cases {
-		t.Run(tc.version, func(t *testing.T) {
-			affected, _, threshold := ctx697096Affected(tc.version)
+		name := tc.version
+		if name == "" {
+			name = "empty"
+		}
+		t.Run(name, func(t *testing.T) {
+			affected, eol, threshold := ctx697096Affected(tc.version)
 			assert.Equal(t, tc.affected, affected)
+			assert.Equal(t, tc.eol, eol)
 			assert.Equal(t, tc.threshold, threshold)
 		})
 	}
@@ -169,6 +226,12 @@ func TestCitrixNetScalerVersion_NoFindingWhenUndetermined(t *testing.T) {
 	}
 	assert.True(t, fp.Match(&http.Response{StatusCode: http.StatusOK}))
 
+	gzipN := []byte{
+		0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03,
+		0xab, 0xae, 0xe5, 0x02, 0x00, 0x06, 0xb0, 0xa1, 0xdd, 0x03, 0x00, 0x00, 0x00,
+	}
+	require.Len(t, gzipN, 23)
+
 	misses := [][]byte{
 		nil,
 		{},
@@ -176,12 +239,28 @@ func TestCitrixNetScalerVersion_NoFindingWhenUndetermined(t *testing.T) {
 		[]byte("<html><body>/vpn/js/rdx/core/lang/rdx_en.json.gz</body></html>"),
 		{0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0, 0},
 		citrixRDXGzip(t, "other.json", 1762663520),
+		citrixGzipPayload(t, "", 0, []byte("{}\n")),
+		gzipN,
 	}
 	for _, body := range misses {
 		result, err := fp.Fingerprint(&http.Response{StatusCode: http.StatusOK}, body)
 		require.NoError(t, err)
 		assert.Nil(t, result)
 	}
+
+	var extraFlagsBuf bytes.Buffer
+	extraW := gzip.NewWriter(&extraFlagsBuf)
+	extraW.Comment = "netscaler"
+	extraW.Name = "rdx_en.json"
+	extraW.ModTime = time.Unix(1768297927, 0)
+	_, err := extraW.Write([]byte(`{}`))
+	require.NoError(t, err)
+	require.NoError(t, extraW.Close())
+	extraResult, err := fp.Fingerprint(&http.Response{StatusCode: http.StatusOK}, extraFlagsBuf.Bytes())
+	require.NoError(t, err)
+	require.NotNil(t, extraResult)
+	assert.Equal(t, "13.1-61.26", extraResult.Version)
+	assert.Equal(t, "resolved", extraResult.Metadata["version_status"])
 
 	zeroBody := citrixRDXGzip(t, "rdx_en.json", 0)
 	zero, err := fp.Fingerprint(&http.Response{StatusCode: http.StatusOK}, zeroBody)
@@ -190,6 +269,7 @@ func TestCitrixNetScalerVersion_NoFindingWhenUndetermined(t *testing.T) {
 	assert.Equal(t, "citrix-netscaler-version", zero.Technology)
 	assert.Empty(t, zero.Version)
 	assert.Equal(t, uint32(0), zero.Metadata["rdx_en_stamp"])
+	assert.NotContains(t, zero.Metadata, "rdx_en_date")
 	assert.Equal(t, "undetermined", zero.Metadata["version_status"])
 	assert.Empty(t, zero.SecurityFindings)
 	assert.Empty(t, zero.Severity)
@@ -211,8 +291,193 @@ func TestCitrixNetScalerFingerprinter_NotActive(t *testing.T) {
 	assert.False(t, ok)
 }
 
+func TestCitrixNetScalerVersion_ContentEncodingGzip(t *testing.T) {
+	fp := &CitrixNetScalerVersionFingerprinter{}
+	const (
+		stamp6126 uint32 = 1768297927
+		stamp3726 uint32 = 1772953492
+	)
+	directBody := citrixRDXGzip(t, "rdx_en.json", stamp6126)
+	doubleGzip6126 := citrixGzipPayload(t, "", 0, citrixLargeRDXGzip(t, stamp6126))
+	doubleGzip3726 := citrixGzipPayload(t, "", 0, citrixLargeRDXGzip(t, stamp3726))
+	smallInner := citrixRDXGzip(t, "rdx_en.json", stamp6126)
+	require.LessOrEqual(t, len(smallInner), 128)
+	smallDoubleWithGarbage := append(citrixGzipPayload(t, "", 0, smallInner), []byte("NOT-GZIP-TRAILING-GARBAGE")...)
+
+	cases := []struct {
+		name             string
+		nilResp          bool
+		contentEncodings []string
+		body             []byte
+		wantVersion      string
+		wantStamp        uint32
+		wantFinding      bool
+	}{
+		{
+			name:             "direct raw rdx_en.json.gz with Content-Encoding gzip",
+			contentEncodings: []string{"gzip"},
+			body:             directBody,
+			wantVersion:      "13.1-61.26",
+			wantStamp:        stamp6126,
+			wantFinding:      true,
+		},
+		{
+			name:             "double-gzipped rdx_en.json.gz with Content-Encoding gzip",
+			contentEncodings: []string{"gzip"},
+			body:             doubleGzip6126,
+			wantVersion:      "13.1-61.26",
+			wantStamp:        stamp6126,
+			wantFinding:      true,
+		},
+		{
+			name:             "double-gzipped rdx_en.json.gz with Content-Encoding x-gzip",
+			contentEncodings: []string{"x-gzip"},
+			body:             doubleGzip3726,
+			wantVersion:      "13.1-37.262",
+			wantStamp:        stamp3726,
+			wantFinding:      true,
+		},
+		{
+			name:             "Content-Encoding br, gzip outermost gzip matches",
+			contentEncodings: []string{"br, gzip"},
+			body:             doubleGzip6126,
+			wantVersion:      "13.1-61.26",
+			wantStamp:        stamp6126,
+			wantFinding:      true,
+		},
+		{
+			name:             "Content-Encoding gzip, br outermost br returns nil",
+			contentEncodings: []string{"gzip, br"},
+			body:             doubleGzip6126,
+		},
+		{
+			name:             "multiple Content-Encoding headers outermost gzip matches",
+			contentEncodings: []string{"br", "gzip"},
+			body:             doubleGzip6126,
+			wantVersion:      "13.1-61.26",
+			wantStamp:        stamp6126,
+			wantFinding:      true,
+		},
+		{
+			name:             "mixed case whitespace GZIP matches",
+			contentEncodings: []string{" GZIP "},
+			body:             doubleGzip6126,
+			wantVersion:      "13.1-61.26",
+			wantStamp:        stamp6126,
+			wantFinding:      true,
+		},
+		{
+			name:             "mixed case whitespace X-GZIP matches",
+			contentEncodings: []string{" X-GZIP "},
+			body:             doubleGzip3726,
+			wantVersion:      "13.1-37.262",
+			wantStamp:        stamp3726,
+			wantFinding:      true,
+		},
+		{
+			name: "double-gzipped rdx_en.json.gz without Content-Encoding",
+			body: doubleGzip6126,
+		},
+		{
+			name:             "non-gzip Content-Encoding br",
+			contentEncodings: []string{"br"},
+			body:             doubleGzip6126,
+		},
+		{
+			name:             "non-gzip Content-Encoding deflate",
+			contentEncodings: []string{"deflate"},
+			body:             doubleGzip6126,
+		},
+		{
+			name:             "non-gzip Content-Encoding identity",
+			contentEncodings: []string{"identity"},
+			body:             doubleGzip6126,
+		},
+		{
+			name:    "nil response with double-gzipped body",
+			nilResp: true,
+			body:    doubleGzip6126,
+		},
+		{
+			name:             "unrelated gzipped JSON with Content-Encoding gzip",
+			contentEncodings: []string{"gzip"},
+			body:             citrixGzipPayload(t, "", 0, []byte(`{"status":"ok","items":[1,2,3]}`)),
+		},
+		{
+			name:             "unrelated gzipped HTML with Content-Encoding gzip",
+			contentEncodings: []string{"gzip"},
+			body:             citrixGzipPayload(t, "", 0, []byte(`<html><head><title>Home</title></head><body>ok</body></html>`)),
+		},
+		{
+			name:             "plaintext HTML with Content-Encoding gzip",
+			contentEncodings: []string{"gzip"},
+			body:             []byte("<html>not gzip</html>"),
+		},
+		{
+			name:             "empty body with Content-Encoding gzip",
+			contentEncodings: []string{"gzip"},
+			body:             nil,
+		},
+		{
+			name:             "empty gzip stream with Content-Encoding gzip",
+			contentEncodings: []string{"gzip"},
+			body:             citrixGzipPayload(t, "", 0, nil),
+		},
+		{
+			name:             "truncated gzip bytes with Content-Encoding gzip",
+			contentEncodings: []string{"gzip"},
+			body:             doubleGzip6126[:12],
+		},
+		{
+			name:             "corrupt bytes with Content-Encoding gzip",
+			contentEncodings: []string{"gzip"},
+			body:             []byte{0x1f, 0x8b, 0x08, 0x00, 0xff, 0xff, 0xde, 0xad, 0xbe, 0xef},
+		},
+		{
+			name:             "small double-gzipped with trailing non-gzip garbage",
+			contentEncodings: []string{"gzip"},
+			body:             smallDoubleWithGarbage,
+			wantVersion:      "13.1-61.26",
+			wantStamp:        stamp6126,
+			wantFinding:      true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var resp *http.Response
+			if !tc.nilResp {
+				resp = &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     make(http.Header),
+				}
+				for _, enc := range tc.contentEncodings {
+					resp.Header.Add("Content-Encoding", enc)
+				}
+			}
+			result, err := fp.Fingerprint(resp, tc.body)
+			require.NoError(t, err)
+			if tc.wantVersion == "" {
+				assert.Nil(t, result)
+				return
+			}
+			require.NotNil(t, result)
+			assert.Equal(t, "citrix-netscaler-version", result.Technology)
+			assert.Equal(t, tc.wantVersion, result.Version)
+			assert.Equal(t, []string{buildCitrixNetScalerCPE(tc.wantVersion)}, result.CPEs)
+			assert.Equal(t, "resolved", result.Metadata["version_status"])
+			assert.Equal(t, tc.wantStamp, result.Metadata["rdx_en_stamp"])
+			if tc.wantFinding {
+				assert.Equal(t, plugins.SeverityHigh, result.Severity)
+				require.Len(t, result.SecurityFindings, 1)
+				assert.Equal(t, "citrix-netscaler-ctx697096", result.SecurityFindings[0].ID)
+				assert.Equal(t, plugins.SeverityHigh, result.SecurityFindings[0].Severity)
+			}
+		})
+	}
+}
+
 func TestCitrixNetScalerVersion_MetadataHasNoHash(t *testing.T) {
-	assert.Len(t, citrixNetScalerMTIMEBuilds, 219)
 	fp := &CitrixNetScalerVersionFingerprinter{}
 	for _, stamp := range []uint32{1762663520, 0, 4000000000} {
 		result, err := fp.Fingerprint(&http.Response{StatusCode: http.StatusOK}, citrixRDXGzip(t, "rdx_en.json", stamp))
