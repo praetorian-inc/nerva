@@ -23,9 +23,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -107,8 +109,81 @@ func (p *HTTPPlugin) PortPriority(port uint16) bool {
 	return ok
 }
 
+func probeBaseURL(scheme string, conn net.Conn, target plugins.Target) string {
+	address := conn.RemoteAddr().String()
+	if target.Address.IsValid() && target.Address.Port() != 0 {
+		address = target.Address.String()
+		if target.Address.Addr().IsUnspecified() && target.Host != "" {
+			address = net.JoinHostPort(target.Host, fmt.Sprint(target.Address.Port()))
+		}
+	}
+	return (&url.URL{Scheme: scheme, Host: address}).String()
+}
+
+type managedProbeConn struct {
+	net.Conn
+	closeOnce sync.Once
+	closeErr  error
+}
+
+func (c *managedProbeConn) Close() error {
+	c.closeOnce.Do(func() { c.closeErr = c.Conn.Close() })
+	return c.closeErr
+}
+
+func newProbeClient(conn net.Conn, followup func(context.Context) (net.Conn, error), timeout time.Duration, scheme string) *http.Client {
+	var mu sync.Mutex
+	initial := true
+	current := conn
+	if followup != nil {
+		current = &managedProbeConn{Conn: conn}
+	}
+	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if initial {
+			initial = false
+			return current, nil
+		}
+		if current != nil {
+			_ = current.Close()
+			current = nil
+		}
+		if followup == nil {
+			return nil, net.ErrClosed
+		}
+		next, err := followup(ctx)
+		if err != nil {
+			return nil, err
+		}
+		current = &managedProbeConn{Conn: next}
+		return current, nil
+	}
+	rejectDial := func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("HTTP probe changed schemes")
+	}
+	transport := &http.Transport{
+		DialContext:     rejectDial,
+		DialTLSContext:  rejectDial,
+		MaxConnsPerHost: 1,
+	}
+	if scheme == HTTPS {
+		transport.DialTLSContext = dial
+	} else {
+		transport.DialContext = dial
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
 func (p *HTTPPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Target) (*plugins.Service, error) {
-	req, err := http.NewRequest("GET", fmt.Sprintf("http://%s", conn.RemoteAddr().String()), nil)
+	baseURL := probeBaseURL(HTTP, conn, target)
+	req, err := http.NewRequest("GET", baseURL, nil)
 	if err != nil {
 		if errors.Is(err, syscall.ECONNREFUSED) {
 			return nil, nil
@@ -120,28 +195,15 @@ func (p *HTTPPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Ta
 		req.Host = target.Host
 	}
 
-	// http client with custom dialier to use the provided net.Conn
-	client := http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				return conn, nil
-			},
-		},
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client := newProbeClient(conn, target.DialFollowup, timeout, HTTP)
+	defer client.CloseIdleConnections()
 	req.Header.Set("User-Agent", USERAGENT)
 
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, &utils.RequestError{Message: err.Error()}
 	}
-	defer resp.Body.Close()
-
-	baseURL := fmt.Sprintf("http://%s", conn.RemoteAddr().String())
-	technologies, cpes, fingerprintMetadata, fingerprintedTechs, fpFindings, title, body, _ := p.FingerprintResponse(resp, &client, baseURL, target.Host, target.Misconfigs)
+	technologies, cpes, fingerprintMetadata, fingerprintedTechs, fpFindings, title, body, _ := p.FingerprintResponse(resp, client, baseURL, target.Host, target.Misconfigs)
 
 	payload := plugins.ServiceHTTP{
 		Status:          resp.Status,
@@ -198,14 +260,14 @@ func (p *HTTPPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Ta
 		}
 	}
 	if target.Deep {
-		deepClient := &http.Client{
-			Timeout: timeout,
-			Transport: &http.Transport{
-				DisableKeepAlives: true,
-			},
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
+		deepClient := client
+		if target.DialFollowup == nil {
+			client.CloseIdleConnections()
+			deepClient = &http.Client{
+				Timeout:       timeout,
+				Transport:     &http.Transport{DisableKeepAlives: true},
+				CheckRedirect: client.CheckRedirect,
+			}
 		}
 		service.SecurityFindings = append(service.SecurityFindings, fingerprinters.RunDeepProbes(deepClient, baseURL, target.Host)...)
 	}
@@ -222,7 +284,8 @@ func (p *HTTPSPlugin) Run(
 	timeout time.Duration,
 	target plugins.Target,
 ) (*plugins.Service, error) {
-	req, err := http.NewRequest("GET", fmt.Sprintf("https://%s", conn.RemoteAddr().String()), nil)
+	baseURL := probeBaseURL(HTTPS, conn, target)
+	req, err := http.NewRequest("GET", baseURL, nil)
 	if err != nil {
 		if errors.Is(err, syscall.ECONNREFUSED) {
 			return nil, nil
@@ -234,28 +297,15 @@ func (p *HTTPSPlugin) Run(
 		req.Host = target.Host
 	}
 
-	// https client with custom dialer to use the provided net.Conn
-	client := http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				return conn, nil
-			},
-		},
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client := newProbeClient(conn, target.DialFollowup, timeout, HTTPS)
+	defer client.CloseIdleConnections()
 	req.Header.Set("User-Agent", USERAGENT)
 
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, &utils.RequestError{Message: err.Error()}
 	}
-	defer resp.Body.Close()
-
-	baseURL := fmt.Sprintf("https://%s", conn.RemoteAddr().String())
-	technologies, cpes, fingerprintMetadata, fingerprintedTechs, fpFindings, title, body, _ := p.FingerprintResponse(resp, &client, baseURL, target.Host, target.Misconfigs)
+	technologies, cpes, fingerprintMetadata, fingerprintedTechs, fpFindings, title, body, _ := p.FingerprintResponse(resp, client, baseURL, target.Host, target.Misconfigs)
 
 	payload := plugins.ServiceHTTPS{
 		Status:          resp.Status,
@@ -300,6 +350,7 @@ func (p *HTTPSPlugin) Run(
 	}
 	oseol.Enrich(service, target.Misconfigs)
 	if target.Misconfigs {
+		client.CloseIdleConnections()
 		service.SecurityFindings = append(service.SecurityFindings, plugins.CheckTLS(conn)...)
 		if resp.StatusCode/100 != 3 {
 			service.SecurityFindings = append(service.SecurityFindings, checkMissingSecurityHeaders(resp.Header, true)...)
@@ -315,15 +366,17 @@ func (p *HTTPSPlugin) Run(
 		}
 	}
 	if target.Deep {
-		deepClient := &http.Client{
-			Timeout: timeout,
-			Transport: &http.Transport{
-				DisableKeepAlives: true,
-				TLSClientConfig:   &tls.Config{InsecureSkipVerify: true, ServerName: target.Host}, //#nosec G402 -- scanner must probe targets regardless of cert validity
-			},
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
+		deepClient := client
+		if target.DialFollowup == nil {
+			client.CloseIdleConnections()
+			deepClient = &http.Client{
+				Timeout: timeout,
+				Transport: &http.Transport{
+					DisableKeepAlives: true,
+					TLSClientConfig:   &tls.Config{InsecureSkipVerify: true, ServerName: target.Host}, //#nosec G402 -- scanner must probe targets regardless of cert validity
+				},
+				CheckRedirect: client.CheckRedirect,
+			}
 		}
 		service.SecurityFindings = append(service.SecurityFindings, fingerprinters.RunDeepProbes(deepClient, baseURL, target.Host)...)
 	}
@@ -644,13 +697,10 @@ func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *ht
 	fingerprintMetadata := make(map[string]map[string]any)
 	maxResponseSize := int64(10 * 1024 * 1024) // 10MB limit
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize))
+	_ = resp.Body.Close()
 	if err != nil {
 		return nil, nil, nil, nil, nil, "", nil, err
 	}
-	// Close body to release connection for reuse by active fingerprinters.
-	// Without this, the transport may not return the connection to the idle pool,
-	// causing subsequent probe requests (e.g., /varz, /version) to fail.
-	resp.Body.Close()
 
 	// Wappalyzer fingerprinting (existing)
 	// FingerprintWithInfo returns map[string]AppInfo with CPE data needed for vulnerability correlation;
