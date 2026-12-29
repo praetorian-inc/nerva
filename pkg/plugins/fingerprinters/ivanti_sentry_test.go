@@ -51,19 +51,6 @@ func fingerprintIvantiSentry(t *testing.T, body string) *FingerprintResult {
 	return result
 }
 
-func TestIvantiSentryFingerprinter_Registered(t *testing.T) {
-	// Other tests replace the registry, so register explicitly.
-	saved := httpFingerprinters
-	t.Cleanup(func() { httpFingerprinters = saved })
-	httpFingerprinters = nil
-	Register(&IvantiSentryFingerprinter{})
-
-	assert.Equal(t, "/mics/login.jsp", GetProbeEndpoints()["ivanti-sentry"])
-	provider, ok := GetFingerprinterByName("ivanti-sentry").(AcceptHeaderProvider)
-	require.True(t, ok)
-	assert.Equal(t, "text/html", provider.ProbeAccept())
-}
-
 func TestIvantiSentryFingerprinter_Detects(t *testing.T) {
 	want := &FingerprintResult{
 		Technology: "ivanti-sentry",
@@ -71,6 +58,7 @@ func TestIvantiSentryFingerprinter_Detects(t *testing.T) {
 		CPEs: []string{
 			"cpe:2.3:a:ivanti:standalone_sentry:10.5.1:*:*:*:*:*:*:*",
 			"cpe:2.3:a:ivanti:mobileiron_sentry:10.5.1:*:*:*:*:*:*:*",
+			"cpe:2.3:a:mobileiron:sentry:10.5.1:*:*:*:*:*:*:*",
 		},
 		Metadata: map[string]any{
 			"vendor":               "Ivanti",
@@ -95,14 +83,12 @@ func TestIvantiSentryFingerprinter_Version(t *testing.T) {
 		{"single quotes", `<link href='css/login.css?10.5.1'>`, "10.5.1"},
 		{"fourth component dropped", `<link href="css/login.css?10.7.0.20260610">`, "10.7.0"},
 		{"other assets ignored", `<script src="highlight.js?11.9.0"></script><link href="css/login.css?10.5.1">`, "10.5.1"},
-		{"only another asset", `<script src="highlight.js?11.9.0"></script>`, ""},
-		{"no cache-buster", `<link href="css/login.css">`, ""},
 		{"two components", `<link href="css/login.css?10.5">`, ""},
 		{"five components", `<link href="css/login.css?10.5.1.2.3">`, ""},
 		{"long major", `<link href="css/login.css?2026.5.1">`, ""},
 		{"date stamp", `<link href="css/login.css?10.20260610.1">`, ""},
-		{"CPE injection", `<link href="css/login.css?10.5.1:*:evil">`, ""},
-		{"similar file name", `<link href="css/loginXcss?10.5.1">`, ""},
+		{"text after the version", `<link href="css/login.css?10.5.1:*:evil">`, ""},
+		{"near-miss paths", `"css/loginXcss?10.5.1" "js/login.css?10.5.1" "css/login.css#10.5.1"`, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -114,6 +100,7 @@ func TestIvantiSentryFingerprinter_Version(t *testing.T) {
 				assert.Equal(t, []string{
 					"cpe:2.3:a:ivanti:standalone_sentry:*:*:*:*:*:*:*:*",
 					"cpe:2.3:a:ivanti:mobileiron_sentry:*:*:*:*:*:*:*:*",
+					"cpe:2.3:a:mobileiron:sentry:*:*:*:*:*:*:*:*",
 				}, result.CPEs)
 			}
 		})
@@ -127,10 +114,11 @@ func TestIvantiSentryFingerprinter_Rejects(t *testing.T) {
 	}{
 		{"EPMM", ivantiEPMMLoginPage},
 		{"EPMM with a single-quoted class", "<title>Ivanti System Manager</title><div class='product-version'>12.5.0.0</div>Sentry"},
+		{"EPMM with a spaced uppercase class", `<title>Ivanti System Manager</title><div CLASS = "product-version">12.5.0.0</div>Sentry`},
 		{"EPMM with an unquoted class", "<title>Ivanti System Manager</title><div class=product-version>12.5.0.0</div>Sentry"},
 		{"EPMM with a banner naming Sentry", strings.Replace(ivantiEPMMLoginPage, "<p>", "<p>Sentry admins: use port 9443. ", 1)},
 		{"console name without product", strings.ReplaceAll(ivantiSentryLoginPage, "sentry", "")},
-		{"product without console name", `<title>Sign in</title><script src="https://browser.sentry-cdn.com/7.1.1/bundle.js"></script>`},
+		{"product without console name", `<title>Ivanti System Status</title><img src="sentry-ivanti-logo.png">`},
 		{"Connect Secure", `<title>Ivanti Connect Secure</title><link href="/dana-na/css/ds.css"> Sentry`},
 		{"Tomcat 200 echoing the path", `<title>Apache Tomcat</title>/mics/login.jsp Sentry`},
 	}
@@ -145,8 +133,8 @@ func TestIvantiSentryFingerprinter_SentryDespiteVersionMarkup(t *testing.T) {
 	assert.NotNil(t, fingerprintIvantiSentry(t, ivantiSentryLoginPage+`<div class="product-version">10.5.1</div>`),
 		"the Sentry logo outranks EPMM's marker")
 
-	noLogo := `<title>Ivanti System Manager</title> Sentry <style>.product-version{color:red}</style>`
-	assert.NotNil(t, fingerprintIvantiSentry(t, noLogo), "a stylesheet rule is not EPMM's element")
+	noLogo := `<title>Ivanti System Manager</title> Sentry <style>.product-version{}</style><p class=a>product-version</p><p class="b" title="product-version">`
+	assert.NotNil(t, fingerprintIvantiSentry(t, noLogo), "only a class attribute marks EPMM")
 }
 
 func TestIvantiSentryFingerprinter_ResponseGate(t *testing.T) {

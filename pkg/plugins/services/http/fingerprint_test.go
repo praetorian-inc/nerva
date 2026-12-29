@@ -515,10 +515,10 @@ func TestProcessFingerprintResult_EmptyTechWithMetadata(t *testing.T) {
 	assert.Equal(t, "-1787112514", metadata["favicon_hash"])
 }
 
-// Runs the real registry and probe phase, so it also covers registration.
+// Runs the real registry and probe phase, so it also covers registration and the probe request.
 func TestFingerprint_IvantiSentryProbe(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/mics/login.jsp" {
+		if r.URL.Path != "/mics/login.jsp" || r.Header.Get("Accept") != "text/html" {
 			http.NotFound(w, r)
 			return
 		}

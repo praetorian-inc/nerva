@@ -22,35 +22,38 @@ port 8443. Ivanti EPMM (formerly MobileIron Core) serves the same login page pat
 /mics/login.jsp, with the same console name, "Ivanti System Manager", so the
 console name alone does not identify Sentry.
 
-With the console name, the Sentry logo file is conclusive. Without the logo, the
-page must mention Sentry and must not contain the "product-version" element that
-public templates read EPMM's release from.
+With the console name, the Sentry logo file is enough. Without the logo, the page
+must mention Sentry and must not contain a "product-version" element, where public
+templates read EPMM's release. One Sentry template looks for that element too, so
+the logo takes precedence over it.
 
 # Version Extraction
 
 The release is the cache-buster on the login stylesheet, "css/login.css?10.5.1".
-Other assets are ignored because bundled libraries carry versions of their own. A
-fourth component is dropped because NVD lists Sentry releases with three.
+Other assets are ignored because their versions may not be Sentry's. A fourth
+component is dropped because NVD lists Sentry releases with three.
 
 # What We Do NOT Detect
 
   - Pages that name the console but not the product, which may be EPMM. Older
     MobileIron-branded Sentry pages may be among them.
+  - Pages with a "product-version" element but no Sentry logo.
 
 The markers come from public detection templates, not from a captured page.
 
 # Active Probe Safety
 
-One GET of the public login page. The MICS API, where CVE-2026-10520 and
-CVE-2023-38035 are exploited, is never requested.
+One GET of the public login page. The MICS API, where CVE-2026-10520 is exploited,
+is never requested.
 
 # CPE
 
 	cpe:2.3:a:ivanti:standalone_sentry:{version}:*:*:*:*:*:*:*
 	cpe:2.3:a:ivanti:mobileiron_sentry:{version}:*:*:*:*:*:*:*
+	cpe:2.3:a:mobileiron:sentry:{version}:*:*:*:*:*:*:*
 
-NVD lists CVE-2026-10520 only under the first name and CVE-2023-38035 only under
-the second, so both are emitted.
+NVD files each CVE under one of these names only: CVE-2026-10520 under the first,
+CVE-2023-38035 under the second and CVE-2020-15505 under the third.
 */
 package fingerprinters
 
@@ -65,7 +68,7 @@ import (
 var (
 	micsConsoleRegex = regexp.MustCompile(`(?:Ivanti|MobileIron) System Manager`)
 	micsSentryRegex  = regexp.MustCompile(`(?i)sentry`)
-	micsEPMMRegex    = regexp.MustCompile(`class=["']?[^"'>]*\bproduct-version`)
+	micsEPMMRegex    = regexp.MustCompile(`(?i)class\s*=\s*["']?[^"'>]*product-version`)
 
 	// micsVersionRegex captures only digits and dots, so a match is safe in a CPE.
 	micsVersionRegex = regexp.MustCompile(`css/login\.css\?(\d{1,3}(?:\.\d{1,3}){2})(?:\.\d+)?["']`)
@@ -127,5 +130,6 @@ func buildIvantiSentryCPEs(version string) []string {
 	return []string{
 		fmt.Sprintf("cpe:2.3:a:ivanti:standalone_sentry:%s:*:*:*:*:*:*:*", version),
 		fmt.Sprintf("cpe:2.3:a:ivanti:mobileiron_sentry:%s:*:*:*:*:*:*:*", version),
+		fmt.Sprintf("cpe:2.3:a:mobileiron:sentry:%s:*:*:*:*:*:*:*", version),
 	}
 }
