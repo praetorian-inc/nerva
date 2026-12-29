@@ -277,6 +277,7 @@ func TestApacheRollerLoginFingerprinter_Match(t *testing.T) {
 		{"200 text/html", 200, "text/html", "", true},
 		{"302 redirect to roller-ui", 302, "", "/roller-ui/login-redirect.jsp", true},
 		{"302 redirect to unrelated", 302, "", "/other/page", false},
+		{"301 HTTP-to-HTTPS echo of probe path", 301, "", "https://example.com/roller-ui/login.rol", false},
 		{"404 text/html rejected", 404, "text/html", "", false},
 		{"500 text/html rejected", 500, "text/html", "", false},
 		{"200 application/json rejected", 200, "application/json", "", false},
@@ -383,10 +384,10 @@ func TestApacheRollerLogin_Fingerprint_LoginPage(t *testing.T) {
 	}
 }
 
-func TestApacheRollerLogin_Fingerprint_RollerUIPathOnly(t *testing.T) {
+func TestApacheRollerLogin_Fingerprint_RollerUIPathOnlyNoForm(t *testing.T) {
 	body := `<html><head><title>Roller</title>
 <link href="/roller-ui/theme/basic/login.css" rel="stylesheet">
-</head><body>Content with /roller-ui/ resources</body></html>`
+</head><body>Content with /roller-ui/ resources but no login form</body></html>`
 
 	fp := &ApacheRollerLoginFingerprinter{}
 	resp := &http.Response{StatusCode: 200, Header: make(http.Header)}
@@ -396,11 +397,45 @@ func TestApacheRollerLogin_Fingerprint_RollerUIPathOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Fingerprint() error = %v", err)
 	}
-	if result == nil {
-		t.Fatal("Fingerprint() returned nil, want result")
+	if result != nil {
+		t.Errorf("Fingerprint() = %+v, want nil (requires both form and resources)", result)
 	}
-	if result.Metadata["detection_method"] != "login_page" {
-		t.Errorf("detection_method = %v, want login_page", result.Metadata["detection_method"])
+}
+
+func TestApacheRollerLogin_Fingerprint_GenericJSecurityCheck(t *testing.T) {
+	body := `<html><body>
+<form action="/some-app/j_security_check" method="POST">
+  <input name="j_username"><input name="j_password">
+</form>
+</body></html>`
+
+	fp := &ApacheRollerLoginFingerprinter{}
+	resp := &http.Response{StatusCode: 200, Header: make(http.Header)}
+	resp.Header.Set("Content-Type", "text/html")
+
+	result, err := fp.Fingerprint(resp, []byte(body))
+	if err != nil {
+		t.Fatalf("Fingerprint() error = %v", err)
+	}
+	if result != nil {
+		t.Errorf("Fingerprint() = %+v, want nil (j_security_check without /roller-ui/ is not Roller)", result)
+	}
+}
+
+func TestApacheRollerLogin_Fingerprint_RedirectEchoProbePathHTTPS(t *testing.T) {
+	fp := &ApacheRollerLoginFingerprinter{}
+	resp := &http.Response{
+		StatusCode: 301,
+		Header:     make(http.Header),
+	}
+	resp.Header.Set("Location", "https://example.com/roller-ui/login.rol")
+
+	result, err := fp.Fingerprint(resp, nil)
+	if err != nil {
+		t.Fatalf("Fingerprint() error = %v", err)
+	}
+	if result != nil {
+		t.Errorf("Fingerprint() = %+v, want nil (probe path echo, not a real Roller redirect)", result)
 	}
 }
 

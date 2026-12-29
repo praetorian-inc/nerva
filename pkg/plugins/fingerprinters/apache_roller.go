@@ -143,11 +143,10 @@ func (f *ApacheRollerLoginFingerprinter) ProbeAccept() string {
 }
 
 func (f *ApacheRollerLoginFingerprinter) Match(resp *http.Response) bool {
-	// Accept 2xx (login page served) and 3xx (redirect to login).
+	// Accept 2xx (login page served) and 3xx (Roller-specific redirect).
 	if resp.StatusCode >= 200 && resp.StatusCode < 400 {
 		if resp.StatusCode >= 300 {
-			loc := resp.Header.Get("Location")
-			return strings.Contains(loc, "/roller-ui/")
+			return isRollerRedirect(resp.Header.Get("Location"))
 		}
 		ct := strings.ToLower(resp.Header.Get("Content-Type"))
 		return strings.Contains(ct, "text/html")
@@ -155,11 +154,33 @@ func (f *ApacheRollerLoginFingerprinter) Match(resp *http.Response) bool {
 	return false
 }
 
+// isRollerRedirect returns true when the Location header points to a
+// Roller-specific path that is NOT just the probe path echoed back
+// (e.g., HTTP→HTTPS upgrade preserving /roller-ui/login.rol).
+func isRollerRedirect(loc string) bool {
+	if !strings.Contains(loc, "/roller-ui/") {
+		return false
+	}
+	// Extract the path from the Location (may be absolute or relative).
+	path := loc
+	if idx := strings.Index(loc, "://"); idx >= 0 {
+		// Absolute URL: skip scheme + host.
+		rest := loc[idx+3:]
+		if slashIdx := strings.Index(rest, "/"); slashIdx >= 0 {
+			path = rest[slashIdx:]
+		}
+	}
+	// Strip query string for comparison.
+	if idx := strings.Index(path, "?"); idx >= 0 {
+		path = path[:idx]
+	}
+	// Reject if the redirect is just echoing the probe path back.
+	return path != "/roller-ui/login.rol"
+}
+
 func (f *ApacheRollerLoginFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
-	// Handle redirect: Location containing /roller-ui/ confirms Roller.
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		loc := resp.Header.Get("Location")
-		if strings.Contains(loc, "/roller-ui/") {
+		if isRollerRedirect(resp.Header.Get("Location")) {
 			return &FingerprintResult{
 				Technology: "apache_roller_login",
 				CPEs:       []string{buildApacheRollerCPE("")},
@@ -183,12 +204,12 @@ func (f *ApacheRollerLoginFingerprinter) Fingerprint(resp *http.Response, body [
 
 	bodyStr := string(body)
 
-	// The Roller login page uses j_security_check and contains
-	// /roller-ui/ resource paths.
+	// Require BOTH j_security_check form AND /roller-ui/ resource paths
+	// to avoid false positives from generic Java container-managed auth.
 	hasLoginForm := rollerLoginFormRegex.MatchString(bodyStr)
 	hasRollerResources := strings.Contains(bodyStr, "/roller-ui/")
 
-	if !hasLoginForm && !hasRollerResources {
+	if !hasLoginForm || !hasRollerResources {
 		return nil, nil
 	}
 
