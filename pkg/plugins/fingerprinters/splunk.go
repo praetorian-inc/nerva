@@ -32,12 +32,14 @@ type SplunkWebFingerprinter struct{}
 type SplunkServerInfoFingerprinter struct{}
 
 // splunkVersionRegex validates Splunk version format (prevents CPE injection).
-// Accepts: 9.1.2, 8.2.6, 9.0.0
-var splunkVersionRegex = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+// Accepts 3-part (9.1.2) and 4-part maintenance releases (9.0.4.1, 9.2.0.1).
+var splunkVersionRegex = regexp.MustCompile(`^\d+\.\d+\.\d+(?:\.\d+)?$`)
 
 // splunkLoginVersionRegex extracts version from Splunk Web login page static asset URLs.
-// Matches patterns like /static/@9.1.2/ or build_id references containing versions.
-var splunkLoginVersionRegex = regexp.MustCompile(`/static/@(\d+\.\d+\.\d+)/`)
+// Matches patterns like /static/@9.1.2/ or /static/@9.0.4.1/.
+var splunkLoginVersionRegex = regexp.MustCompile(`/static/@(\d+\.\d+\.\d+(?:\.\d+)?)/`)
+
+const splunkMaxBodySize = 2 * 1024 * 1024
 
 // splunkServerInfoList represents a <s:list> element containing <s:item> children.
 type splunkServerInfoList struct {
@@ -173,6 +175,10 @@ func (f *SplunkWebFingerprinter) Match(resp *http.Response) bool {
 }
 
 func (f *SplunkWebFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
+	if len(body) > splunkMaxBodySize {
+		return nil, nil
+	}
+
 	bodyStr := string(body)
 
 	// Require Splunk-specific markers that cannot be produced by path reflection.
@@ -206,7 +212,10 @@ func (f *SplunkWebFingerprinter) Fingerprint(resp *http.Response, body []byte) (
 		}
 	}
 
-	cpes := []string{buildSplunkEnterpriseCPE(version)}
+	var cpes []string
+	if version != "" {
+		cpes = []string{buildSplunkEnterpriseCPE(version)}
+	}
 
 	return &FingerprintResult{
 		Technology: "splunk_web",
@@ -239,6 +248,10 @@ func (f *SplunkServerInfoFingerprinter) Match(resp *http.Response) bool {
 }
 
 func (f *SplunkServerInfoFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
+	if len(body) > splunkMaxBodySize {
+		return nil, nil
+	}
+
 	var info splunkServerInfoResponse
 	if err := xml.Unmarshal(body, &info); err != nil {
 		return nil, nil

@@ -433,7 +433,7 @@ func TestSplunkWebFingerprinter_Fingerprint_LoginPageNoVersion(t *testing.T) {
 	require.NotNil(t, result)
 	assert.Equal(t, "splunk_web", result.Technology)
 	assert.Equal(t, "", result.Version)
-	assert.Equal(t, "cpe:2.3:a:splunk:splunk:*:*:*:*:enterprise:*:*:*", result.CPEs[0])
+	assert.Empty(t, result.CPEs, "versionless detection should not emit wildcard CPE")
 }
 
 func TestSplunkWebFingerprinter_Fingerprint_VersionFromHeader(t *testing.T) {
@@ -455,6 +455,53 @@ func TestSplunkWebFingerprinter_Fingerprint_VersionFromHeader(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.Equal(t, "8.2.6", result.Version)
+}
+
+func TestSplunkWebFingerprinter_Fingerprint_FourPartVersion(t *testing.T) {
+	body := []byte(`<html><head><title>Splunk</title></head>
+<body><div class="splunk-login"><form action="/en-US/account/login"></form></div></body></html>`)
+
+	fp := &SplunkWebFingerprinter{}
+	header := http.Header{}
+	header.Set("Content-Type", "text/html")
+	header.Set("X-Splunk-Version", "9.0.4.1")
+	resp := &http.Response{
+		StatusCode: 200,
+		Header:     header,
+		Body:       io.NopCloser(bytes.NewReader(body)),
+	}
+
+	result, err := fp.Fingerprint(resp, body)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.Equal(t, "9.0.4.1", result.Version)
+	assert.Equal(t, "cpe:2.3:a:splunk:splunk:9.0.4.1:*:*:*:enterprise:*:*:*", result.CPEs[0])
+}
+
+func TestSplunkWebFingerprinter_Fingerprint_FourPartVersionFromAssetURL(t *testing.T) {
+	body := []byte(`<!DOCTYPE html>
+<html><head><title>Login - Splunk</title>
+<link href="/static/@9.2.0.1/build/pages/enterprise/login.css" rel="stylesheet">
+</head><body>
+<div class="splunk-login">
+<form action="/en-US/account/login" method="post">
+<input type="hidden" name="splunkd_port" value="8089">
+</form></div></body></html>`)
+
+	fp := &SplunkWebFingerprinter{}
+	header := http.Header{}
+	header.Set("Content-Type", "text/html")
+	resp := &http.Response{
+		StatusCode: 200,
+		Header:     header,
+		Body:       io.NopCloser(bytes.NewReader(body)),
+	}
+
+	result, err := fp.Fingerprint(resp, body)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.Equal(t, "9.2.0.1", result.Version)
+	assert.Equal(t, "cpe:2.3:a:splunk:splunk:9.2.0.1:*:*:*:enterprise:*:*:*", result.CPEs[0])
 }
 
 func TestSplunkWebFingerprinter_Fingerprint_NoMatch(t *testing.T) {
@@ -751,6 +798,36 @@ func TestSplunkServerInfoFingerprinter_Fingerprint_InvalidVersion(t *testing.T) 
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.Equal(t, "", result.Version, "invalid version should be dropped")
+}
+
+func TestSplunkServerInfoFingerprinter_Fingerprint_FourPartVersion(t *testing.T) {
+	body := []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom"
+      xmlns:s="http://dev.splunk.com/ns/rest">
+  <entry>
+    <content>
+      <s:dict>
+        <s:key name="version">9.0.4.1</s:key>
+        <s:key name="serverName">splunk-01</s:key>
+      </s:dict>
+    </content>
+  </entry>
+</feed>`)
+
+	fp := &SplunkServerInfoFingerprinter{}
+	header := http.Header{}
+	header.Set("Content-Type", "text/xml")
+	resp := &http.Response{
+		StatusCode: 200,
+		Header:     header,
+		Body:       io.NopCloser(bytes.NewReader(body)),
+	}
+
+	result, err := fp.Fingerprint(resp, body)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.Equal(t, "9.0.4.1", result.Version)
+	assert.Contains(t, result.CPEs[0], "9.0.4.1")
 }
 
 func TestBuildSplunkEnterpriseCPE(t *testing.T) {
