@@ -24,12 +24,6 @@ func (f *FortiWebFingerprinter) Match(resp *http.Response) bool {
 }
 
 func (f *FortiWebFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
-	if resp.StatusCode < 200 || resp.StatusCode >= 400 {
-		return nil, nil
-	}
-	if strings.ToLower(resp.Header.Get("Server")) != "xxxxxxxx-xxxxx" {
-		return nil, nil
-	}
 	if !fortiWebTitleRegex.Match(body) && !fortiWebPathRegex.Match(body) {
 		return nil, nil
 	}
