@@ -174,6 +174,23 @@ func TestParseNodeLines_ValidMultipleNodes(t *testing.T) {
 	}
 }
 
+func TestParseNodeLines_NodeNameWithSpaces(t *testing.T) {
+	body := "name my node at port 25672\n"
+	nodes, err := parseNodeLines(body)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(nodes) != 1 {
+		t.Fatalf("expected 1 node, got %d", len(nodes))
+	}
+	if nodes[0].Name != "my node" {
+		t.Errorf("expected name %q, got %q", "my node", nodes[0].Name)
+	}
+	if nodes[0].Port != 25672 {
+		t.Errorf("expected port 25672, got %d", nodes[0].Port)
+	}
+}
+
 func TestParseNodeLines_GarbageRejected(t *testing.T) {
 	_, err := parseNodeLines("not a valid epmd line")
 	if err == nil {

@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -44,7 +43,8 @@ const EPMD = "epmd"
 // lines of "name <name> at port <port>\n".
 var namesReq = []byte{0x00, 0x01, 0x6e}
 
-var nodeLineRegex = regexp.MustCompile(`^name\s+(\S+)\s+at\s+port\s+(\d+)$`)
+const nodeLinePrefix = "name "
+const nodeLinePortSep = " at port "
 
 func checkEPMDResponse(data []byte, dialedPort uint16) ([]plugins.EPMDNodeRecord, error) {
 	if len(data) < 4 {
@@ -92,21 +92,29 @@ func parseNodeLines(body string) ([]plugins.EPMDNodeRecord, error) {
 		if line == "" {
 			continue
 		}
-		matches := nodeLineRegex.FindStringSubmatch(line)
-		if matches == nil {
+		if !strings.HasPrefix(line, nodeLinePrefix) {
 			return nil, &utils.InvalidResponseErrorInfo{
 				Service: EPMD,
 				Info:    fmt.Sprintf("unexpected line in EPMD response: %q", truncate(line, 80)),
 			}
 		}
-		port, err := strconv.Atoi(matches[2])
+		rest := line[len(nodeLinePrefix):]
+		sepIdx := strings.LastIndex(rest, nodeLinePortSep)
+		if sepIdx < 0 {
+			return nil, &utils.InvalidResponseErrorInfo{
+				Service: EPMD,
+				Info:    fmt.Sprintf("unexpected line in EPMD response: %q", truncate(line, 80)),
+			}
+		}
+		name := rest[:sepIdx]
+		portStr := rest[sepIdx+len(nodeLinePortSep):]
+		port, err := strconv.Atoi(portStr)
 		if err != nil || port < 1 || port > 65535 {
 			return nil, &utils.InvalidResponseErrorInfo{
 				Service: EPMD,
-				Info:    fmt.Sprintf("invalid node port: %s", matches[2]),
+				Info:    fmt.Sprintf("invalid node port: %s", portStr),
 			}
 		}
-		name := matches[1]
 		if len(name) > 256 {
 			name = name[:256]
 		}
