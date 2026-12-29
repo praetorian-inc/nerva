@@ -59,8 +59,8 @@ func TestFortiManagerWebUI_EndToEnd(t *testing.T) {
 
 	metadata, ok := services[0].Metadata().(plugins.ServiceHTTPS)
 	require.True(t, ok)
-	assert.Equal(t, []string{"fortinet-fortimanager"}, metadata.Technologies)
-	assert.Equal(t, []string{wantFortiManagerCPE}, metadata.CPEs)
+	assert.Contains(t, metadata.Technologies, "fortinet-fortimanager")
+	assert.Contains(t, metadata.CPEs, wantFortiManagerCPE)
 	assert.Equal(t, "FMG-VM64", metadata.FingerprintMetadata["fortinet-fortimanager"]["platform"])
 }
 

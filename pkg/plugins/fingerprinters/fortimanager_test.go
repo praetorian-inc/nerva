@@ -33,6 +33,7 @@ func TestFortiManagerFingerprinter_Fingerprint(t *testing.T) {
 		wantPlatform string
 	}{
 		{name: "title with model", status: 200, body: loginTitle, wantDetected: true},
+		{name: "title with hyphenated model", status: 200, body: `<title>FortiManager-VM64-KVM</title>`, wantDetected: true},
 		{name: "bare title", status: 200, body: `<TITLE lang="en"> FortiManager </TITLE>`, wantDetected: true},
 		{name: "platform span with product name", status: 200, body: `<title>Login</title><span class="platform">FortiManager-VM64</span>`, wantDetected: true, wantPlatform: "FortiManager-VM64"},
 		{name: "platform span with FMG model", status: 200, body: `<span class="platform"> FMG-VM64-KVM </span>`, wantDetected: true, wantPlatform: "FMG-VM64-KVM"},
@@ -42,6 +43,7 @@ func TestFortiManagerFingerprinter_Fingerprint(t *testing.T) {
 		{name: "FortiAnalyzer page mentioning FortiManager", status: 200, body: `<title>FortiAnalyzer</title><span class="platform">FortiAnalyzer-VM64</span><p>Managed by FortiManager-VM64</p>`},
 		{name: "FortiGate login page", status: 200, body: `<title>FortiGate</title><script>top.location="/remote/login"</script>`},
 		{name: "documentation title", status: 200, body: `<title>FortiManager Administration Guide</title>`},
+		{name: "documentation title with model", status: 200, body: `<title>FortiManager-VM64 Administration Guide</title>`},
 		{name: "body-only mention", status: 200, body: `<title>Blog</title><p>FortiManager</p>`},
 		{name: "redirect", status: 302, body: loginTitle},
 		{name: "not found", status: 404, body: loginTitle},
@@ -70,4 +72,8 @@ func TestFortiManagerFingerprinter_Fingerprint(t *testing.T) {
 			}, result)
 		})
 	}
+}
+
+func TestFortiManagerFingerprinter_ProbeAccept(t *testing.T) {
+	assert.Equal(t, "text/html", (&FortiManagerFingerprinter{}).ProbeAccept())
 }
