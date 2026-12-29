@@ -199,6 +199,44 @@ func TestFingerprint_PHPTechnologyCPE(t *testing.T) {
 	}
 }
 
+func TestFingerprint_Drupal(t *testing.T) {
+	wappalyzerClient, err := wappalyzer.New()
+	require.NoError(t, err)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=UTF-8")
+		if r.URL.Path != "/core/install.php" {
+			w.Header().Set("Location", "/core/install.php")
+			w.WriteHeader(http.StatusFound)
+			_, _ = io.WriteString(w, `<title>Redirecting to /core/install.php</title>`)
+			return
+		}
+		_, _ = io.WriteString(w, `<meta name="Generator" content="Drupal 11 (https://www.drupal.org)" />
+<script src="/core/misc/drupal.js?v=11.5.1"></script>
+<input type="hidden" name="form_id" value="install_select_language_form"/>`)
+	}))
+	defer server.Close()
+
+	client := server.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Get(server.URL)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	technologies, cpes, metadata, fingerprintedTechs, findings, _, _, err := fingerprint(resp, wappalyzerClient, client, server.URL, "", true)
+	require.NoError(t, err)
+	assert.Contains(t, technologies, "drupal")
+	assert.Contains(t, technologies, "drupal:11.5.1")
+	assert.Contains(t, cpes, "cpe:2.3:a:drupal:drupal:11.5.1:*:*:*:*:*:*:*")
+	assert.Equal(t, map[string]any{"installer_exposed": true}, metadata["drupal"])
+	for _, tech := range fingerprintedTechs {
+		assert.NotContains(t, tech.name, "drupal")
+	}
+	for _, finding := range findings {
+		assert.NotContains(t, strings.ToLower(finding.ID+finding.Description), "drupal")
+	}
+}
+
 func TestProcessFingerprintResult_IncludesVersion(t *testing.T) {
 	// This test verifies that when processing a FingerprintResult,
 	// the version is included in the technology string.
