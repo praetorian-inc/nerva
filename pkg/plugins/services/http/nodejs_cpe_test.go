@@ -48,16 +48,6 @@ func TestDropNodeJSWildcardCPE(t *testing.T) {
 		want []string
 	}{
 		{
-			name: "wildcard then versioned drops the wildcard",
-			in:   []string{testNodeWildcardCPE, testNodeVersionedCPE},
-			want: []string{testNodeVersionedCPE},
-		},
-		{
-			name: "versioned then wildcard drops the wildcard",
-			in:   []string{testNodeVersionedCPE, testNodeWildcardCPE},
-			want: []string{testNodeVersionedCPE},
-		},
-		{
 			name: "every copy of the wildcard is dropped",
 			in:   []string{testNodeWildcardCPE, testNodeVersionedCPE, testNodeWildcardCPE},
 			want: []string{testNodeVersionedCPE},
@@ -81,11 +71,6 @@ func TestDropNodeJSWildcardCPE(t *testing.T) {
 			name: "zero major version arms the filter",
 			in:   []string{testNodeWildcardCPE, oldVersion},
 			want: []string{oldVersion},
-		},
-		{
-			name: "wildcard alone is untouched",
-			in:   []string{testNodeWildcardCPE},
-			want: []string{testNodeWildcardCPE},
 		},
 		{
 			name: "wildcard with other products and no version is untouched",
@@ -132,11 +117,6 @@ func TestDropNodeJSWildcardCPE(t *testing.T) {
 			in:   []string{},
 			want: []string{},
 		},
-		{
-			name: "no Node.js CPEs is untouched",
-			in:   []string{express, nginx},
-			want: []string{express, nginx},
-		},
 	}
 
 	for _, tt := range tests {
@@ -146,11 +126,9 @@ func TestDropNodeJSWildcardCPE(t *testing.T) {
 	}
 }
 
-// The grammar's doc comment claims it is a strict subset of cpeVersionToken,
-// because a matched version is interpolated into a CPE 2.3 version field. In
-// the other direction, every version the grammar accepts must also arm the
-// wildcard filter, or a narrowed nodejsVersionedCPERe would leave both CPEs on
-// the service. The seeds run under plain "go test".
+// The grammar must stay a subset of cpeVersionToken, because a matched version
+// is interpolated into a CPE 2.3 version field. No check that
+// NodeJSVersionedCPERegex accepts it: that regex is composed from the grammar.
 func FuzzNodeJSVersionIsCPESafe(f *testing.F) {
 	for _, s := range []string{"24.24.0", "0.10.48", "28.0.0-v8-canary20261222824905bca7",
 		"24.24.0-" + strings.Repeat("a", 32),
@@ -161,27 +139,18 @@ func FuzzNodeJSVersionIsCPESafe(f *testing.F) {
 		if plugins.NodeJSVersionRegex.MatchString(s) && !cpeVersionToken.MatchString(s) {
 			t.Fatalf("grammar accepts %q but the CPE version field rejects it", s)
 		}
-		if plugins.NodeJSVersionRegex.MatchString(s) &&
-			!nodejsVersionedCPERe.MatchString("cpe:2.3:a:nodejs:node.js:"+s+":*:*:*:*:*:*:*") {
-			t.Fatalf("grammar accepts %q but nodejsVersionedCPERe rejects its CPE", s)
-		}
 	})
 }
 
-// A CPE that is not a complete, well-formed, versioned Node.js application CPE
-// must not arm the filter, otherwise a malformed version could be used to push
-// the wildcard out and leave the service with no usable Node.js CPE.
+// Only a complete, versioned Node.js application CPE may arm the filter, or a
+// malformed one could push the wildcard out and leave no usable Node.js CPE.
+// Grammar rejections are covered in pkg/plugins; one row smoke-tests that.
 func TestDropNodeJSWildcardCPE_MalformedVersionKeepsWildcard(t *testing.T) {
 	tests := []struct {
 		name string
 		cpe  string
 	}{
-		{"leading zero", "cpe:2.3:a:nodejs:node.js:024.24.0:*:*:*:*:*:*:*"},
-		{"four digit component", "cpe:2.3:a:nodejs:node.js:1234.0.0:*:*:*:*:*:*:*"},
 		{"two components", "cpe:2.3:a:nodejs:node.js:24.24:*:*:*:*:*:*:*"},
-		{"leading v", "cpe:2.3:a:nodejs:node.js:v24.24.0:*:*:*:*:*:*:*"},
-		{"underscore in pre-release", "cpe:2.3:a:nodejs:node.js:24.24.0-rc_1:*:*:*:*:*:*:*"},
-		{"pre-release over 32 characters", "cpe:2.3:a:nodejs:node.js:24.24.0-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:*:*:*:*:*:*:*"},
 		{"trailing extra field", testNodeVersionedCPE + ":extra"},
 		{"trailing newline", testNodeVersionedCPE + "\n"},
 		{"missing field", "cpe:2.3:a:nodejs:node.js:24.24.0:*:*:*:*:*:*"},

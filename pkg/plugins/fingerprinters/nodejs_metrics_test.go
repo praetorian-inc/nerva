@@ -23,8 +23,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// nodeMetricsFixture is the exposition measured against node v24.24.0 with
-// prom-client's default registry.
+// nodeMetricsFixture was measured against node v24.24.0 with prom-client's
+// default registry.
 const nodeMetricsFixture = `# HELP nodejs_version_info Node.js version info.
 # TYPE nodejs_version_info gauge
 nodejs_version_info{version="v24.24.0",major="24",minor="24",patch="0"} 1
@@ -42,14 +42,21 @@ func nodeMetricsOK() *http.Response {
 	return nodeMetricsResponse(http.StatusOK, "text/plain; version=0.0.4; charset=utf-8")
 }
 
-// nodeMetricsSample builds a single sample line from a raw label set.
 func nodeMetricsSample(labels string) string {
 	return "nodejs_version_info{" + labels + "} 1\n"
 }
 
+func labelSetOfLength(length int) string {
+	const head, tail = `version="v24.24.0",app="`, `"`
+	return head + strings.Repeat("a", length-len(head)-len(tail)) + tail
+}
+
+// longestLabelSet is what the line cap leaves after "nodejs_version_info{...} 1".
+var longestLabelSet = nodeMetricsMaxLine - len(strings.TrimSuffix(nodeMetricsSample(""), "\n"))
+
 // assertNodeJSDetection checks everything a positive result must satisfy,
-// including LAB-9094 AC1: a zero Severity and no SecurityFindings, since
-// http.go turns any non-empty Severity into an anonymous-access finding.
+// including LAB-9094 AC1: http.go turns any non-empty Severity into an
+// anonymous-access finding.
 func assertNodeJSDetection(t *testing.T, result *FingerprintResult, version string) {
 	t.Helper()
 	require.NotNil(t, result)
@@ -65,19 +72,17 @@ func assertNodeJSDetection(t *testing.T, result *FingerprintResult, version stri
 	assert.Nil(t, result.SecurityFindings)
 }
 
-func TestNodeJSMetricsFingerprinter_Name(t *testing.T) {
-	fp := &NodeJSMetricsFingerprinter{}
-	assert.Equal(t, "nodejs_metrics", fp.Name())
-}
-
-func TestNodeJSMetricsFingerprinter_ProbeEndpoint(t *testing.T) {
-	fp := &NodeJSMetricsFingerprinter{}
-	assert.Equal(t, "/metrics", fp.ProbeEndpoint())
-}
-
-func TestNodeJSMetricsFingerprinter_ProbeAccept(t *testing.T) {
-	fp := &NodeJSMetricsFingerprinter{}
-	assert.Equal(t, "text/plain", fp.ProbeAccept())
+// fingerprintNodeMetrics runs the fingerprinter over body; an empty want means
+// no result at all, so no wildcard CPE either.
+func fingerprintNodeMetrics(t *testing.T, body, want string) {
+	t.Helper()
+	result, err := (&NodeJSMetricsFingerprinter{}).Fingerprint(nodeMetricsOK(), []byte(body))
+	require.NoError(t, err)
+	if want == "" {
+		assert.Nil(t, result)
+		return
+	}
+	assertNodeJSDetection(t, result, want)
 }
 
 func TestNodeJSMetricsFingerprinter_Match(t *testing.T) {
@@ -104,23 +109,33 @@ func TestNodeJSMetricsFingerprinter_Match(t *testing.T) {
 	}
 }
 
+// The version grammar itself is tested in pkg/plugins; these rows exercise the
+// detector.
 func TestNodeJSMetricsFingerprinter_Fingerprint_Valid(t *testing.T) {
-	// A sample line padded after the value to an exact length, isolating the
-	// line cap from the label-set cap.
+	// Padded after the value, isolating the line cap from the label set.
 	paddedLine := func(length int) string {
 		line := `nodejs_version_info{version="v24.24.0"} 1`
 		return line + strings.Repeat(" ", length-len(line)) + "\n"
 	}
-	// A valid body padded with comment lines to an exact size.
 	paddedBody := func(size int) string {
 		return nodeMetricsFixture + strings.Repeat("#", size-len(nodeMetricsFixture))
 	}
-	// A sample whose label set closes on the last byte inside the 1 MiB cap,
-	// with the rest of its line beyond it.
+	// The label set closes on the last byte inside the 1 MiB cap.
 	closingAtCap := func() string {
 		sample := `nodejs_version_info{version="v24.24.0"}`
 		return strings.Repeat("#", (1<<20)-len(sample)-1) + "\n" + sample + " 1\n"
 	}
+
+	// A realistic Kubernetes setDefaultLabels deployment: a 294-byte label set,
+	// which a 256-byte label bound would lose.
+	k8sLabels := `cluster="prod-us-east-1-eks-payments-primary",` +
+		`namespace="payments-platform-production-tier1",` +
+		`pod="checkout-api-gateway-deployment-7d9f8b6c5d-x2kqp",` +
+		`node="ip-10-42-117-203.us-east-1.compute.internal",` +
+		`container="checkout-api-gateway-server-main",` +
+		`version="v24.24.0",major="24",minor="24",patch="0"`
+	require.Len(t, k8sLabels, 294)
+	require.Len(t, nodeMetricsSample(k8sLabels), 318)
 
 	tests := []struct {
 		name    string
@@ -130,42 +145,46 @@ func TestNodeJSMetricsFingerprinter_Fingerprint_Valid(t *testing.T) {
 		{"measured prom-client fixture", nodeMetricsFixture, "24.24.0"},
 		{"sample on the first line, no trailing newline", `nodejs_version_info{version="v24.24.0"} 1`, "24.24.0"},
 		{"CRLF line endings", strings.ReplaceAll(nodeMetricsFixture, "\n", "\r\n"), "24.24.0"},
-		{"legacy 0.10.48", nodeMetricsSample(`version="v0.10.48",major="0",minor="10",patch="48"`), "0.10.48"},
 		// prom-client computes the numeric labels with .map(Number), so a
 		// pre-release build really does report patch="NaN".
 		{"pre-release with patch NaN", nodeMetricsSample(`version="v23.0.0-pre",major="23",minor="0",patch="NaN"`), "23.0.0-pre"},
-		{"release candidate", nodeMetricsSample(`version="v22.0.0-rc.1",major="22",minor="0",patch="NaN"`), "22.0.0-rc.1"},
-		{"nightly", nodeMetricsSample(`version="v23.0.0-nightly20240501abcdef1234",major="23",minor="0",patch="NaN"`), "23.0.0-nightly20240501abcdef1234"},
-		{"longest accepted pre-release suffix", nodeMetricsSample(`version="v999.999.999-` + strings.Repeat("a", 32) + `"`), "999.999.999-" + strings.Repeat("a", 32)},
+		{"v8-canary", nodeMetricsSample(`version="v28.0.0-v8-canary20261222824905bca7",major="28",minor="0",patch="NaN"`), "28.0.0-v8-canary20261222824905bca7"},
 		{"labels reordered", nodeMetricsSample(`patch="0",minor="24",major="24",version="v24.24.0"`), "24.24.0"},
 		{"extra user-defined labels", nodeMetricsSample(`app="api",env="prod",version="v24.24.0",major="24",minor="24",patch="0",instance="10.0.0.1:3000"`), "24.24.0"},
-		{"label whose name ends in version", nodeMetricsSample(`app_version="9.9.9",version="v24.24.0"`), "24.24.0"},
+		{"underscore is part of a label name", nodeMetricsSample(`app_version="9.9.9",version="v24.24.0"`), "24.24.0"},
+		// A match must not start inside a longer token: first name wins.
+		{"version after a hyphen is not the label", nodeMetricsSample(`app-version="9.9.9",version="v24.24.0"`), "24.24.0"},
+		{"version after a leading digit is not the label", nodeMetricsSample(`1version="9.9.9",version="v24.24.0"`), "24.24.0"},
+		{"version after a space is not the label", nodeMetricsSample(`my version="9.9.9",version="v24.24.0"`), "24.24.0"},
+		{"first of a duplicated label name wins", nodeMetricsSample(`version="v9.9.9",version="v24.24.0"`), "9.9.9"},
+		{"whitespace after a separating comma is tolerated", nodeMetricsSample(`app="api", version="v24.24.0"`), "24.24.0"},
+		{"escaped quotes in an earlier label value", nodeMetricsSample(`note="say \"hi\"",version="v24.24.0"`), "24.24.0"},
+		{"version inside an escaped value is not the label", nodeMetricsSample(`note="say \"hi\",version=\"9.9.9\"",version="v24.24.0"`), "24.24.0"},
 		{"major minor patch labels absent", nodeMetricsSample(`version="v24.24.0"`), "24.24.0"},
 		{"version without leading v", nodeMetricsSample(`version="24.24.0",major="24",minor="24",patch="0"`), "24.24.0"},
 		{"genuine sample after a decoy in another label value", `other{x="nodejs_version_info{"} 1` + "\n" + nodeMetricsFixture, "24.24.0"},
 		{"genuine sample after a decoy carrying a different version", `other{x="nodejs_version_info{version=\"v9.9.9\"}"} 1` + "\n" + nodeMetricsFixture, "24.24.0"},
-		{"sample at the end of a large metrics body", strings.Repeat("http_requests_total{code=\"200\"} 1\n", 500) + nodeMetricsFixture, "24.24.0"},
+		{"Kubernetes default labels", nodeMetricsSample(k8sLabels), "24.24.0"},
+		{"longest usable label set", nodeMetricsSample(labelSetOfLength(longestLabelSet)), "24.24.0"},
 		{"line of exactly 512 bytes", paddedLine(512), "24.24.0"},
 		{"body of exactly 1 MiB", paddedBody(1 << 20), "24.24.0"},
 		// Oversized bodies are truncated, not discarded.
 		{"body of 1 MiB plus one byte", paddedBody((1 << 20) + 1), "24.24.0"},
 		{"sample closing exactly on the 1 MiB cap", closingAtCap(), "24.24.0"},
-		{"v8-canary", nodeMetricsSample(`version="v28.0.0-v8-canary20261222824905bca7",major="28",minor="0",patch="NaN"`), "28.0.0-v8-canary20261222824905bca7"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fp := &NodeJSMetricsFingerprinter{}
-			result, err := fp.Fingerprint(nodeMetricsOK(), []byte(tt.body))
-			require.NoError(t, err)
-			assertNodeJSDetection(t, result, tt.version)
+			fingerprintNodeMetrics(t, tt.body, tt.version)
 		})
 	}
 }
 
+// The len(groups) < 5 branch of nodeMetricsLabelsAgree is left uncovered: it is
+// dead through Fingerprint, which only passes versions the same regex accepted.
 func TestNodeJSMetricsFingerprinter_Fingerprint_Invalid(t *testing.T) {
-	version := func(v string) string { return nodeMetricsSample(`version="` + v + `"`) }
 	line := `nodejs_version_info{version="v24.24.0"} 1`
+	sampleOnly := nodeMetricsFixture[strings.Index(nodeMetricsFixture, "nodejs_version_info{"):]
 
 	tests := []struct {
 		name string
@@ -174,32 +193,23 @@ func TestNodeJSMetricsFingerprinter_Fingerprint_Invalid(t *testing.T) {
 		{"empty body", ""},
 		{"metrics without nodejs_version_info", "process_cpu_seconds_total 12.5\nhttp_requests_total{code=\"200\"} 3\n"},
 		{"HELP and TYPE lines only", "# HELP nodejs_version_info Node.js version info.\n# TYPE nodejs_version_info gauge\n"},
-		{"commented-out sample", "# " + nodeMetricsFixture[strings.Index(nodeMetricsFixture, "nodejs_version_info{"):]},
+		{"commented-out sample", "# " + sampleOnly},
 		{"renamed by registry prefix", "app_" + line + "\n"},
 		{"marker only inside another label value", `other{x="nodejs_version_info{"} 1` + "\n"},
 		{"full sample inside another label value", `some_metric{note="nodejs_version_info{version=\"v9.9.9\"}"} 1` + "\n"},
 		{"no version label", nodeMetricsSample(`major="24",minor="24",patch="0"`)},
 		{"empty label set", nodeMetricsSample("")},
+		// Deliberate: only a comma separates labels. Accepting whitespace would
+		// read `my version="9.9.9"` as the version label.
+		{"comma-less label pairs are rejected on purpose", nodeMetricsSample(`app="api" version="v24.24.0"`)},
 		{"unterminated label set", `nodejs_version_info{version="v24.24.0"`},
 		{"closing brace on a later line", "nodejs_version_info{\nversion=\"v0.0.1\"} 1\n"},
-		{"newline inside version label", version("v24.24\n.0")},
-		{"trailing newline inside version label", version("v24.24.0\n")},
+		// Not desired behaviour: the label set is cut at the first '}', even
+		// one inside a quoted value.
+		{"known limitation: brace in a value before version hides it", nodeMetricsSample(`route="/users/{id}",version="v24.24.0"`)},
 
-		{"leading zero", version("024.24.0")},
-		{"four-digit component", version("1234.0.0")},
-		{"underscore in suffix", version("24.24.0-a_b")},
-		{"build metadata", version("24.24.0+build.1")},
-		{"CPE wildcards appended", version("v1.2.3:*:*")},
-		{"bare wildcard", version("v*")},
-		{"NA marker", version("v-")},
-		{"question mark", version("v2?.24.0")},
-		{"not a version", version("abc")},
-		{"empty version", version("")},
-		{"two components", version("24.24")},
-		{"leading spaces", version("  24.24.0")},
-		{"double v", version("vv24.24.0")},
-		{"suffix one byte too long", version("24.24.0-" + strings.Repeat("a", 33))},
-		{"200-byte version", version(strings.Repeat("1", 200))},
+		{"empty version", nodeMetricsSample(`version=""`)},
+		{"CPE wildcards appended", nodeMetricsSample(`version="v1.2.3:*:*"`)},
 
 		{"major mismatch", nodeMetricsSample(`version="v24.24.0",major="99",minor="24",patch="0"`)},
 		{"minor mismatch", nodeMetricsSample(`version="v24.24.0",major="24",minor="99",patch="0"`)},
@@ -207,70 +217,22 @@ func TestNodeJSMetricsFingerprinter_Fingerprint_Invalid(t *testing.T) {
 		{"patch NaN on a final release", nodeMetricsSample(`version="v24.24.0",major="24",minor="24",patch="NaN"`)},
 		{"major mismatch on a pre-release", nodeMetricsSample(`version="v23.0.0-pre",major="99",minor="0",patch="NaN"`)},
 
-		{"long label line", nodeMetricsSample(`version="v24.24.0",app="` + strings.Repeat("a", 512) + `"`)},
+		{"label set one byte past the line cap", nodeMetricsSample(labelSetOfLength(longestLabelSet + 1))},
 		{"line of 513 bytes", line + strings.Repeat(" ", 513-len(line)) + "\n"},
-		// The other side of the truncation boundary: see the "closing exactly
-		// on the 1 MiB cap" row in the Valid table.
-		{"sample starting beyond the 1 MiB cap", strings.Repeat("#", (1<<20)-1) + "\n" + nodeMetricsFixture[strings.Index(nodeMetricsFixture, "nodejs_version_info{"):]},
+		{"sample starting beyond the 1 MiB cap", strings.Repeat("#", (1<<20)-1) + "\n" + sampleOnly},
 		{"sample closing one byte past the 1 MiB cap", strings.Repeat("#", (1<<20)-len(line[:strings.Index(line, "}")])-1) + "\n" + line + "\n"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fp := &NodeJSMetricsFingerprinter{}
-			result, err := fp.Fingerprint(nodeMetricsOK(), []byte(tt.body))
-			require.NoError(t, err)
-			assert.Nil(t, result)
+			fingerprintNodeMetrics(t, tt.body, "")
 		})
 	}
 }
 
-// A label set from a Kubernetes deployment using setDefaultLabels. It is 294
-// bytes, making a 318-byte line including the newline: well inside the line
-// cap, but over the former 256-byte label bound, which lost the detection.
-func TestNodeJSMetricsFingerprinter_Fingerprint_KubernetesLabels(t *testing.T) {
-	labels := `cluster="prod-us-east-1-eks-payments-primary",` +
-		`namespace="payments-platform-production-tier1",` +
-		`pod="checkout-api-gateway-deployment-7d9f8b6c5d-x2kqp",` +
-		`node="ip-10-42-117-203.us-east-1.compute.internal",` +
-		`container="checkout-api-gateway-server-main",` +
-		`version="v24.24.0",major="24",minor="24",patch="0"`
-	line := nodeMetricsSample(labels)
-	require.Len(t, labels, 294)
-	require.Len(t, line, 318)
-
-	fp := &NodeJSMetricsFingerprinter{}
-	result, err := fp.Fingerprint(nodeMetricsOK(), []byte(line))
-	require.NoError(t, err)
-	assertNodeJSDetection(t, result, "24.24.0")
-}
-
-// A first sample that cannot be used must not suppress a later, well-formed
-// one.
-func TestNodeJSMetricsFingerprinter_Fingerprint_SecondLineRecovery(t *testing.T) {
-	tests := []struct {
-		name  string
-		first string
-	}{
-		// Under the line cap, so it is the sample regex that rejects it.
-		{"unterminated label set", `nodejs_version_info{version="v9.9.9"` + "\n"},
-		// Rejected by the line cap before the regex sees it.
-		{"over-long label set", nodeMetricsSample(`version="v9.9.9",app="` + strings.Repeat("a", nodeMetricsMaxLabelSet) + `"`)},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			fp := &NodeJSMetricsFingerprinter{}
-			result, err := fp.Fingerprint(nodeMetricsOK(), []byte(tt.first+nodeMetricsFixture))
-			require.NoError(t, err)
-			assertNodeJSDetection(t, result, "24.24.0")
-		})
-	}
-}
-
-// A sample that is valid Prometheus text but fails version or label validation
-// must not suppress a later, usable one. Only nodeMetricsMaxCandidates such
-// samples are examined; lines that fail the syntactic checks do not count.
+// A sample that fails version or label validation must not suppress a later,
+// usable one. Only nodeMetricsMaxCandidates such samples are examined; lines
+// that fail the syntactic checks do not count.
 func TestNodeJSMetricsFingerprinter_Fingerprint_CandidateResume(t *testing.T) {
 	junk := nodeMetricsSample(`version="0"`)
 	broken := `nodejs_version_info{version="v9.9.9"` + "\n"
@@ -285,8 +247,7 @@ func TestNodeJSMetricsFingerprinter_Fingerprint_CandidateResume(t *testing.T) {
 		{"disagreeing major label first", nodeMetricsSample(`version="v24.24.0",major="99"`), "24.24.0"},
 		{"one fewer unusable samples than the cap", strings.Repeat(junk, nodeMetricsMaxCandidates-1), "24.24.0"},
 		{"as many unusable samples as the cap", strings.Repeat(junk, nodeMetricsMaxCandidates), ""},
-		// Deliberately not derived from the constant, so that raising the cap
-		// far enough to matter fails here.
+		// Not derived from the constant, so raising the cap far fails here.
 		{"64 unusable samples", strings.Repeat(junk, 64), ""},
 		{"unterminated lines do not use up the cap", strings.Repeat(broken, 4*nodeMetricsMaxCandidates), "24.24.0"},
 		{"over-long lines do not use up the cap", strings.Repeat(overLong, 4*nodeMetricsMaxCandidates), "24.24.0"},
@@ -295,131 +256,30 @@ func TestNodeJSMetricsFingerprinter_Fingerprint_CandidateResume(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fp := &NodeJSMetricsFingerprinter{}
-			result, err := fp.Fingerprint(nodeMetricsOK(), []byte(tt.before+nodeMetricsFixture))
-			require.NoError(t, err)
-			if tt.version == "" {
-				assert.Nil(t, result)
-				return
-			}
-			assertNodeJSDetection(t, result, tt.version)
+			fingerprintNodeMetrics(t, tt.before+nodeMetricsFixture, tt.version)
 		})
 	}
 }
 
-// labelSetOfLength builds a valid label set of exactly length bytes.
-func labelSetOfLength(length int) string {
-	const head, tail = `version="v24.24.0",app="`, `"`
-	return head + strings.Repeat("a", length-len(head)-len(tail)) + tail
-}
-
-func TestNodeMetricsLineRe_LabelSetBound(t *testing.T) {
-	line := func(length int) []byte {
-		return []byte("nodejs_version_info{" + labelSetOfLength(length) + "}")
-	}
-
-	assert.True(t, nodeMetricsLineRe.Match(line(nodeMetricsMaxLabelSet)))
-	assert.False(t, nodeMetricsLineRe.Match(line(nodeMetricsMaxLabelSet+1)))
-}
-
-// Through Fingerprint the line cap is reached before the label-set bound, so
-// the longest usable label set is what is left of the line cap after the
-// "nodejs_version_info{...} 1" wrapper.
-func TestNodeJSMetricsFingerprinter_Fingerprint_LongestLabelSet(t *testing.T) {
-	longest := nodeMetricsMaxLine - len(strings.TrimSuffix(nodeMetricsSample(""), "\n"))
-	fp := &NodeJSMetricsFingerprinter{}
-
-	result, err := fp.Fingerprint(nodeMetricsOK(), []byte(nodeMetricsSample(labelSetOfLength(longest))))
-	require.NoError(t, err)
-	assertNodeJSDetection(t, result, "24.24.0")
-
-	result, err = fp.Fingerprint(nodeMetricsOK(), []byte(nodeMetricsSample(labelSetOfLength(longest+1))))
-	require.NoError(t, err)
-	assert.Nil(t, result)
-}
-
-// The len(groups) < 5 branch of nodeMetricsLabelsAgree is intentionally left
-// uncovered. It is dead through Fingerprint: plugins.NormalizeNodeJSVersion
-// applies the same regex and returns "" on failure, and Fingerprint returns
-// early on "", so a version that reaches nodeMetricsLabelsAgree always matches.
-
 // Hostile bodies must be rejected quickly; a hang is caught by -timeout. The
-// 10 MiB rows are stopped by the body cap, the others stay under it so that
-// the line scan itself is exercised.
+// 10 MiB rows are stopped by the body cap, the others reach the line scan.
 func TestNodeJSMetricsFingerprinter_Fingerprint_Bounded(t *testing.T) {
+	// A newline in the marker would make the label-set slice panic mid-scan.
+	assert.NotContains(t, string(nodeVersionInfoMarker), "\n")
+
 	tests := []struct {
 		name string
 		body string
 	}{
 		{"10 MiB of newlines", strings.Repeat("\n", 10<<20)},
 		{"unclosed brace, version 10 MiB later", "nodejs_version_info{" + strings.Repeat("\n", 10<<20) + `version="v0.0.1"}`},
-		{"1 MiB of newlines", strings.Repeat("\n", 1<<20)},
 		{"1 MiB of mid-line markers", strings.Repeat("x nodejs_version_info{", (1<<20)/22)},
 		{"1 MiB single unterminated line", "nodejs_version_info{" + strings.Repeat("a", (1<<20)-20)},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fp := &NodeJSMetricsFingerprinter{}
-			result, err := fp.Fingerprint(nodeMetricsOK(), []byte(tt.body))
-			require.NoError(t, err)
-			assert.Nil(t, result)
-		})
-	}
-}
-
-func TestNodeJSMetricsFingerprinter_VersionExtraction(t *testing.T) {
-	tests := []struct {
-		name  string
-		label string
-		want  string
-	}{
-		{"leading v stripped", "v24.24.0", "24.24.0"},
-		{"no leading v", "24.24.0", "24.24.0"},
-		{"all zero", "v0.0.0", "0.0.0"},
-		{"unsafe value yields no version", "v24.24.0:*", ""},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			fp := &NodeJSMetricsFingerprinter{}
-			body := []byte(nodeMetricsSample(`version="` + tt.label + `"`))
-			result, err := fp.Fingerprint(nodeMetricsOK(), body)
-			require.NoError(t, err)
-			if tt.want == "" {
-				assert.Nil(t, result)
-				return
-			}
-			assertNodeJSDetection(t, result, tt.want)
-		})
-	}
-}
-
-// The fingerprinter has no separate CPE builder, so the CPE is checked through
-// Fingerprint. An empty version must not turn into a wildcard CPE: there is no
-// result at all, leaving wappalyzer's unversioned Node.js CPE as the only one.
-func TestBuildNodeJSCPE(t *testing.T) {
-	tests := []struct {
-		name  string
-		label string
-		want  []string
-	}{
-		{"version", "v24.24.0", []string{"cpe:2.3:a:nodejs:node.js:24.24.0:*:*:*:*:*:*:*"}},
-		{"empty version emits no wildcard CPE", "", nil},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			fp := &NodeJSMetricsFingerprinter{}
-			body := []byte(nodeMetricsSample(`version="` + tt.label + `"`))
-			result, err := fp.Fingerprint(nodeMetricsOK(), body)
-			require.NoError(t, err)
-			if tt.want == nil {
-				assert.Nil(t, result)
-				return
-			}
-			require.NotNil(t, result)
-			assert.Equal(t, tt.want, result.CPEs)
+			fingerprintNodeMetrics(t, tt.body, "")
 		})
 	}
 }
@@ -437,6 +297,7 @@ func TestNodeJSMetricsFingerprinter_Integration(t *testing.T) {
 	endpoints := GetProbeEndpoints()
 	assert.Equal(t, "/metrics", endpoints["nodejs_metrics"])
 	assert.Equal(t, "/metrics", endpoints["tgi_metrics"])
+	assert.Equal(t, "text/plain", (&NodeJSMetricsFingerprinter{}).ProbeAccept())
 
 	resp := nodeMetricsOK()
 	require.True(t, nodeFP.Match(resp))

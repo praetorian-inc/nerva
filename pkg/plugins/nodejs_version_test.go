@@ -19,7 +19,7 @@ import (
 // normalized is what NormalizeNodeJSVersion returns; it differs from the
 // regex verdict only for the optional leading "v".
 func TestNodeJSVersionGrammar(t *testing.T) {
-	longestSuffix := "24.24.0-" + strings.Repeat("a", 32)
+	longest := "999.999.999-" + strings.Repeat("a", 32)
 
 	corpus := []struct {
 		version    string
@@ -32,11 +32,10 @@ func TestNodeJSVersionGrammar(t *testing.T) {
 		{"22.0.0-rc.1", true, "22.0.0-rc.1"},
 		{"23.0.0-nightly20240501abcdef1234", true, "23.0.0-nightly20240501abcdef1234"},
 		{"28.0.0-v8-canary20261222824905bca7", true, "28.0.0-v8-canary20261222824905bca7"},
-		{longestSuffix, true, longestSuffix},
+		{longest, true, longest},
 		{"24.24.0-" + strings.Repeat("a", 33), false, ""},
-		// Keep all three 3-digit rows: each pins one component's upper bound
-		// independently. 100.0.0 covers only the major; without the other two,
-		// narrowing the minor or patch bound passes this test.
+		{"0.0.0", true, "0.0.0"},
+		// Each component's upper bound needs its own 3-digit row.
 		{"100.0.0", true, "100.0.0"},
 		{"0.100.0", true, "0.100.0"},
 		{"0.0.100", true, "0.0.100"},
@@ -51,7 +50,19 @@ func TestNodeJSVersionGrammar(t *testing.T) {
 		{"24.0.0:*:*", false, ""},
 		{"v24.24.0", false, "24.24.0"},
 		{"24.24.0\n", false, ""},
-		{"24.24.0-" + strings.Repeat("a", NodeJSVersionMaxLen), false, ""},
+		// A suffix far past the grammar's bound. This does not pin
+		// nodeJSMaxVersionLen, which changes cost rather than results: see
+		// TestNormalizeNodeJSVersionDoesNotScanOversizedInput.
+		{"24.24.0-" + strings.Repeat("a", 48), false, ""},
+		{"", false, ""},
+		{"abc", false, ""},
+		{"*", false, ""},
+		{"24.24", false, ""},
+		{"2?.24.0", false, ""},
+		{"  24.24.0", false, ""},
+		{"vv24.24.0", false, ""},
+		{"24.24\n.0", false, ""},
+		{"24.24.0\u0000\u202E", false, ""},
 	}
 
 	for _, tt := range corpus {
@@ -60,17 +71,23 @@ func TestNodeJSVersionGrammar(t *testing.T) {
 	}
 }
 
+// The literals pin the CPE shape that both detectors and the CPE filter rely on.
+func TestNodeJSCPE(t *testing.T) {
+	assert.Equal(t, "cpe:2.3:a:nodejs:node.js:24.24.0:*:*:*:*:*:*:*", NodeJSCPE("24.24.0"))
+	assert.Equal(t, "cpe:2.3:a:nodejs:node.js:22.0.0-rc.1:*:*:*:*:*:*:*", NodeJSCPE("22.0.0-rc.1"))
+	assert.Equal(t, "cpe:2.3:a:nodejs:node.js:*:*:*:*:*:*:*:*", NodeJSCPE(""))
+	assert.Equal(t, NodeJSCPE(""), NodeJSWildcardCPE)
+}
+
 // nodeMetricsLabelsAgree in fingerprinters/nodejs_metrics.go indexes
 // groups[1] to groups[4], so the shared pattern must keep four capture groups.
 func TestNodeJSVersionRegexCaptureGroups(t *testing.T) {
 	require.Len(t, NodeJSVersionRegex.FindStringSubmatch("23.0.0-pre"), 5)
 }
 
-// The length check changes no result, because the anchored regex rejects long
-// input too. What it does is keep an attacker-sized candidate from being
-// scanned, so that is what this measures: rejection must cost far less than one
-// pass over the input. The limit is relative to a pass timed on the same
-// machine, so it holds on slow runners and under -race.
+// The length check changes no result, only cost: rejecting an attacker-sized
+// candidate must be far cheaper than one pass over it. The limit is relative,
+// so it holds on slow runners and under -race.
 func TestNormalizeNodeJSVersionDoesNotScanOversizedInput(t *testing.T) {
 	huge := strings.Repeat("a", 16<<20)
 

@@ -28,12 +28,11 @@ import (
 	"github.com/praetorian-inc/nerva/pkg/plugins"
 )
 
-// TestFingerprint_NodeJSVersionCPE drives fingerprint() with the real
-// wappalyzergo and the real fingerprinter registry, including the active probe
-// phase (LAB-9094 AC3). The server looks like an Express app: wappalyzer
-// implies an unversioned Node.js from X-Powered-By, and /metrics, when served,
-// carries the runtime version. It also poses as an open Jenkins, so that there
-// is a non-Node.js technology and finding to prove the AC1 checks see results.
+// TestFingerprint_NodeJSVersionCPE drives fingerprint() with real wappalyzergo
+// and the real registry, active probes included (LAB-9094 AC3). X-Powered-By:
+// Express makes wappalyzer imply an unversioned Node.js; /metrics carries the
+// version. The server also poses as an open Jenkins, giving the AC1 checks a
+// non-Node.js technology and finding to see.
 func TestFingerprint_NodeJSVersionCPE(t *testing.T) {
 	const metrics = "# HELP nodejs_version_info Node.js version info.\n" +
 		"# TYPE nodejs_version_info gauge\n" +
@@ -125,8 +124,6 @@ func TestFingerprint_NodeJSVersionCPE(t *testing.T) {
 	})
 
 	t.Run("with /metrics only the versioned CPE is reported", func(t *testing.T) {
-		assert.Contains(t, versioned, testNodeVersionedCPE)
-		assert.NotContains(t, versioned, testNodeWildcardCPE)
 		assert.Equal(t, []string{testNodeVersionedCPE}, withPrefix(versioned, nodePrefix))
 	})
 

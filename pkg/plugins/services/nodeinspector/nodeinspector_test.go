@@ -50,8 +50,6 @@ type runResult struct {
 	requests []recordedRequest
 }
 
-// inspectorBody marshals a /json/version body so that control characters in
-// browser reach the plugin correctly JSON-escaped.
 func inspectorBody(t *testing.T, browser string) string {
 	t.Helper()
 	body, err := json.Marshal(map[string]string{"Browser": browser, "Protocol-Version": "1.1"})
@@ -145,6 +143,8 @@ func TestParseInspectorVersion(t *testing.T) {
 		{"recorded fixture", recordedVersionBody, "24.24.0", "1.1", true},
 		{"unparseable version", `{"Browser":"node.js/vNOT-A-VERSION"}`, "", "", true},
 		{"invalid protocol version dropped", `{"Browser":"node.js/v24.24.0","Protocol-Version":"1.1-beta"}`, "24.24.0", "", true},
+		{"oversized protocol major dropped", `{"Browser":"node.js/v24.24.0","Protocol-Version":"11111.1"}`, "24.24.0", "", true},
+		{"oversized protocol minor dropped", `{"Browser":"node.js/v24.24.0","Protocol-Version":"1.11111"}`, "24.24.0", "", true},
 		{"Chrome DevTools", `{"Browser":"Chrome/127.0.0.0","Protocol-Version":"1.3","WebKit-Version":"537.36"}`, "", "", false},
 		{"empty body", "", "", "", false},
 		{"not JSON", "not json", "", "", false},
@@ -182,11 +182,6 @@ func TestPluginMetadata(t *testing.T) {
 	assert.Equal(t, 100, plugin.Priority())
 }
 
-func TestBuildNodeJSCPE(t *testing.T) {
-	assert.Equal(t, "cpe:2.3:a:nodejs:node.js:24.24.0:*:*:*:*:*:*:*", buildNodeJSCPE("24.24.0"))
-	assert.Equal(t, wildcardNodeCPE, buildNodeJSCPE(""))
-}
-
 func TestRunDetectsNodeInspector(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -194,25 +189,13 @@ func TestRunDetectsNodeInspector(t *testing.T) {
 		wantVersion string
 	}{
 		{"recorded fixture", recordedVersionBody, "24.24.0"},
-		{"old 0.x release", inspectorBody(t, "node.js/v0.10.48"), "0.10.48"},
-		{"pre tag", inspectorBody(t, "node.js/v23.0.0-pre"), "23.0.0-pre"},
-		{"release candidate", inspectorBody(t, "node.js/v22.0.0-rc.1"), "22.0.0-rc.1"},
-		{"nightly", inspectorBody(t, "node.js/v23.0.0-nightly20240501abcdef1234"), "23.0.0-nightly20240501abcdef1234"},
 		{"v8-canary", inspectorBody(t, "node.js/v28.0.0-v8-canary20261222824905bca7"), "28.0.0-v8-canary20261222824905bca7"},
 		{"uppercase prefix", inspectorBody(t, "Node.JS/v24.24.0"), "24.24.0"},
 
 		// Detected as Node, but the version is rejected: wildcard CPE.
-		{"not a version", inspectorBody(t, "node.js/vNOT-A-VERSION"), ""},
-		{"asterisk", inspectorBody(t, "node.js/v*"), ""},
-		{"dash", inspectorBody(t, "node.js/v-"), ""},
-		{"question mark", inspectorBody(t, "node.js/v2?.24.0"), ""},
 		{"CPE field injection", inspectorBody(t, "node.js/v24.0.0:*:*:*:*:*:*:*"), ""},
-		{"leading zero", inspectorBody(t, "node.js/v024.24.0"), ""},
-		{"four digit component", inspectorBody(t, "node.js/v1234.0.0"), ""},
 		// Large, but the whole body still fits under maxResponseSize.
 		{"oversized numeric version", inspectorBody(t, "node.js/v"+strings.Repeat("1", 60<<10)), ""},
-		{"trailing NUL and bidi override", inspectorBody(t, "node.js/v24.24.0\u0000\u202E"), ""},
-		{"trailing newline", inspectorBody(t, "node.js/v24.24.0\n"), ""},
 	}
 
 	for _, tt := range tests {
@@ -252,9 +235,7 @@ func TestRunRejectsNonNodeInspector(t *testing.T) {
 		{"absent Browser", http.StatusOK, `{"Protocol-Version":"1.1"}`},
 		{"absent Protocol-Version", http.StatusOK, `{"Browser":"node.js/v24.24.0"}`},
 		{"malformed Protocol-Version", http.StatusOK, `{"Browser":"node.js/v24.24.0","Protocol-Version":"1.1-beta"}`},
-		// The read stops at maxResponseSize, and truncated JSON cannot
-		// unmarshal, so no service at all is reported. This is the intended
-		// bound on a hostile server: a genuine response is ~200 bytes.
+		// The read stops at maxResponseSize and truncated JSON cannot unmarshal.
 		{"body over the read cap", http.StatusOK, overCapBody},
 	}
 
@@ -293,13 +274,9 @@ func TestRunMakesExactlyOneRequest(t *testing.T) {
 	assert.Equal(t, "/json/version", res.requests[0].path)
 }
 
-// The http.NewRequest error path in Run is intentionally left uncovered: it
-// cannot occur with a real TCP connection, because the method is fixed and the
-// URL is built from a valid "IP:port" RemoteAddr.
-
-// A redirect is a non-match, not something to follow. The redirect target
-// serves a valid Node body on the same keep-alive connection, so following it
-// would produce a detection.
+// The redirect target serves a valid Node body on the same keep-alive
+// connection, so following it would produce a detection.
+// (Run's http.NewRequest error path cannot occur on a real TCP connection.)
 func TestRunDoesNotFollowRedirects(t *testing.T) {
 	res := runHandler(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/json/version" {

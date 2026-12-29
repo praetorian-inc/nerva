@@ -16,53 +16,45 @@
 Package fingerprinters provides HTTP fingerprinting for the Node.js runtime
 version exposed through a Prometheus metrics endpoint.
 
-# What We Detect
+# Detection Strategy
 
-prom-client, the de-facto Prometheus client for Node.js, registers a default
-metric named "nodejs_version_info" as soon as collectDefaultMetrics() is
-called. The gauge carries the runtime version in its labels. Measured
-against node v24.24.0 with prom-client's default registry:
+prom-client registers nodejs_version_info as soon as collectDefaultMetrics()
+is called:
 
-	Content-Type: text/plain; version=0.0.4; charset=utf-8
-
-	# HELP nodejs_version_info Node.js version info.
-	# TYPE nodejs_version_info gauge
 	nodejs_version_info{version="v24.24.0",major="24",minor="24",patch="0"} 1
 
-The version label carries process.version verbatim, so it keeps the leading
-"v". Label order is not guaranteed - prom-client allows extra user-supplied
-labels alongside the four built-in ones - so labels are parsed by name, not
-by position.
+The version label is process.version verbatim, so it keeps the leading "v".
+Label order is not guaranteed - prom-client allows extra user-supplied labels
+alongside the four built-in ones - so labels are parsed by name, never by
+position.
 
 # What We Do NOT Detect
 
-  - Node.js services that do not call collectDefaultMetrics(), or that use a
-    custom registry prefix, which renames the metric.
-  - Metrics endpoints behind authentication, or served with a Content-Type
-    other than text/plain.
+  - Node.js services that never call collectDefaultMetrics(): nothing
+    registers the gauge, so there is no version to read.
+  - Services using a custom prom-client registry prefix, which renames the
+    metric out from under the nodejs_version_info marker.
 
 # Active Probe Safety
 
-GET /metrics is a read-only Prometheus scrape with no request body. It
+GET /metrics is a read-only Prometheus scrape with no request body: it
 triggers no application work and transmits no authentication material.
 
-# No Security Finding
+# Security Context
 
-Severity is deliberately left at its zero value and SecurityFindings nil.
-A non-empty Severity makes services/http/http.go push this result into
-fingerprintedTechs, which in turn makes it set AnonymousAccess and
-synthesise a "<tech>-anon-access" finding. LAB-9094 AC1 forbids a
-nerva-emitted finding on this path (ENG-10746 owns that risk).
+Severity is deliberately left at its zero value and SecurityFindings nil. A
+non-empty Severity makes services/http push this result into
+fingerprintedTechs, which then sets AnonymousAccess and synthesises a
+"<tech>-anon-access" finding; LAB-9094 AC1 forbids that here, and ENG-10746
+owns the risk.
 
 # CPE
 
 cpe:2.3:a:nodejs:node.js:{version}:*:*:*:*:*:*:*
 
-No wildcard CPE is ever emitted here. If the version fails validation the
-fingerprinter returns no result at all, which leaves wappalyzer's existing
-unversioned Node.js CPE as the only one on the service - exactly the
-no-version behaviour LAB-9094 AC3 asks for. Emitting a second unversioned
-CPE would merely duplicate it.
+No wildcard CPE is ever emitted: when the version fails validation the
+fingerprinter returns no result at all, leaving wappalyzer's existing
+unversioned Node.js CPE as the only one on the service (AC3).
 */
 package fingerprinters
 
@@ -70,119 +62,78 @@ import (
 	"bytes"
 	"net/http"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/praetorian-inc/nerva/pkg/plugins"
 )
 
-// nodeMetricsMaxBody caps how much of the /metrics body this fingerprinter
-// will look at. Bounding it keeps the scan below from touching an
-// attacker-chosen amount of memory.
-//
-// prom-client's default registry serialises to roughly 10-20 KB, but a real
-// production exposition is not bounded by that: per-route histograms across
-// hundreds of routes routinely run past 1 MiB. So the cap truncates rather
-// than discards (see Fingerprint) - a body larger than this is exactly the
-// large deployment LAB-9094 AC2 targets, and dropping it would fail
-// detection on it. nodejs_version_info is emitted by the default registry
-// and so sits near the top of the exposition, well inside the first 1 MiB.
-//
-// This is deliberately tighter than maxResponseSize in
-// pkg/plugins/services/nodeinspector/nodeinspector.go (10 MiB): a single
-// exposition is read line-by-line and the marker sits near the top, so a
-// 1 MiB window is ample, whereas that plugin follows the house bound.
+// nodeMetricsMaxBody bounds the scan. The caller already caps the probe body
+// at 10 MiB (services/http/http.go, io.ReadAll over a LimitReader), so this
+// is a WINDOW, not a limit: discarding instead of truncating would silently
+// skip every exposition between 1 and 10 MiB, and expositions routinely pass
+// 1 MiB - that large deployment is what AC2 targets, while
+// nodejs_version_info sits near the top. Safe because nodeVersionInfoLabelSet
+// needs a line-start boundary, so at worst a half-copied final line is
+// skipped.
 const nodeMetricsMaxBody = 1 << 20
 
-// nodeMetricsMaxLine caps the single metric line the regex is run against.
-// The measured line is 74 bytes.
+// nodeMetricsMaxLine caps the line scanned for a label set; measured, 74
+// bytes. It is also what bounds the label set, which is a slice of the line,
+// so no separate label-set cap exists to disagree with it.
 const nodeMetricsMaxLine = 512
 
-// nodeMetricsMaxCandidates caps how many syntactically valid
-// nodejs_version_info samples Fingerprint will semantically validate before
-// giving up.
-//
-// The bound exists because Fingerprint resumes past a sample that fails
-// semantic validation (see there). Without a cap, a hostile body packed with
-// minimal junk samples would be walked in full: the smallest syntactically
-// valid sample line, `nodejs_version_info{version="0"} 1`, measures 35 bytes
-// with its newline, so 29,960 of them fit inside nodeMetricsMaxBody, and each
-// would cost a label-map build plus a NodeJSVersionRegex run. Measured, that
-// is ~854ns per candidate, so ~25ms of CPU per probed host versus ~15us with
-// the cap in place. That is a cheap amplification against a scanner that
-// connects to hosts it does not control, and resuming must not introduce it.
-//
-// 16 is adequate for every realistic case: the only legitimate way to see
-// more than one nodejs_version_info series is prom-client's
-// AggregatorRegistry in cluster mode (one series per worker) or a sidecar
-// re-exposing several services, and a handful covers both. The value matches
-// the house bound used for the same "stop after a handful of iterations"
-// purpose elsewhere in the tree - maxSearchReads in
-// pkg/plugins/services/oracledirectory/oracledirectory.go and
-// maxRegistryListReads in
-// pkg/plugins/services/oracleprotocoldb/oracleprotocoldb.go are both 16.
-//
-// On exhausting the cap without a valid sample, Fingerprint reports no
-// detection, exactly as it did before resuming was introduced.
+// nodeMetricsMaxCandidates caps how many SEMANTICALLY invalid samples
+// Fingerprint walks, which is only ONE of the two costs a hostile body can
+// buy: syntactically invalid lines never become candidates, and are bounded
+// instead by nodeMetricsMaxBody and the '}' scan in
+// nodeVersionInfoLabelSet. Needed because Fingerprint resumes past a failed
+// sample instead of returning. 16 covers prom-client's AggregatorRegistry
+// (one series per worker) and matches maxSearchReads in oracledirectory. It
+// is measured, not guessed: the smallest syntactically valid sample is ~35
+// bytes, so ~29,960 fit in nodeMetricsMaxBody, at ~854 ns each - ~25 ms
+// uncapped against ~15 us capped.
 const nodeMetricsMaxCandidates = 16
 
-// nodeMetricsMaxLabelSet bounds the label set nodeMetricsLineRe will
-// capture. It is defined as nodeMetricsMaxLine rather than as an independent
-// number, and must stay that way.
-//
-// The point is that the bound can never reject a line the line cap admits.
-// The two caps used to disagree - the regex allowed 256 bytes of labels
-// inside a line the locator allowed to reach 512 - and a realistic
-// Kubernetes label set (cluster/namespace/pod/node/container) runs to ~300
-// bytes on its own, so a perfectly ordinary gauge line under the line cap
-// was silently dropped with no CPE emitted at all.
-//
-// Equality, not nodeMetricsMaxLine minus the `nodejs_version_info{...} 1`
-// wrapper, is what makes that safe: a wrapper-sized subtraction has to
-// assume a wrapper size, and a sample line carrying no value ("...}" with
-// nothing after it) has a smaller wrapper than the assumed one, so the
-// arithmetic reopens the same gap a few bytes further along. Since the
-// capture class excludes "}" and "\n" and nodeVersionInfoLabelSet has
-// already capped the subject line at nodeMetricsMaxLine, the capture can
-// never reach this bound - it stays a finite, explicit backstop that is
-// provably never the thing doing the rejecting.
-const nodeMetricsMaxLabelSet = nodeMetricsMaxLine
-
-// nodeVersionInfoMarker is the literal used as an O(n) prefilter. The opening
-// brace is part of the marker on purpose: it excludes the "# HELP
-// nodejs_version_info ..." and "# TYPE nodejs_version_info gauge" comment
-// lines, where the metric name is not followed by a label set.
+// nodeVersionInfoMarker is the literal O(n) prefilter. The opening brace is
+// part of it on purpose: it excludes the "# HELP" and "# TYPE" lines. It must
+// never contain a '\n': nodeVersionInfoLabelSet slices
+// body[start+len(marker):end], where end is the FIRST '\n' at or after start,
+// so a newline inside the marker would put end before start+len(marker) and
+// that slice would panic.
 var nodeVersionInfoMarker = []byte("nodejs_version_info{")
 
-// nodeMetricsLineRe captures the label set of a nodejs_version_info sample.
-// It is anchored at the start of a single, length-capped line that the caller
-// has already proven begins at a line boundary, so it cannot match inside a
-// comment or inside another metric's label value. The in-brace class excludes
-// both "}" and "\n", so the capture can neither run past the label set nor
-// cross into the next line.
-var nodeMetricsLineRe = regexp.MustCompile(
-	`^nodejs_version_info\{([^}\n]{0,` + strconv.Itoa(nodeMetricsMaxLabelSet) + `})\}`)
+// nodeMetricsLabelRegex reads name="value" pairs out of a bounded label set.
+//
+// The leading (?:^|,)\s* is load-bearing. The name class stops at any byte
+// outside [A-Za-z0-9_], so WITHOUT it a match could begin INSIDE a longer
+// token: `app-version="9.9.9",version="v24.24.0"` used to yield TWO version
+// pairs, "9.9.9" first, and since nodeMetricsLabels keeps the FIRST
+// occurrence of a name the bogus one won and the fingerprinter reported
+// Node.js 9.9.9 - a wrong version interpolated into a CVE-matching CPE. That
+// is the history of the fix, not a description of current mechanics: with the
+// anchor the same label set yields a single version pair, "v24.24.0", so the
+// bogus token produces no version key at all and first-wins is never what
+// protects us here. Anchoring each pair to the start of the label set or to a
+// separating comma (prom's required separator; \s* tolerates whitespace after
+// it) is what makes the name a WHOLE label name.
+// The group is non-capturing so nodeMetricsLabels keeps using match[1] and
+// match[2].
+var nodeMetricsLabelRegex = regexp.MustCompile(`(?:^|,)\s*([a-zA-Z_][a-zA-Z0-9_]*)="([^"]*)"`)
 
-// nodeMetricsLabelRe pulls name="value" pairs out of an already-bounded label
-// set, so labels can be read by name regardless of the order prom-client (or
-// a user-supplied label) happens to emit them in.
-var nodeMetricsLabelRe = regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_]*)="([^"]*)"`)
-
-// NodeJSMetricsFingerprinter detects the Node.js runtime version via the
-// nodejs_version_info gauge on a Prometheus /metrics endpoint.
+// NodeJSMetricsFingerprinter reads the nodejs_version_info gauge.
 type NodeJSMetricsFingerprinter struct{}
 
 func init() {
 	Register(&NodeJSMetricsFingerprinter{})
 }
 
-// Name is "nodejs_metrics" rather than "nodejs" or "node" because the
-// registry (GetProbeEndpoints/GetFingerprinterByName) keys on Name(), not
-// Technology, and "/metrics" is already probed by "tgi_metrics". Two
-// fingerprinters sharing a Name() would collide: only one
-// would survive in GetProbeEndpoints() and GetFingerprinterByName would
-// always resolve to whichever registered first. Technology stays "Node.js"
-// so the result is reported under the product name.
+// Name is "nodejs_metrics", not "nodejs": the registry keys on Name() and
+// "/metrics" is already probed by "tgi_metrics", so a clash would lose one.
+// Keeping both costs scan footprint rather than buying a shared probe:
+// services/http walks GetProbeEndpoints() one entry at a time, so every HTTP
+// target nerva scans now receives two identical GET /metrics requests and
+// performs two body reads where it previously did one (dedup is separately
+// ticketed).
 func (f *NodeJSMetricsFingerprinter) Name() string {
 	return "nodejs_metrics"
 }
@@ -204,34 +155,15 @@ func (f *NodeJSMetricsFingerprinter) Match(resp *http.Response) bool {
 }
 
 func (f *NodeJSMetricsFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
-	// Truncate rather than discard. The caller already caps the probe body
-	// at 10 MiB, so discarding here would silently skip every exposition
-	// between 1 and 10 MiB - which is precisely the large deployment AC2
-	// targets. Truncating is safe because nodeVersionInfoLabelSet requires a
-	// line-start boundary and caps the candidate line at
-	// nodeMetricsMaxLine: the worst case is that a final, half-copied line
-	// is skipped.
 	if len(body) > nodeMetricsMaxBody {
 		body = body[:nodeMetricsMaxBody]
 	}
 
-	// Semantic validation resumes rather than abandons. nodeVersionInfoLabelSet
-	// already skips samples that fail SYNTACTIC checks, but a sample can be
-	// perfectly well-formed Prometheus text and still be unusable - an
-	// unparseable version label, or major/minor/patch that disagree with it.
-	// Returning on the first such sample would let one bad series suppress a
-	// good later one, which is not hypothetical: prom-client's
-	// AggregatorRegistry in cluster mode emits one nodejs_version_info series
-	// per worker, and during a rolling restart with mixed versions the
-	// disagreeing series can come first.
-	//
-	// Two properties hold on every path through this loop:
-	//   - Termination: nodeVersionInfoLabelSet returns a next offset strictly
-	//     greater than the one it was given whenever ok is true, and the
-	//     iteration count is capped at nodeMetricsMaxCandidates regardless.
-	//   - Linearity: successive calls scan disjoint regions, because each
-	//     resumes at the byte after the previous candidate's line, so the
-	//     whole loop stays O(len(body)).
+	// Resume rather than abandon: returning on the first unusable sample would
+	// let one bad series suppress a good later one, and AggregatorRegistry
+	// emits one per worker, so a mixed-version rolling restart can put the
+	// disagreeing one first. O(len(body)): each call returns a strictly
+	// greater offset, so successive calls scan disjoint regions.
 	offset := 0
 	for candidate := 0; candidate < nodeMetricsMaxCandidates; candidate++ {
 		labelSet, next, ok := nodeVersionInfoLabelSet(body, offset)
@@ -250,15 +182,12 @@ func (f *NodeJSMetricsFingerprinter) Fingerprint(resp *http.Response, body []byt
 			continue
 		}
 
-		// Metadata deliberately holds no raw, response-derived free text: the
-		// matched line, the label set and any user-supplied labels are all
-		// attacker-controlled and are never carried forward. version_verified is
-		// false because the value is self-reported by the scanned service and
-		// was not corroborated against anything independent.
+		// No raw response text is carried forward; it is attacker-controlled.
+		// version_verified is false: the value is self-reported.
 		return &FingerprintResult{
 			Technology: "Node.js",
 			Version:    version,
-			CPEs:       []string{"cpe:2.3:a:nodejs:node.js:" + version + ":*:*:*:*:*:*:*"},
+			CPEs:       []string{plugins.NodeJSCPE(version)},
 			Metadata: map[string]any{
 				"version":          version,
 				"version_source":   "prometheus:/metrics",
@@ -267,44 +196,20 @@ func (f *NodeJSMetricsFingerprinter) Fingerprint(resp *http.Response, body []byt
 		}, nil
 	}
 
-	// Cap exhausted with no usable sample. Severity stays at its zero value
-	// and SecurityFindings stays nil on every return path above, because AC1
-	// forbids this fingerprinter emitting any finding.
+	// Severity stays zero and SecurityFindings nil on every path above (AC1).
 	return nil, nil
 }
 
 // nodeVersionInfoLabelSet returns the label set of the next SYNTACTICALLY
-// valid nodejs_version_info sample line at or after from, without copying it,
-// together with the offset at which a caller should resume to get the one
-// after it.
+// valid nodejs_version_info sample at or after from, without copying, plus the
+// offset to resume at. Content is Fingerprint's business, not this function's.
 //
-// "Syntactically valid" means exactly three things: the line starts at a line
-// boundary, it is within nodeMetricsMaxLine, and it matches
-// nodeMetricsLineRe. A candidate failing any of those is skipped and the scan
-// continues within this call, so no single malformed or over-long sample can
-// suppress a later, well-formed one.
+// A syntactically bad candidate is SKIPPED, not returned: one malformed or
+// over-long line must not suppress a later good one, nor spend Fingerprint's
+// candidate budget. Every path strictly increases the offset.
 //
-// This function makes no judgement about the CONTENT of the label set - an
-// unparseable version label or disagreeing major/minor/patch labels are
-// semantic matters for Fingerprint, which resumes here at the returned offset
-// to try the next candidate. Keeping the scanner and the validation separable
-// is what lets that resumption exist without duplicating either. The number
-// of candidates is bounded by Fingerprint (nodeMetricsMaxCandidates), not
-// here.
-//
-// Termination: every path strictly increases the offset - the
-// not-at-a-line-boundary skip advances to start+1 where start >= offset, the
-// two line-level skips advance to end+1 where end >= start >= offset, and a
-// successful match returns end+1 on the same reasoning. Linearity: bytes.Index
-// only ever scans forward from offset, so one call is O(len(body)-from) and
-// successive calls cover disjoint regions.
-//
-// strings.Split is avoided on purpose: splitting a 1 MiB body of newlines
-// would allocate ~16 MB of string headers. bufio.Scanner is avoided too: it
-// silently yields nothing once a single line exceeds 64 KiB, which would be
-// a free detection evasion. Instead the marker is located with an O(n)
-// literal search, the match is required to start at a line boundary, and the
-// resulting line is length-capped before any regex sees it.
+// strings.Split would allocate ~16 MB of string headers on a 1 MiB body, and
+// bufio.Scanner silently yields nothing past a 64 KiB line - a free evasion.
 func nodeVersionInfoLabelSet(body []byte, from int) (labelSet []byte, next int, ok bool) {
 	for offset := from; offset < len(body); {
 		index := bytes.Index(body[offset:], nodeVersionInfoMarker)
@@ -313,8 +218,7 @@ func nodeVersionInfoLabelSet(body []byte, from int) (labelSet []byte, next int, 
 		}
 		start := offset + index
 
-		// Require a line boundary so the marker cannot be matched inside
-		// another metric's label value.
+		// A line boundary, so the marker cannot match inside a label value.
 		if start > 0 && body[start-1] != '\n' {
 			offset = start + 1
 			continue
@@ -326,47 +230,31 @@ func nodeVersionInfoLabelSet(body []byte, from int) (labelSet []byte, next int, 
 		} else {
 			end += start
 		}
-		// Skip this line and keep scanning rather than abandoning the body.
-		// Returning here would let a single over-long junk line - whether a
-		// deliberate one-line evasion or an exporter with many user labels -
-		// suppress detection of every later line.
-		//
-		// Termination still holds: end >= start >= offset, so offset = end+1
-		// strictly increases on every iteration, and the pass stays O(n)
-		// because bytes.Index only ever scans forward from offset.
 		if end-start > nodeMetricsMaxLine {
 			offset = end + 1
 			continue
 		}
 
-		// Same reasoning one step further in: a line that passes the length
-		// cap but fails the label-set grammar is skipped rather than
-		// returned. Both of these syntactic skips stay inside this call
-		// rather than being surfaced as candidates, which means they do not
-		// consume Fingerprint's candidate budget - a body of grammatically
-		// broken marker lines cannot exhaust the cap and crowd out a real
-		// sample further down. Each such line costs one anchored regex over
-		// at most nodeMetricsMaxLine bytes, so the pass stays linear.
-		//
-		// Termination is unchanged: end >= start >= offset, so offset = end+1
-		// strictly increases on every path through the loop.
-		match := nodeMetricsLineRe.FindSubmatch(body[start:end])
-		if match == nil {
+		// By here the line starts with the marker, holds no '\n' (end is the
+		// first one) and is within nodeMetricsMaxLine, so all that is left of
+		// parsing is "up to the first '}'" - a byte scan, not a regex. The
+		// label set needs no cap of its own: nodeMetricsMaxLine bounds it
+		// structurally, to 492 bytes once the marker is spent.
+		afterMarker := body[start+len(nodeVersionInfoMarker) : end]
+		brace := bytes.IndexByte(afterMarker, '}')
+		if brace < 0 {
 			offset = end + 1
 			continue
 		}
-		// end+1 > start >= offset, so a caller resuming here always makes
-		// progress and never re-examines this line.
-		return match[1], end + 1, true
+		return afterMarker[:brace], end + 1, true
 	}
 	return nil, len(body), false
 }
 
-// nodeMetricsLabels parses an already length-bounded Prometheus label set
-// into a name/value map, keeping the first occurrence of each name.
+// nodeMetricsLabels parses a bounded label set into a map, first name wins.
 func nodeMetricsLabels(labelSet []byte) map[string]string {
 	labels := make(map[string]string, 4)
-	for _, match := range nodeMetricsLabelRe.FindAllSubmatch(labelSet, -1) {
+	for _, match := range nodeMetricsLabelRegex.FindAllSubmatch(labelSet, -1) {
 		name := string(match[1])
 		if _, seen := labels[name]; !seen {
 			labels[name] = string(match[2])
@@ -375,37 +263,18 @@ func nodeMetricsLabels(labelSet []byte) map[string]string {
 	return labels
 }
 
-// nodeMetricsLabelsAgree cross-checks the major/minor/patch labels against
-// the components of the already-validated version label.
+// nodeMetricsLabelsAgree cross-checks major/minor/patch against the validated
+// version label. Data quality, not defence: all four come from one response,
+// so whoever forges one forges all. Textual; an absent label is no mismatch.
 //
-// This is a data-quality check, not a defence against a deliberate
-// adversary: all four values come from the same attacker-controlled
-// response, so anyone able to forge one can forge all of them. Its value is
-// catching a mislabelled or non-prom-client exporter that happens to reuse
-// the metric name, before the version reaches a CPE.
-//
-// The comparison is textual. strconv.Atoi is not used: a 20-digit label
-// would return ErrRange and the error handling would be more code than the
-// check. Labels that are absent are skipped rather than treated as a
-// mismatch, since only the version label is required.
-//
-// The patch label is skipped for pre-release versions. prom-client derives
-// the three numeric labels with
-//
-//	process.version.slice(1).split('.').map(Number)
-//
-// (prom-client/lib/metrics/version.js), so for "v23.0.0-pre" the third
-// segment is Number("0-pre") === NaN and the label is emitted as "NaN".
-// Comparing it against the regex's patch group would reject every
-// pre-release build.
+// patch is skipped for pre-releases: prom-client derives the numeric labels
+// with process.version.slice(1).split('.').map(Number), so "v23.0.0-pre"
+// yields Number("0-pre") === NaN and the label is emitted as "NaN".
 func nodeMetricsLabelsAgree(version string, labels map[string]string) bool {
 	groups := plugins.NodeJSVersionRegex.FindStringSubmatch(version)
-	// groups[4] below couples this function to the shared grammar having
-	// four capture groups, and that coupling now crosses a package boundary:
-	// making the suffix group non-capturing in pkg/plugins would panic here
-	// with "index out of range [4] with length 4". The length guard returns
-	// the same "cannot cross-check, so do not trust it" answer as the no-match
-	// path rather than letting a change over there crash a scan.
+	// groups[4] couples this to the grammar's four capture groups across a
+	// package boundary; without the guard, making the suffix group
+	// non-capturing in pkg/plugins would panic here rather than fail.
 	if len(groups) < 5 {
 		return false
 	}
@@ -421,7 +290,6 @@ func nodeMetricsLabelsAgree(version string, labels map[string]string) bool {
 	return true
 }
 
-// nodeMetricsLabelAgrees reports whether a label is absent or matches want.
 func nodeMetricsLabelAgrees(labels map[string]string, name, want string) bool {
 	got, present := labels[name]
 	return !present || got == want
