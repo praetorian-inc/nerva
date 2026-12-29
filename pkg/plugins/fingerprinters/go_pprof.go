@@ -182,10 +182,10 @@ func (f *GoExpvarFingerprinter) Fingerprint(resp *http.Response, body []byte) (*
 	memstatsRaw, hasMemstats := vars["memstats"]
 	cmdlineRaw, hasCmdline := vars["cmdline"]
 
-	// Require at least one Go-specific key to avoid matching arbitrary JSON endpoints.
-	// Also verify the values are not null — a JSON doc with {"memstats": null} is not expvar.
-	memstatsValid := hasMemstats && len(memstatsRaw) > 0 && string(memstatsRaw) != "null"
-	cmdlineValid := hasCmdline && len(cmdlineRaw) > 0 && string(cmdlineRaw) != "null"
+	// Require at least one Go-specific key with the correct JSON type.
+	// memstats must be an object, cmdline must be an array.
+	memstatsValid := hasMemstats && len(memstatsRaw) > 0 && memstatsRaw[0] == '{'
+	cmdlineValid := hasCmdline && len(cmdlineRaw) > 0 && cmdlineRaw[0] == '['
 	if !memstatsValid && !cmdlineValid {
 		return nil, nil
 	}
@@ -201,11 +201,11 @@ func (f *GoExpvarFingerprinter) Fingerprint(resp *http.Response, body []byte) (*
 		if sanitized != "" {
 			exposedVars = append(exposedVars, sanitized)
 		}
-		if len(exposedVars) >= maxMetadataEntries {
-			break
-		}
 	}
 	sort.Strings(exposedVars)
+	if len(exposedVars) > maxMetadataEntries {
+		exposedVars = exposedVars[:maxMetadataEntries]
+	}
 	metadata["exposed_vars"] = exposedVars
 
 	return &FingerprintResult{
@@ -223,6 +223,10 @@ func (f *GoNetTraceFingerprinter) Name() string {
 
 func (f *GoNetTraceFingerprinter) ProbeEndpoint() string {
 	return "/debug/requests"
+}
+
+func (f *GoNetTraceFingerprinter) ProbeAccept() string {
+	return "text/html"
 }
 
 func (f *GoNetTraceFingerprinter) Match(resp *http.Response) bool {

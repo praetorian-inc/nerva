@@ -437,6 +437,18 @@ func TestGoExpvarFingerprinter_Fingerprint_NoMatch(t *testing.T) {
 			name: "memstats is null and no cmdline",
 			body: []byte(`{"memstats": null, "other": "value"}`),
 		},
+		{
+			name: "memstats is boolean not object",
+			body: []byte(`{"memstats": false}`),
+		},
+		{
+			name: "cmdline is string not array",
+			body: []byte(`{"cmdline": "myapp"}`),
+		},
+		{
+			name: "memstats is number",
+			body: []byte(`{"memstats": 42}`),
+		},
 	}
 
 	for _, tt := range tests {
@@ -468,6 +480,11 @@ func TestGoNetTraceFingerprinter_Name(t *testing.T) {
 func TestGoNetTraceFingerprinter_ProbeEndpoint(t *testing.T) {
 	fp := &GoNetTraceFingerprinter{}
 	assert.Equal(t, "/debug/requests", fp.ProbeEndpoint())
+}
+
+func TestGoNetTraceFingerprinter_ProbeAccept(t *testing.T) {
+	fp := &GoNetTraceFingerprinter{}
+	assert.Equal(t, "text/html", fp.ProbeAccept())
 }
 
 func TestGoNetTraceFingerprinter_Match(t *testing.T) {
