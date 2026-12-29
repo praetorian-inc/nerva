@@ -14,33 +14,50 @@ func TestApacheAxisFingerprinter_Fingerprint_Axis2Title(t *testing.T) {
 	result, err := (&ApacheAxisFingerprinter{}).Fingerprint(resp, body)
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	assert.Equal(t, "apache-axis", result.Technology)
+	assert.Equal(t, "apache-axis2", result.Technology)
 }
 
-func TestApacheAxisFingerprinter_Fingerprint_ServiceListTitle(t *testing.T) {
+func TestApacheAxisFingerprinter_Fingerprint_ListServicesTitle(t *testing.T) {
 	resp := &http.Response{StatusCode: 200, Header: http.Header{}}
-	body := []byte(`<html><head><title>Axis2 - Services</title></head><body></body></html>`)
+	body := []byte(`<html><head><title>List Services</title></head><body></body></html>`)
 	result, err := (&ApacheAxisFingerprinter{}).Fingerprint(resp, body)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 }
 
-func TestApacheAxisFingerprinter_Fingerprint_Axis1Servlet(t *testing.T) {
+func TestApacheAxisFingerprinter_Fingerprint_AvailableServicesTitle(t *testing.T) {
 	resp := &http.Response{StatusCode: 200, Header: http.Header{}}
-	body := []byte(`<html><body><h1>Axis HTTP Servlet</h1><p>Some SOAP services here</p></body></html>`)
+	body := []byte(`<html><head><title>Available services</title></head><body></body></html>`)
 	result, err := (&ApacheAxisFingerprinter{}).Fingerprint(resp, body)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 }
 
-func TestApacheAxisFingerprinter_Fingerprint_WithVersion(t *testing.T) {
+func TestApacheAxisFingerprinter_Fingerprint_BodyMarker(t *testing.T) {
 	resp := &http.Response{StatusCode: 200, Header: http.Header{}}
-	body := []byte(`<html><head><title>Axis 2 - Home</title></head><body>Apache-Axis version: 1.8.2</body></html>`)
+	body := []byte(`<html><body>org.apache.axis2.AxisFault: service not found</body></html>`)
+	result, err := (&ApacheAxisFingerprinter{}).Fingerprint(resp, body)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+}
+
+func TestApacheAxisFingerprinter_Fingerprint_VersionSlashFormat(t *testing.T) {
+	resp := &http.Response{StatusCode: 200, Header: http.Header{}}
+	body := []byte(`<html><head><title>Axis 2 - Home</title></head><body>Axis2/1.8.2</body></html>`)
 	result, err := (&ApacheAxisFingerprinter{}).Fingerprint(resp, body)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.Equal(t, "1.8.2", result.Version)
 	assert.Contains(t, result.CPEs[0], "apache:axis2:1.8.2")
+}
+
+func TestApacheAxisFingerprinter_Fingerprint_VersionSpaceFormat(t *testing.T) {
+	resp := &http.Response{StatusCode: 200, Header: http.Header{}}
+	body := []byte(`<html><head><title>Available services</title></head><body>Apache Axis2 version: 1.8.2</body></html>`)
+	result, err := (&ApacheAxisFingerprinter{}).Fingerprint(resp, body)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.Equal(t, "1.8.2", result.Version)
 }
 
 func TestApacheAxisFingerprinter_Fingerprint_NoCPEWithoutVersion(t *testing.T) {
