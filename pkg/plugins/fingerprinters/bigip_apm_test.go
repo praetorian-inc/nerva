@@ -69,6 +69,10 @@ func TestBigIPAPMFingerprinter_Detects(t *testing.T) {
 		resp.Request.Host = host
 		return resp
 	}
+	withContentType := func(contentType string, resp *http.Response) *http.Response {
+		resp.Header.Set("Content-Type", contentType)
+		return resp
+	}
 	withoutRequest := func(resp *http.Response) *http.Response {
 		resp.Request = nil
 		return resp
@@ -108,6 +112,18 @@ func TestBigIPAPMFingerprinter_Detects(t *testing.T) {
 			resp:        bigIPAPMResponse(200, ""),
 			body:        syntheticAPMFormAction + syntheticAPMTableHeader,
 			wantMarkers: []string{"form:my.policy", "html:credentials_table"},
+		},
+		{
+			name:        "synthetic logon page served as HTML",
+			resp:        withContentType("Text/HTML; charset=utf-8", bigIPAPMResponse(200, "")),
+			body:        syntheticAPMFormAction + syntheticAPMTableHeader,
+			wantMarkers: []string{"form:my.policy", "html:credentials_table"},
+		},
+		{
+			name:        "cookie on a JSON response ignores logon markup",
+			resp:        withContentType("application/json", bigIPAPMResponse(200, "", "MRHSession=abc")),
+			body:        syntheticAPMFormAction + syntheticAPMTableHeader,
+			wantMarkers: []string{"cookie:MRHSession"},
 		},
 		{
 			name:        "synthetic logon page with unified cell and text input",
@@ -170,6 +186,10 @@ func TestBigIPAPMFingerprinter_Rejects(t *testing.T) {
 	ltmWithServer.Header.Set("Server", "BigIP")
 	absoluteWithoutRequest := bigIPAPMResponse(302, "https://vpn.example.com/my.policy")
 	absoluteWithoutRequest.Request = nil
+	portOnlyWithoutHost := bigIPAPMResponse(302, "http://:443/my.policy")
+	portOnlyWithoutHost.Request.Host = ""
+	logonMarkupAsText := bigIPAPMResponse(200, "")
+	logonMarkupAsText.Header.Set("Content-Type", "text/plain")
 
 	tests := []struct {
 		name string
@@ -185,6 +205,8 @@ func TestBigIPAPMFingerprinter_Rejects(t *testing.T) {
 		{name: "absolute redirect to another host", resp: bigIPAPMResponse(302, "https://other.example.com/my.policy")},
 		{name: "scheme-relative redirect to another host", resp: bigIPAPMResponse(302, "//other.example.com/my.policy")},
 		{name: "absolute redirect without a request", resp: absoluteWithoutRequest},
+		{name: "port-only redirect with an empty request host", resp: portOnlyWithoutHost},
+		{name: "logon markup served as plain text", resp: logonMarkupAsText, body: syntheticAPMFormAction + syntheticAPMTableHeader},
 		{name: "unsafe redirect scheme", resp: bigIPAPMResponse(302, "ftp://vpn.example.com/my.policy")},
 		{name: "Location on a 200", resp: bigIPAPMResponse(200, "/my.policy")},
 		{name: "Location on a 401", resp: bigIPAPMResponse(401, "/my.policy")},

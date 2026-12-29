@@ -15,19 +15,11 @@
 package http
 
 import (
-	"context"
-	"crypto/tls"
-	"encoding/json"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"testing"
-	"time"
 
-	wappalyzer "github.com/projectdiscovery/wappalyzergo"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"github.com/praetorian-inc/nerva/pkg/plugins"
 )
@@ -58,46 +50,11 @@ func bigIPAPMEveryPath(w http.ResponseWriter, _ *http.Request) {
 	writeBigIPAPMRedirect(w)
 }
 
-func scanBigIPServer(t *testing.T, scheme string, handler http.HandlerFunc) (*plugins.Service, plugins.ServiceHTTP) {
+func scanBigIPServer(t *testing.T, newServer func(http.Handler) *httptest.Server, handler http.HandlerFunc) (*plugins.Service, httpPayload) {
 	t.Helper()
-	analyzer, err := wappalyzer.New()
-	require.NoError(t, err)
-
-	server := httptest.NewUnstartedServer(handler)
-	var plugin plugins.Plugin
-	var dial func(context.Context) (net.Conn, error)
-	address := server.Listener.Addr().String()
-	if scheme == HTTPS {
-		server.StartTLS()
-		plugin = &HTTPSPlugin{analyzer: analyzer}
-		trusted := server.Client().Transport.(*http.Transport).TLSClientConfig
-		dialer := tls.Dialer{Config: &tls.Config{RootCAs: trusted.RootCAs, ServerName: "example.com"}}
-		dial = func(ctx context.Context) (net.Conn, error) { return dialer.DialContext(ctx, "tcp", address) }
-	} else {
-		server.Start()
-		plugin = &HTTPPlugin{analyzer: analyzer}
-		dial = func(ctx context.Context) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "tcp", address)
-		}
-	}
-	t.Cleanup(server.Close)
-
-	conn, err := dial(context.Background())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = conn.Close() })
-
-	service, err := plugin.Run(conn, 10*time.Second, plugins.Target{
-		Address:      netip.MustParseAddrPort(address),
-		Host:         "example.com",
-		Misconfigs:   true,
-		DialFollowup: dial,
-	})
-	require.NoError(t, err)
-	require.NotNil(t, service)
-
-	var payload plugins.ServiceHTTP
-	require.NoError(t, json.Unmarshal(service.Raw, &payload))
-	return service, payload
+	server := newServer(handler)
+	defer server.Close()
+	return runAgainst(t, server, plugins.Target{Host: "example.com", Misconfigs: true})
 }
 
 func countOf(values []string, want string) int {
@@ -111,9 +68,10 @@ func countOf(values []string, want string) int {
 }
 
 func TestRun_BigIPAPMPortalWithoutManagementPaths(t *testing.T) {
-	for _, scheme := range []string{HTTP, HTTPS} {
+	servers := map[string]func(http.Handler) *httptest.Server{HTTP: httptest.NewServer, HTTPS: httptest.NewTLSServer}
+	for scheme, newServer := range servers {
 		t.Run(scheme, func(t *testing.T) {
-			service, payload := scanBigIPServer(t, scheme, bigIPAPMRootOnly)
+			service, payload := scanBigIPServer(t, newServer, bigIPAPMRootOnly)
 
 			assert.Contains(t, payload.Technologies, "f5-bigip-apm")
 			assert.Equal(t, 1, countOf(payload.CPEs, bigIPAPMCPE))
@@ -130,7 +88,7 @@ func TestRun_BigIPAPMPortalWithoutManagementPaths(t *testing.T) {
 }
 
 func TestRun_BigIPAPMCoexistsWithBigIP(t *testing.T) {
-	_, payload := scanBigIPServer(t, HTTP, bigIPAPMEveryPath)
+	_, payload := scanBigIPServer(t, httptest.NewServer, bigIPAPMEveryPath)
 
 	assert.Contains(t, payload.Technologies, "f5-bigip-apm")
 	assert.Contains(t, payload.Technologies, "f5-bigip")

@@ -61,6 +61,11 @@ func (f *BigIPAPMFingerprinter) Fingerprint(resp *http.Response, body []byte) (*
 		return nil, nil
 	}
 
+	contentType := strings.ToLower(resp.Header.Get("Content-Type"))
+	if contentType != "" && !strings.Contains(contentType, "html") {
+		body = nil
+	}
+
 	logonMarkers := bigIPAPMLogonMarkers(body)
 	markers := append(bigIPAPMHeaderMarkers(resp), logonMarkers...)
 	if len(markers) == 0 {
@@ -117,7 +122,7 @@ func isBigIPAPMPolicyRedirect(resp *http.Response) bool {
 		return false
 	}
 	scanned := url.URL{Host: resp.Request.Host}
-	return strings.EqualFold(target.Hostname(), scanned.Hostname())
+	return target.Hostname() != "" && strings.EqualFold(target.Hostname(), scanned.Hostname())
 }
 
 func bigIPAPMLogonMarkers(body []byte) []string {
