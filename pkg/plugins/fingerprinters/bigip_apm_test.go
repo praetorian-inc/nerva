@@ -15,24 +15,15 @@
 package fingerprinters
 
 import (
-	"fmt"
 	"net/http"
+	"net/url"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-const (
-	bigIPAPMWildcardCPE = "cpe:2.3:a:f5:big-ip_access_policy_manager:*:*:*:*:*:*:*:*"
-
-	syntheticAPMFormAction       = `<form id="logon" method="post" action="/my.policy">`
-	syntheticAPMTableHeader      = `<td colspan=2 id="credentials_table_header">Secure Logon</td>`
-	syntheticAPMTableUnifiedCell = `<td class="credentials_table_unified_cell">Username</td>`
-	syntheticAPMTextInput        = `<input type="text" name="username" class="credentials_input_text">`
-	syntheticAPMPasswordInput    = `<input type="password" class="credentials_input_password">`
-	syntheticAPMAuthForm         = `<form id="auth_form" name="e1" method="post">`
-)
+const bigIPAPMWildcardCPE = "cpe:2.3:a:f5:big-ip_access_policy_manager:*:*:*:*:*:*:*:*"
 
 func bigIPAPMResponse(status int, location string, cookies ...string) *http.Response {
 	header := http.Header{}
@@ -60,6 +51,41 @@ func fingerprintBigIPAPM(t *testing.T, resp *http.Response, body string) *Finger
 	return result
 }
 
+func TestBigIPAPMFingerprinter_Identity(t *testing.T) {
+	fp := &BigIPAPMFingerprinter{}
+	assert.Equal(t, "bigip-apm", fp.Name())
+
+	_, isActive := any(fp).(ActiveHTTPFingerprinter)
+	assert.False(t, isActive)
+
+	registered := GetFingerprinterByName("bigip-apm")
+	require.NotNil(t, registered)
+	assert.IsType(t, &BigIPAPMFingerprinter{}, registered)
+}
+
+func TestBigIPAPMFingerprinter_Match(t *testing.T) {
+	tests := []struct {
+		name string
+		resp *http.Response
+		want bool
+	}{
+		{name: "nil response", resp: nil, want: false},
+		{name: "status 101", resp: &http.Response{StatusCode: 101}, want: false},
+		{name: "status 199", resp: &http.Response{StatusCode: 199}, want: false},
+		{name: "status 200", resp: &http.Response{StatusCode: 200}, want: true},
+		{name: "status 302", resp: &http.Response{StatusCode: 302}, want: true},
+		{name: "status 499", resp: &http.Response{StatusCode: 499}, want: true},
+		{name: "status 500", resp: &http.Response{StatusCode: 500}, want: false},
+	}
+
+	fp := &BigIPAPMFingerprinter{}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, fp.Match(tt.resp))
+		})
+	}
+}
+
 func TestBigIPAPMFingerprinter_Detects(t *testing.T) {
 	withServer := func(resp *http.Response) *http.Response {
 		resp.Header.Set("Server", "BigIP")
@@ -69,8 +95,8 @@ func TestBigIPAPMFingerprinter_Detects(t *testing.T) {
 		resp.Request.Host = host
 		return resp
 	}
-	withContentType := func(contentType string, resp *http.Response) *http.Response {
-		resp.Header.Set("Content-Type", contentType)
+	onURLHost := func(host string, resp *http.Response) *http.Response {
+		resp.Request = &http.Request{URL: &url.URL{Scheme: "https", Host: host}}
 		return resp
 	}
 	withoutRequest := func(resp *http.Response) *http.Response {
@@ -83,7 +109,6 @@ func TestBigIPAPMFingerprinter_Detects(t *testing.T) {
 		resp        *http.Response
 		body        string
 		wantMarkers []string
-		wantVersion string
 	}{
 		{
 			name: "capture from github.com/dnkolegov/bigipsecurity README",
@@ -101,63 +126,23 @@ func TestBigIPAPMFingerprinter_Detects(t *testing.T) {
 		{name: "repeated cookie reported once", resp: bigIPAPMResponse(200, "", "MRHSession=abc", "MRHSession=def"), wantMarkers: []string{"cookie:MRHSession"}},
 		{name: "401 with cookie", resp: bigIPAPMResponse(401, "", "MRHSession=abc"), wantMarkers: []string{"cookie:MRHSession"}},
 		{name: "499 with cookie", resp: bigIPAPMResponse(499, "", "MRHSession=abc"), wantMarkers: []string{"cookie:MRHSession"}},
-		{name: "relative redirect", resp: bigIPAPMResponse(302, "/my.policy"), wantMarkers: []string{"redirect:my.policy"}},
+		{name: "301 relative redirect", resp: bigIPAPMResponse(301, "/my.policy"), wantMarkers: []string{"redirect:my.policy"}},
+		{name: "302 relative redirect", resp: bigIPAPMResponse(302, "/my.policy"), wantMarkers: []string{"redirect:my.policy"}},
+		{name: "303 relative redirect", resp: bigIPAPMResponse(303, "/my.policy"), wantMarkers: []string{"redirect:my.policy"}},
+		{name: "307 relative redirect", resp: bigIPAPMResponse(307, "/my.policy"), wantMarkers: []string{"redirect:my.policy"}},
+		{name: "308 relative redirect", resp: bigIPAPMResponse(308, "/my.policy"), wantMarkers: []string{"redirect:my.policy"}},
 		{name: "relative redirect without a request", resp: withoutRequest(bigIPAPMResponse(302, "/my.policy")), wantMarkers: []string{"redirect:my.policy"}},
 		{name: "relative redirect with a query", resp: bigIPAPMResponse(302, "/my.policy?lang=en"), wantMarkers: []string{"redirect:my.policy"}},
 		{name: "absolute redirect to same host", resp: bigIPAPMResponse(302, "https://vpn.example.com/my.policy"), wantMarkers: []string{"redirect:my.policy"}},
+		{name: "http absolute redirect to same host", resp: bigIPAPMResponse(302, "http://vpn.example.com/my.policy"), wantMarkers: []string{"redirect:my.policy"}},
+		{name: "scheme-relative redirect to same host", resp: bigIPAPMResponse(302, "//vpn.example.com/my.policy"), wantMarkers: []string{"redirect:my.policy"}},
 		{name: "absolute redirect ignores port and case", resp: onHost("vpn.example.com:8080", bigIPAPMResponse(302, "https://VPN.Example.com:443/my.policy")), wantMarkers: []string{"redirect:my.policy"}},
-		{name: "absolute redirect to same IPv6 host", resp: onHost("[2001:db8::1]:80", bigIPAPMResponse(302, "https://[2001:db8::1]/my.policy")), wantMarkers: []string{"redirect:my.policy"}},
-		{name: "IPv4 scan redirected to a hostname by BIG-IP", resp: onHost("203.0.113.10:8443", withServer(bigIPAPMResponse(302, "https://vpn.example.com/my.policy"))), wantMarkers: []string{"redirect:my.policy"}},
-		{name: "IPv6 scan redirected to a hostname by BIG-IP", resp: onHost("[2001:db8::1]", withServer(bigIPAPMResponse(302, "https://vpn.example.com/my.policy"))), wantMarkers: []string{"redirect:my.policy"}},
-		{
-			name:        "synthetic logon page with form action and table header",
-			resp:        bigIPAPMResponse(200, ""),
-			body:        syntheticAPMFormAction + syntheticAPMTableHeader,
-			wantMarkers: []string{"form:my.policy", "html:credentials_table"},
-		},
-		{
-			name:        "synthetic logon page served as HTML",
-			resp:        withContentType("Text/HTML; charset=utf-8", bigIPAPMResponse(200, "")),
-			body:        syntheticAPMFormAction + syntheticAPMTableHeader,
-			wantMarkers: []string{"form:my.policy", "html:credentials_table"},
-		},
-		{
-			name:        "cookie on a JSON response ignores logon markup",
-			resp:        withContentType("application/json", bigIPAPMResponse(200, "", "MRHSession=abc")),
-			body:        syntheticAPMFormAction + syntheticAPMTableHeader,
-			wantMarkers: []string{"cookie:MRHSession"},
-		},
-		{
-			name:        "synthetic logon page with unified cell and text input",
-			resp:        bigIPAPMResponse(200, ""),
-			body:        syntheticAPMTableUnifiedCell + syntheticAPMTextInput,
-			wantMarkers: []string{"html:credentials_table", "html:credentials_input"},
-		},
-		{
-			name:        "synthetic logon page with form action and password input",
-			resp:        bigIPAPMResponse(200, ""),
-			body:        syntheticAPMFormAction + syntheticAPMPasswordInput,
-			wantMarkers: []string{"form:my.policy", "html:credentials_input"},
-		},
-		{
-			name:        "synthetic logon page with auth form discloses version",
-			resp:        bigIPAPMResponse(200, ""),
-			body:        "<title>BIG-IP 17.1.3</title>" + syntheticAPMAuthForm + syntheticAPMTableHeader,
-			wantMarkers: []string{"html:credentials_table", "html:auth_form"},
-			wantVersion: "17.1.3",
-		},
-		{
-			name:        "synthetic logon page with malformed version",
-			resp:        bigIPAPMResponse(200, ""),
-			body:        "<title>BIG-IP 17:*</title>" + syntheticAPMAuthForm + syntheticAPMTableHeader,
-			wantMarkers: []string{"html:credentials_table", "html:auth_form"},
-		},
-		{
-			name:        "version text on an application behind APM is ignored",
-			resp:        bigIPAPMResponse(200, "", "MRHSession=abc"),
-			body:        "<p>How we upgraded from BIG-IP 11.5.0</p>",
-			wantMarkers: []string{"cookie:MRHSession"},
-		},
+		{name: "absolute redirect falls back to Request.URL.Host", resp: onURLHost("vpn.example.com:443", bigIPAPMResponse(302, "https://vpn.example.com/my.policy")), wantMarkers: []string{"redirect:my.policy"}},
+		{name: "absolute redirect to same IPv4 host with port", resp: onHost("203.0.113.10:8443", bigIPAPMResponse(302, "https://203.0.113.10/my.policy")), wantMarkers: []string{"redirect:my.policy"}},
+		{name: "absolute redirect to same bare IPv4 host", resp: onHost("203.0.113.10", bigIPAPMResponse(302, "https://203.0.113.10/my.policy")), wantMarkers: []string{"redirect:my.policy"}},
+		{name: "absolute redirect to same bracketed IPv6 host with port", resp: onHost("[2001:db8::1]:80", bigIPAPMResponse(302, "https://[2001:db8::1]/my.policy")), wantMarkers: []string{"redirect:my.policy"}},
+		{name: "absolute redirect to same bracketed IPv6 host", resp: onHost("[2001:db8::1]", bigIPAPMResponse(302, "https://[2001:db8::1]/my.policy")), wantMarkers: []string{"redirect:my.policy"}},
+		{name: "absolute redirect to same unbracketed IPv6 host", resp: onHost("2001:db8::1", bigIPAPMResponse(302, "https://[2001:db8::1]/my.policy")), wantMarkers: []string{"redirect:my.policy"}},
 	}
 
 	for _, tt := range tests {
@@ -165,14 +150,10 @@ func TestBigIPAPMFingerprinter_Detects(t *testing.T) {
 			result := fingerprintBigIPAPM(t, tt.resp, tt.body)
 			require.NotNil(t, result)
 
-			wantCPE := bigIPAPMWildcardCPE
-			if tt.wantVersion != "" {
-				wantCPE = fmt.Sprintf("cpe:2.3:a:f5:big-ip_access_policy_manager:%s:*:*:*:*:*:*:*", tt.wantVersion)
-			}
 			assert.Equal(t, &FingerprintResult{
 				Technology: "f5-bigip-apm",
-				Version:    tt.wantVersion,
-				CPEs:       []string{wantCPE},
+				Version:    "",
+				CPEs:       []string{bigIPAPMWildcardCPE},
 				Metadata: map[string]any{
 					"vendor":  "F5",
 					"product": "BIG-IP Access Policy Manager",
@@ -184,21 +165,18 @@ func TestBigIPAPMFingerprinter_Detects(t *testing.T) {
 }
 
 func TestBigIPAPMFingerprinter_Rejects(t *testing.T) {
-	ltmWithServer := bigIPAPMResponse(200, "", "BIGipServerpool_web=335653056.20480.0000; path=/")
-	ltmWithServer.Header.Set("Server", "BigIP")
-	absoluteWithoutRequest := bigIPAPMResponse(302, "https://vpn.example.com/my.policy")
-	absoluteWithoutRequest.Request = nil
-	ipScanWithoutServer := bigIPAPMResponse(302, "https://vpn.example.com/my.policy")
-	ipScanWithoutServer.Request.Host = "203.0.113.10"
-	ipScanOtherServer := bigIPAPMResponse(302, "https://vpn.example.com/my.policy")
-	ipScanOtherServer.Request.Host = "203.0.113.10"
-	ipScanOtherServer.Header.Set("Server", "nginx")
-	hostnameScanWithServer := bigIPAPMResponse(302, "https://other.example.com/my.policy")
-	hostnameScanWithServer.Header.Set("Server", "BigIP")
-	portOnlyWithoutHost := bigIPAPMResponse(302, "http://:443/my.policy")
-	portOnlyWithoutHost.Request.Host = ""
-	logonMarkupAsText := bigIPAPMResponse(200, "")
-	logonMarkupAsText.Header.Set("Content-Type", "text/plain")
+	withServer := func(server string, resp *http.Response) *http.Response {
+		resp.Header.Set("Server", server)
+		return resp
+	}
+	onHost := func(host string, resp *http.Response) *http.Response {
+		resp.Request.Host = host
+		return resp
+	}
+	withRequest := func(req *http.Request, resp *http.Response) *http.Response {
+		resp.Request = req
+		return resp
+	}
 
 	tests := []struct {
 		name string
@@ -207,28 +185,35 @@ func TestBigIPAPMFingerprinter_Rejects(t *testing.T) {
 	}{
 		{name: "nil response"},
 		{name: "LTM persistence cookie alone", resp: bigIPAPMResponse(200, "", "BIGipServerpool_web=335653056.20480.0000; path=/")},
-		{name: "LTM persistence cookie with Server header and HTML", resp: ltmWithServer, body: "<html><title>Shop</title><form action=\"/login\"></form></html>"},
+		{
+			name: "LTM persistence cookie with Server header and HTML",
+			resp: withServer("BigIP", bigIPAPMResponse(200, "", "BIGipServerpool_web=335653056.20480.0000; path=/")),
+			body: `<html><title>Shop</title><form action="/login"></form></html>`,
+		},
+		{
+			name: "raw logon HTML body without APM cookies or redirect",
+			resp: bigIPAPMResponse(200, ""),
+			body: `<form id="logon" method="post" action="/my.policy"><td colspan=2 id="credentials_table_header">Secure Logon</td></form>`,
+		},
+		{name: "302 without Location header", resp: bigIPAPMResponse(302, "")},
 		{name: "path only in query", resp: bigIPAPMResponse(302, "/login?next=/my.policy")},
 		{name: "path with suffix", resp: bigIPAPMResponse(302, "/my.policy.html")},
 		{name: "path with prefix", resp: bigIPAPMResponse(302, "/docs/my.policy")},
 		{name: "absolute redirect to another host", resp: bigIPAPMResponse(302, "https://other.example.com/my.policy")},
 		{name: "scheme-relative redirect to another host", resp: bigIPAPMResponse(302, "//other.example.com/my.policy")},
-		{name: "absolute redirect without a request", resp: absoluteWithoutRequest},
-		{name: "IP scan redirected to a hostname without a Server header", resp: ipScanWithoutServer},
-		{name: "IP scan redirected to a hostname by another server", resp: ipScanOtherServer},
-		{name: "hostname scan redirected to another host by BIG-IP", resp: hostnameScanWithServer},
-		{name: "port-only redirect with an empty request host", resp: portOnlyWithoutHost},
-		{name: "logon markup served as plain text", resp: logonMarkupAsText, body: syntheticAPMFormAction + syntheticAPMTableHeader},
+		{name: "absolute redirect without a request", resp: withRequest(nil, bigIPAPMResponse(302, "https://vpn.example.com/my.policy"))},
+		{name: "absolute redirect with empty request host and nil URL", resp: withRequest(&http.Request{}, bigIPAPMResponse(302, "https://vpn.example.com/my.policy"))},
+		{name: "IPv4 scan redirected to another hostname with Server BigIP", resp: onHost("203.0.113.10:8443", withServer("BigIP", bigIPAPMResponse(302, "https://vpn.example.com/my.policy")))},
+		{name: "IPv6 scan redirected to another hostname with Server BigIP", resp: onHost("[2001:db8::1]", withServer("BigIP", bigIPAPMResponse(302, "https://vpn.example.com/my.policy")))},
+		{name: "hostname scan redirected to another host by BIG-IP", resp: withServer("BigIP", bigIPAPMResponse(302, "https://other.example.com/my.policy"))},
+		{name: "scheme with empty host", resp: bigIPAPMResponse(302, "https:///my.policy")},
+		{name: "port-only redirect with empty request host and nil URL", resp: withRequest(&http.Request{}, bigIPAPMResponse(302, "http://:443/my.policy"))},
+		{name: "malformed Location", resp: bigIPAPMResponse(302, "http://[::1/my.policy")},
 		{name: "unsafe redirect scheme", resp: bigIPAPMResponse(302, "ftp://vpn.example.com/my.policy")},
 		{name: "Location on a 200", resp: bigIPAPMResponse(200, "/my.policy")},
+		{name: "Location on a 300", resp: bigIPAPMResponse(300, "/my.policy")},
+		{name: "Location on a 304", resp: bigIPAPMResponse(304, "/my.policy")},
 		{name: "Location on a 401", resp: bigIPAPMResponse(401, "/my.policy")},
-		{name: "form action alone", resp: bigIPAPMResponse(200, ""), body: syntheticAPMFormAction},
-		{name: "two fragments of the same marker", resp: bigIPAPMResponse(200, ""), body: syntheticAPMTableHeader + syntheticAPMTableUnifiedCell},
-		{name: "generic markers together", resp: bigIPAPMResponse(200, ""), body: syntheticAPMAuthForm + syntheticAPMTextInput},
-		{name: "form action lookalike path", resp: bigIPAPMResponse(200, ""), body: `<form id="auth_form" action="/my.policy.html">`},
-		{name: "form action on another host", resp: bigIPAPMResponse(200, ""), body: `<form id="auth_form" action="https://other.example.com/my.policy">`},
-		{name: "fragments with only the brackets escaped", resp: bigIPAPMResponse(200, ""), body: `&lt;td id="credentials_table_header"&gt;&lt;input class="credentials_input_text"&gt;`},
-		{name: "marker names in prose", resp: bigIPAPMResponse(200, ""), body: "<p>Style credentials_table_header, credentials_input_text and auth_form for /my.policy</p>"},
 		{name: "lookalike cookies", resp: bigIPAPMResponse(200, "", "XMRHSession=a", "mrhsession=a", "MRHSession2=a", "TIN=1", "MRHSHint=a", "MRHSequence=1")},
 		{name: "cookie name inside another value", resp: bigIPAPMResponse(200, "", "note=MRHSession")},
 		{name: "1xx with cookie", resp: bigIPAPMResponse(101, "", "MRHSession=abc")},

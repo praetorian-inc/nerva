@@ -95,3 +95,49 @@ func TestRun_BigIPAPMCoexistsWithBigIP(t *testing.T) {
 	assert.Equal(t, 1, countOf(payload.CPEs, bigIPAPMCPE))
 	assert.Contains(t, payload.CPEs, bigIPLTMCPE)
 }
+
+func TestRun_BigIPAPMBareIPScan(t *testing.T) {
+	t.Run("APM portal without Server header", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/" {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Location", "/my.policy")
+			w.Header().Add("Set-Cookie", "LastMRH_Session=05da1fc5;path=/;secure")
+			w.Header().Add("Set-Cookie", "MRHSession=03e47713f1a8ef1aaa71cd9d05da1fc5;path=/;secure")
+			w.WriteHeader(http.StatusFound)
+		}))
+		defer server.Close()
+
+		service, payload := runAgainst(t, server, plugins.Target{Host: "", Misconfigs: true})
+
+		assert.Contains(t, payload.Technologies, "f5-bigip-apm")
+		assert.Equal(t, 1, countOf(payload.CPEs, bigIPAPMCPE))
+		assert.NotContains(t, payload.Technologies, "f5-bigip")
+		assert.Equal(t, map[string]any{
+			"vendor":  "F5",
+			"product": "BIG-IP Access Policy Manager",
+			"markers": []any{"cookie:LastMRH_Session", "cookie:MRHSession", "redirect:my.policy"},
+		}, payload.FingerprintMetadata["f5-bigip-apm"])
+		assert.False(t, service.AnonymousAccess)
+	})
+
+	t.Run("non-APM BIG-IP LTM cross-host redirect", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/" {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Server", "BigIP")
+			w.Header().Set("Location", "https://vpn.example.com/my.policy")
+			w.WriteHeader(http.StatusFound)
+		}))
+		defer server.Close()
+
+		_, payload := runAgainst(t, server, plugins.Target{Host: "", Misconfigs: true})
+
+		assert.NotContains(t, payload.Technologies, "f5-bigip-apm")
+		assert.NotContains(t, payload.CPEs, bigIPAPMCPE)
+	})
+}
