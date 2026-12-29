@@ -38,7 +38,7 @@ var (
 	drupalCoreAssetRegex     = regexp.MustCompile(`(?i)<script\s[^>]{0,200}?src=["'][^"'>]{0,200}/core/misc/drupal(?:SettingsLoader|\.init)?\.js\?v=([0-9]{1,2}\.[0-9]{1,3}\.[0-9]{1,3}(?:-(?:alpha|beta|rc)[0-9]{1,2})?)["'&]`)
 	drupalLegacyAssetRegex   = regexp.MustCompile(`(?i)<script\s[^>]{0,200}?src=["'][^"'>]{0,200}/misc/(?:form-single-submit|drupal)\.js\?v=(7\.[0-9]{1,3})["'&]`)
 	drupalInstallFormRegex   = regexp.MustCompile(`(?i)<input\s[^>]{0,200}?name=["']form_id["']\s[^>]{0,200}?value=["']install_(?:select_language|select_locale|select_profile|settings|configure)_form["']`)
-	drupalRedirectTitleRegex = regexp.MustCompile(`<title>Redirecting to [^<]{0,200}/core/install\.php</title>`)
+	drupalRedirectTitleRegex = regexp.MustCompile(`<title>Redirecting to [^<]{0,200}/core/install\.php(?:\?[^<]{0,200})?</title>`)
 	drupalChangelogRegex     = regexp.MustCompile(`(?m)^Drupal ([0-9]{1,2}\.[0-9]{1,3}(?:\.[0-9]{1,3})?), [0-9]{4}-[0-9]{2}-[0-9]{2}\r?\n-{5,}`)
 )
 
@@ -56,6 +56,9 @@ func (f *DrupalFingerprinter) Name() string { return "drupal" }
 func (f *DrupalFingerprinter) Match(resp *http.Response) bool { return true }
 
 func (f *DrupalFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
+	if resp.Header.Get("Content-Type") != "" && !hasDrupalHTMLContentType(resp.Header) {
+		body = nil
+	}
 	body = truncateDrupalBody(body, drupalMaxScannedBytes)
 	if redirectsToDrupalInstaller(resp, body) {
 		return drupalResult("", true), nil
@@ -131,8 +134,7 @@ func (f *DrupalChangelogFingerprinter) ProbeEndpoint() string { return drupalCha
 func (f *DrupalChangelogFingerprinter) ProbeAccept() string { return "text/plain" }
 
 func (f *DrupalChangelogFingerprinter) Match(resp *http.Response) bool {
-	isHTML := strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "html")
-	return resp.StatusCode == http.StatusOK && !isHTML
+	return resp.StatusCode == http.StatusOK && !hasDrupalHTMLContentType(resp.Header)
 }
 
 func (f *DrupalChangelogFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
@@ -141,6 +143,10 @@ func (f *DrupalChangelogFingerprinter) Fingerprint(resp *http.Response, body []b
 		return nil, nil
 	}
 	return drupalResult(version, false), nil
+}
+
+func hasDrupalHTMLContentType(header http.Header) bool {
+	return strings.Contains(strings.ToLower(header.Get("Content-Type")), "html")
 }
 
 func redirectsToDrupalInstaller(resp *http.Response, body []byte) bool {
