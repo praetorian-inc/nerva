@@ -25,9 +25,6 @@ func (f *ApacheAxisFingerprinter) Match(resp *http.Response) bool {
 }
 
 func (f *ApacheAxisFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, nil
-	}
 	if !axisTitle.Match(body) && !axisBodyMarker.Match(body) {
 		return nil, nil
 	}
