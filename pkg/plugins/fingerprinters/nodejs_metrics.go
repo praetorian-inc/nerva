@@ -142,16 +142,30 @@ func (f *NodeJSMetricsFingerprinter) ProbeEndpoint() string {
 	return "/metrics"
 }
 
+// ProbeAccept stays "text/plain" deliberately, even though Match accepts
+// OpenMetrics too. Measured against three prom-client servers probed with
+// Accept: text/plain - a default registry and an Accept-negotiating one both
+// answer text/plain, and only a registry hardcoded to OpenMetrics answers
+// application/openmetrics-text. Widening the Accept header would flip the
+// negotiating server to OpenMetrics, changing a case that already works, and
+// would change what the other /metrics claimant (tgi_metrics) receives on
+// this shared endpoint. Match is the right place to widen; this is not.
 func (f *NodeJSMetricsFingerprinter) ProbeAccept() string {
 	return "text/plain"
 }
 
+// Match accepts both Prometheus exposition media types. Substring, not
+// equality: both carry version= and charset= parameters in the wild, e.g.
+// "text/plain; version=0.0.4; charset=utf-8" and
+// "application/openmetrics-text; version=1.0.0; charset=utf-8". The gauge
+// line is byte-identical between the two formats, so the parser is unchanged.
 func (f *NodeJSMetricsFingerprinter) Match(resp *http.Response) bool {
 	if resp.StatusCode != http.StatusOK {
 		return false
 	}
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
-	return strings.Contains(ct, "text/plain")
+	return strings.Contains(ct, "text/plain") ||
+		strings.Contains(ct, "application/openmetrics-text")
 }
 
 func (f *NodeJSMetricsFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {

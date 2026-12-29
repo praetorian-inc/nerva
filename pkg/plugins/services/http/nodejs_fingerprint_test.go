@@ -28,16 +28,16 @@ import (
 	"github.com/praetorian-inc/nerva/pkg/plugins"
 )
 
+const testNodeMetricsBody = "# HELP nodejs_version_info Node.js version info.\n" +
+	"# TYPE nodejs_version_info gauge\n" +
+	`nodejs_version_info{version="v24.24.0",major="24",minor="24",patch="0"} 1` + "\n"
+
 // TestFingerprint_NodeJSVersionCPE drives fingerprint() with real wappalyzergo
 // and the real registry, active probes included (LAB-9094 AC3). X-Powered-By:
 // Express makes wappalyzer imply an unversioned Node.js; /metrics carries the
 // version. The server also poses as an open Jenkins, giving the AC1 checks a
 // non-Node.js technology and finding to see.
 func TestFingerprint_NodeJSVersionCPE(t *testing.T) {
-	const metrics = "# HELP nodejs_version_info Node.js version info.\n" +
-		"# TYPE nodejs_version_info gauge\n" +
-		`nodejs_version_info{version="v24.24.0",major="24",minor="24",patch="0"} 1` + "\n"
-
 	wappalyzerClient, err := wappalyzer.New()
 	require.NoError(t, err)
 
@@ -57,7 +57,7 @@ func TestFingerprint_NodeJSVersionCPE(t *testing.T) {
 				_, _ = io.WriteString(w, `<textarea name="script"></textarea>`)
 			case r.URL.Path == "/metrics" && serveMetrics:
 				w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-				_, _ = io.WriteString(w, metrics)
+				_, _ = io.WriteString(w, testNodeMetricsBody)
 			default:
 				http.NotFound(w, r)
 			}
@@ -131,4 +131,48 @@ func TestFingerprint_NodeJSVersionCPE(t *testing.T) {
 		assert.Contains(t, versioned, expressCPE)
 		assert.ElementsMatch(t, withPrefix(baseline, expressPrefix), withPrefix(versioned, expressPrefix))
 	})
+}
+
+// TestRun_NodeJSOpenMetrics runs the whole HTTP plugin, where AnonymousAccess
+// is set, against the same gauge served in both Prometheus exposition formats.
+func TestRun_NodeJSOpenMetrics(t *testing.T) {
+	scan := func(t *testing.T, contentType string) (*plugins.Service, httpPayload) {
+		t.Helper()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// These headers keep the generic HTTP findings quiet, so any
+			// finding at all would come from detection.
+			w.Header().Set("Content-Security-Policy", "default-src 'self'")
+			w.Header().Set("X-Frame-Options", "DENY")
+			switch r.URL.Path {
+			case "/":
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				_, _ = io.WriteString(w, "<!DOCTYPE html><html><body>ok</body></html>")
+			case "/metrics":
+				w.Header().Set("Content-Type", contentType)
+				_, _ = io.WriteString(w, testNodeMetricsBody)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+
+		return runAgainst(t, server, plugins.Target{Misconfigs: true})
+	}
+
+	textService, text := scan(t, "text/plain; version=0.0.4; charset=utf-8")
+	openService, open := scan(t, "application/openmetrics-text; version=1.0.0; charset=utf-8")
+
+	// Anchor the baseline so the equalities below cannot pass on two misses.
+	require.Equal(t, []string{testNodeVersionedCPE}, text.CPEs)
+	require.Equal(t, "24.24.0", text.FingerprintMetadata["Node.js"]["version"])
+
+	assert.Equal(t, text.CPEs, open.CPEs)
+	assert.Equal(t, text.Technologies, open.Technologies)
+	assert.Equal(t, text.FingerprintMetadata, open.FingerprintMetadata)
+
+	// LAB-9094 AC1.
+	for _, service := range []*plugins.Service{textService, openService} {
+		assert.Empty(t, service.SecurityFindings)
+		assert.False(t, service.AnonymousAccess)
+	}
 }
