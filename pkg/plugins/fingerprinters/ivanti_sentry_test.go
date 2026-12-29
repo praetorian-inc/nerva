@@ -64,13 +64,13 @@ func TestIvantiSentryFingerprinter_Detects(t *testing.T) {
 			"vendor":               "Ivanti",
 			"product":              "Sentry",
 			"management_interface": true,
-			"version_source":       "asset_cache_buster",
+			"version_source":       "login_page",
 		},
 	}
 	assert.Equal(t, want, fingerprintIvantiSentry(t, ivantiSentryLoginPage))
 
-	legacy := `<title>MobileIron System Manager</title><link href="css/login.css?9.13.0">
-<div class="product-version">9.13.0</div>Note: Requires a local Sentry administrative user.`
+	legacy := `<title>MobileIron System Manager</title>
+<div class="login product-version left" id="v"> 9.13.0 </div>Note: Requires a local Sentry administrative user.`
 	result := fingerprintIvantiSentry(t, legacy)
 	require.NotNil(t, result, "older login page")
 	assert.Equal(t, "9.13.0", result.Version, "older login page")
@@ -92,6 +92,7 @@ func TestIvantiSentryFingerprinter_Version(t *testing.T) {
 		{"date stamp", `<link href="css/login.css?10.20260610.1">`, ""},
 		{"text after the version", `<link href="css/login.css?10.5.1:*:evil">`, ""},
 		{"near-miss paths", `"css/loginXcss?10.5.1" "js/login.css?10.5.1" "css/login.css#10.5.1" "highlight.js?11.9.0"`, ""},
+		{"unclosed element", `<p>product-version</p>10.5.1 `, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -132,8 +133,9 @@ func TestIvantiSentryFingerprinter_Rejects(t *testing.T) {
 }
 
 func TestIvantiSentryFingerprinter_SentryDespiteVersionMarkup(t *testing.T) {
-	assert.NotNil(t, fingerprintIvantiSentry(t, ivantiSentryLoginPage+`<div class="product-version">10.5.1</div>`),
-		"the Sentry logo outranks EPMM's marker")
+	result := fingerprintIvantiSentry(t, `<title>Ivanti System Manager</title><img src="sentry-ivanti-logo.png"><div class="product-version">10.5.2</div>`)
+	require.NotNil(t, result, "the Sentry logo outranks EPMM's marker")
+	assert.Equal(t, "10.5.2", result.Version, "the Sentry logo outranks EPMM's marker")
 
 	noLogo := `<title>Ivanti System Manager</title> Sentry <style>.product-version{}</style><p class=a>product-version</p><p class="b" title="product-version">`
 	assert.NotNil(t, fingerprintIvantiSentry(t, noLogo), "only a class attribute marks EPMM")

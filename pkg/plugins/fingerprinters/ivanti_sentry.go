@@ -24,18 +24,20 @@ console name alone does not identify Sentry.
 
 With the console name, either the Sentry logo file or the sentence "Requires a
 local Sentry administrative user" (older releases) is enough. Otherwise the page
-must mention Sentry and must not contain a "product-version" element, where public
-templates read EPMM's release.
+must mention Sentry and must not contain a "product-version" element, which every
+public EPMM template relies on.
 
 # Version Extraction
 
-The release is the cache-buster on the login stylesheet, "css/login.css?10.5.1".
-Other assets are ignored because their versions may not be Sentry's. A fourth
-component is dropped because NVD lists Sentry releases with three.
+The release is the cache-buster on the login stylesheet, "css/login.css?10.5.1",
+or the "product-version" element, whichever comes first. Other assets are ignored
+because their versions may not be Sentry's. A fourth component is dropped because
+NVD lists Sentry releases with three.
 
 # What We Do NOT Detect
 
-  - Pages that name the console but carry none of these Sentry markers.
+  - Pages with a "product-version" element that carry neither of the first two markers,
+    or pages that never mention Sentry. Both may be EPMM.
 
 The markers come from public detection templates and Ivanti's documentation,
 not from a captured page.
@@ -52,9 +54,9 @@ is never requested.
 	cpe:2.3:a:mobileiron:sentry:{version}:*:*:*:*:*:*:*  (9.7.0 to 9.7.2 and 9.8.0 only)
 
 NVD files CVE-2026-10520 under the first name, CVE-2023-38035 only under the second
-and CVE-2020-15505 only under the third. The third is limited to the releases that
-CVE affects, because NVD also applies CVE-2020-15506 and CVE-2020-15507 to every
-release up to 10.6 under it, although neither describes Sentry.
+and CVE-2020-15505 only under the third. The third is limited to the releases NVD
+lists for that CVE, because NVD also applies CVE-2020-15506 and CVE-2020-15507 to
+every release up to 10.6 under it, although neither describes Sentry.
 */
 package fingerprinters
 
@@ -72,9 +74,9 @@ var (
 	micsEPMMRegex    = regexp.MustCompile(`(?i)class\s*=\s*["']?[^"'>]*product-version`)
 
 	// micsVersionRegex captures only digits and dots, so a match is safe in a CPE.
-	micsVersionRegex = regexp.MustCompile(`css/login\.css\?(\d{1,3}(?:\.\d{1,3}){2})(?:\.\d+)?["']`)
+	micsVersionRegex = regexp.MustCompile(`(?:css/login\.css\?|class="[^"]*product-version[^"]*"[^>]*>\s*)(\d{1,3}(?:\.\d{1,3}){2})(?:\.\d+)?["'<\s]`)
 
-	// NVD files CVE-2020-15505, which affects 9.7.0 to 9.7.2 and 9.8.0, only under
+	// These are the releases NVD lists for CVE-2020-15505, which it files only under
 	// mobileiron:sentry.
 	mobileIronSentryRegex = regexp.MustCompile(`^9\.(?:7\.[0-2]|8\.0)$`)
 )
@@ -111,7 +113,7 @@ func (f *IvantiSentryFingerprinter) Fingerprint(resp *http.Response, body []byte
 	version := ""
 	if m := micsVersionRegex.FindSubmatch(body); m != nil {
 		version = string(m[1])
-		metadata["version_source"] = "asset_cache_buster"
+		metadata["version_source"] = "login_page"
 	}
 
 	return &FingerprintResult{
