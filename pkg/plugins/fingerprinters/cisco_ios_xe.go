@@ -26,12 +26,6 @@ func (f *CiscoIOSXEFingerprinter) Match(resp *http.Response) bool {
 }
 
 func (f *CiscoIOSXEFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
-	if resp.StatusCode < 200 || resp.StatusCode >= 400 {
-		return nil, nil
-	}
-	if !strings.Contains(strings.ToLower(resp.Header.Get("Server")), "cisco-ios") {
-		return nil, nil
-	}
 	if !ciscoIOSXETitleRegex.Match(body) {
 		return nil, nil
 	}
