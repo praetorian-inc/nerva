@@ -51,6 +51,29 @@ const (
 <meta name="Generator" content="Backdrop CMS 1 (https://backdropcms.org)" />
 <script src="http://127.0.0.1/core/misc/backdrop.js?v=1.34.2"></script>
 </head><body><form><input type="hidden" name="form_id" value="install_select_language_form" /></form></body></html>`
+
+	drupal7MetaGenerator = `<meta name="Generator" content="Drupal 7 (http://drupal.org)" />`
+
+	drupal7PageHead = `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN"
+  "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en" lang="en" dir="ltr">
+<head>
+` + drupal7MetaGenerator + `
+<script type="text/javascript" src="http://example.com/misc/jquery.js?v=1.4.4"></script>
+<script type="text/javascript" src="http://example.com/misc/drupal.js?0"></script>
+`
+
+	drupal7InstallerForm = drupal7PageHead + `<script type="text/javascript" src="http://example.com/misc/form-single-submit.js?v=7.103"></script>
+<title>Select an installation profile | Drupal</title></head><body>
+<form action="/install.php" method="post" id="install-select-profile-form" accept-charset="UTF-8"><input type="hidden" name="form_id" value="install_select_profile_form" /></form>
+</body></html>`
+
+	drupal7AlreadyInstalledPage = drupal7PageHead + `<title>Drupal already installed | Drupal</title></head><body></body></html>`
+
+	otherPHPInstallerForm = `<!DOCTYPE html>
+<html><head><title>Installation</title>
+<script src="http://example.com/misc/jquery.js?v=1.4.4"></script>
+</head><body><form action="/install.php" method="post"><input type="hidden" name="form_id" value="install_settings_form" /></form></body></html>`
 )
 
 func drupalTestResponse(status int, headers map[string]string) *http.Response {
@@ -80,6 +103,7 @@ func TestDrupalFingerprinters_Registered(t *testing.T) {
 	endpoints := GetProbeEndpoints()
 	assert.Equal(t, "/core/install.php", endpoints["drupal_install"])
 	assert.Equal(t, "/CHANGELOG.txt", endpoints["drupal_changelog"])
+	assert.Equal(t, "/install.php", endpoints["drupal_legacy_install"])
 }
 
 func TestDrupalFingerprinters_Detect(t *testing.T) {
@@ -89,6 +113,7 @@ func TestDrupalFingerprinters_Detect(t *testing.T) {
 	root := &DrupalFingerprinter{}
 	install := &DrupalInstallFingerprinter{}
 	changelog := &DrupalChangelogFingerprinter{}
+	legacy := &DrupalLegacyInstallFingerprinter{}
 
 	tests := []struct {
 		name               string
@@ -221,6 +246,43 @@ func TestDrupalFingerprinters_Detect(t *testing.T) {
 			wantVersion: "7.103",
 			wantCPE:     "cpe:2.3:a:drupal:drupal:7.103:*:*:*:*:*:*:*",
 		},
+		{
+			name:               "Drupal 7 installer form",
+			fp:                 legacy,
+			status:             200,
+			headers:            map[string]string{"X-Generator": "Drupal 7 (http://drupal.org)"},
+			body:               drupal7InstallerForm,
+			wantVersion:        "7.103",
+			wantCPE:            "cpe:2.3:a:drupal:drupal:7.103:*:*:*:*:*:*:*",
+			wantInstallerFlags: map[string]any{"installer_exposed": true},
+		},
+		{
+			name:               "Drupal 7 locale selection form",
+			fp:                 legacy,
+			status:             200,
+			body:               strings.ReplaceAll(drupal7InstallerForm, "install_select_profile_form", "install_select_locale_form"),
+			wantVersion:        "7.103",
+			wantCPE:            "cpe:2.3:a:drupal:drupal:7.103:*:*:*:*:*:*:*",
+			wantInstallerFlags: map[string]any{"installer_exposed": true},
+		},
+		{
+			name:        "Drupal 7 already installed page",
+			fp:          legacy,
+			status:      200,
+			body:        drupal7AlreadyInstalledPage,
+			wantVersion: "7",
+			wantCPE:     "cpe:2.3:a:drupal:drupal:7:*:*:*:*:*:*:*",
+		},
+		{
+			name:               "Drupal 7 installer identified by X-Generator header alone",
+			fp:                 legacy,
+			status:             200,
+			headers:            map[string]string{"X-Generator": "Drupal 7 (http://drupal.org)"},
+			body:               strings.ReplaceAll(drupal7InstallerForm, drupal7MetaGenerator, ""),
+			wantVersion:        "7.103",
+			wantCPE:            "cpe:2.3:a:drupal:drupal:7.103:*:*:*:*:*:*:*",
+			wantInstallerFlags: map[string]any{"installer_exposed": true},
+		},
 	}
 
 	for _, tt := range tests {
@@ -241,6 +303,7 @@ func TestDrupalFingerprinters_Reject(t *testing.T) {
 	root := &DrupalFingerprinter{}
 	install := &DrupalInstallFingerprinter{}
 	changelog := &DrupalChangelogFingerprinter{}
+	legacy := &DrupalLegacyInstallFingerprinter{}
 
 	tests := []struct {
 		name    string
@@ -315,6 +378,31 @@ func TestDrupalFingerprinters_Reject(t *testing.T) {
 			fp:     changelog,
 			status: 200,
 			body:   strings.Repeat("a\n", drupalChangelogHeadingBytes) + drupal7Changelog,
+		},
+		{
+			name:   "install.php of another PHP application",
+			fp:     legacy,
+			status: 200,
+			body:   otherPHPInstallerForm,
+		},
+		{
+			name:   "Drupal 7 installer form with a Backdrop generator",
+			fp:     legacy,
+			status: 200,
+			body:   strings.ReplaceAll(backdropInstallerForm, "install_select_language_form", "install_select_profile_form"),
+		},
+		{
+			name:   "Drupal 10 generator at /install.php",
+			fp:     legacy,
+			status: 200,
+			body:   strings.ReplaceAll(drupal7InstallerForm, "Drupal 7 (", "Drupal 10 ("),
+		},
+		{
+			name:    "Drupal 7 installer page that is not 200",
+			fp:      legacy,
+			status:  403,
+			headers: map[string]string{"X-Generator": "Drupal 7 (http://drupal.org)"},
+			body:    drupal7InstallerForm,
 		},
 	}
 

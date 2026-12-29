@@ -23,8 +23,9 @@ import (
 )
 
 const (
-	drupalInstallPath   = "/core/install.php"
-	drupalChangelogPath = "/CHANGELOG.txt"
+	drupalInstallPath       = "/core/install.php"
+	drupalLegacyInstallPath = "/install.php"
+	drupalChangelogPath     = "/CHANGELOG.txt"
 
 	drupalMaxScannedBytes       = 2 << 20
 	drupalChangelogHeadingBytes = 1024
@@ -35,7 +36,8 @@ var (
 	drupalMetaGeneratorRegex = regexp.MustCompile(`(?i)<meta\s(?:[^>]{0,200}\s)?name=["']?generator["']?\s[^>]{0,200}?content=["']Drupal ([0-9]{1,2})[\s"']`)
 	drupalSettingsRegex      = regexp.MustCompile(`(?i)<script\s[^>]{0,200}?data-drupal-selector=["']?drupal-settings-json["'\s>]`)
 	drupalCoreAssetRegex     = regexp.MustCompile(`(?i)<script\s[^>]{0,200}?src=["'][^"'>]{0,200}/core/misc/drupal(?:SettingsLoader|\.init)?\.js\?v=([0-9]{1,2}\.[0-9]{1,3}\.[0-9]{1,3}(?:-(?:alpha|beta|rc)[0-9]{1,2})?)["'&]`)
-	drupalInstallFormRegex   = regexp.MustCompile(`(?i)<input\s[^>]{0,200}?name=["']form_id["']\s[^>]{0,200}?value=["']install_(?:select_language|select_profile|settings|configure)_form["']`)
+	drupalLegacyAssetRegex   = regexp.MustCompile(`(?i)<script\s[^>]{0,200}?src=["'][^"'>]{0,200}/misc/(?:form-single-submit|drupal)\.js\?v=(7\.[0-9]{1,3})["'&]`)
+	drupalInstallFormRegex   = regexp.MustCompile(`(?i)<input\s[^>]{0,200}?name=["']form_id["']\s[^>]{0,200}?value=["']install_(?:select_language|select_locale|select_profile|settings|configure)_form["']`)
 	drupalRedirectTitleRegex = regexp.MustCompile(`<title>Redirecting to [^<]{0,200}/core/install\.php</title>`)
 	drupalChangelogRegex     = regexp.MustCompile(`(?m)^Drupal ([0-9]{1,2}\.[0-9]{1,3}(?:\.[0-9]{1,3})?), [0-9]{4}-[0-9]{2}-[0-9]{2}\r?\n-{5,}`)
 )
@@ -43,6 +45,7 @@ var (
 func init() {
 	Register(&DrupalFingerprinter{})
 	Register(&DrupalInstallFingerprinter{})
+	Register(&DrupalLegacyInstallFingerprinter{})
 	Register(&DrupalChangelogFingerprinter{})
 }
 
@@ -87,6 +90,34 @@ func (f *DrupalInstallFingerprinter) Fingerprint(resp *http.Response, body []byt
 	}
 	if version == "" {
 		return nil, nil
+	}
+	return drupalResult(version, drupalInstallFormRegex.Match(body)), nil
+}
+
+type DrupalLegacyInstallFingerprinter struct{}
+
+func (f *DrupalLegacyInstallFingerprinter) Name() string { return "drupal_legacy_install" }
+
+func (f *DrupalLegacyInstallFingerprinter) ProbeEndpoint() string { return drupalLegacyInstallPath }
+
+func (f *DrupalLegacyInstallFingerprinter) ProbeAccept() string { return "text/html" }
+
+func (f *DrupalLegacyInstallFingerprinter) Match(resp *http.Response) bool {
+	return resp.StatusCode == http.StatusOK
+}
+
+func (f *DrupalLegacyInstallFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
+	body = truncateDrupalBody(body, drupalMaxScannedBytes)
+	major := drupalMajorFromHeader(resp.Header)
+	if major == "" {
+		major = firstDrupalSubmatch(drupalMetaGeneratorRegex, body)
+	}
+	if major != "7" {
+		return nil, nil
+	}
+	version := firstDrupalSubmatch(drupalLegacyAssetRegex, body)
+	if version == "" {
+		version = major
 	}
 	return drupalResult(version, drupalInstallFormRegex.Match(body)), nil
 }
