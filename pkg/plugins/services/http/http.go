@@ -448,20 +448,21 @@ func dropNodeJSWildcardCPE(cpes []string) []string {
 	return filtered
 }
 
-// mergeMONAILabelCPEs keeps the versioned MONAI Label CPE when there is one, and
-// a single wildcard otherwise. The /info/ and /openapi.json probes each report a
-// CPE without seeing the other's result, and only the first can know the version.
-func mergeMONAILabelCPEs(cpes []string) []string {
-	dropWildcard := slices.ContainsFunc(cpes, func(cpe string) bool {
-		return strings.HasPrefix(cpe, fingerprinters.MONAILabelCPEPrefix) && cpe != fingerprinters.MONAILabelWildcardCPE
+// mergeMONAILabelEntries keeps the versioned MONAI Label entry when there is one,
+// and a single unversioned entry otherwise. The /info/ and /openapi.json probes
+// each report a technology and a CPE without seeing the other's result, and only
+// the first can know the version.
+func mergeMONAILabelEntries(entries []string, versionedPrefix, unversioned string) []string {
+	dropUnversioned := slices.ContainsFunc(entries, func(entry string) bool {
+		return strings.HasPrefix(entry, versionedPrefix) && entry != unversioned
 	})
 
-	return slices.DeleteFunc(cpes, func(cpe string) bool {
-		if cpe != fingerprinters.MONAILabelWildcardCPE {
+	return slices.DeleteFunc(entries, func(entry string) bool {
+		if entry != unversioned {
 			return false
 		}
-		drop := dropWildcard
-		dropWildcard = true
+		drop := dropUnversioned
+		dropUnversioned = true
 		return drop
 	})
 }
@@ -760,7 +761,8 @@ func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *ht
 	}
 
 	cpes = dropNodeJSWildcardCPE(cpes)
-	cpes = mergeMONAILabelCPEs(cpes)
+	cpes = mergeMONAILabelEntries(cpes, fingerprinters.MONAILabelCPEPrefix, fingerprinters.MONAILabelWildcardCPE)
+	technologies = mergeMONAILabelEntries(technologies, fingerprinters.MONAILabelTechnology+":", fingerprinters.MONAILabelTechnology)
 
 	return technologies, cpes, fingerprintMetadata, fingerprintedTechs, fpFindings, title, data, nil
 }

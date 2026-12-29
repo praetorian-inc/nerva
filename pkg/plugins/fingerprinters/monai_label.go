@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	monaiLabelTechnology = "monai-label"
+	MONAILabelTechnology = "monai-label"
 
 	MONAILabelCPEPrefix   = "cpe:2.3:a:monai:monai_label:"
 	MONAILabelWildcardCPE = MONAILabelCPEPrefix + "*:*:*:*:*:*:*:*"
@@ -86,7 +86,7 @@ func (f *MONAILabelInfoFingerprinter) Fingerprint(resp *http.Response, body []by
 	info.Version = sanitizeHTTPHeaderValue(info.Version)
 	version := info.verifiedProductVersion()
 	return &FingerprintResult{
-		Technology: monaiLabelTechnology,
+		Technology: MONAILabelTechnology,
 		Version:    version,
 		CPEs:       []string{buildMONAILabelCPE(version)},
 		Metadata: map[string]any{
@@ -119,7 +119,7 @@ func (f *MONAILabelOpenAPIFingerprinter) Fingerprint(resp *http.Response, body [
 	}
 
 	result := &FingerprintResult{
-		Technology: monaiLabelTechnology,
+		Technology: MONAILabelTechnology,
 		CPEs:       []string{MONAILabelWildcardCPE},
 	}
 	// Both probes store metadata under the same technology key, so leave it to
