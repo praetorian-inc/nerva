@@ -177,7 +177,7 @@ func TestFingerprint_PHPTechnologyCPE(t *testing.T) {
 				Header:     header,
 				Body:       io.NopCloser(bytes.NewBuffer(nil)),
 			}
-			technologies, cpes, _, _, _, _, _, ferr := fingerprint(resp, wappalyzerClient, nil, "", "", false)
+			technologies, cpes, _, _, _, _, _, ferr := fingerprint(resp, wappalyzerClient, nil, "", "", false, nil)
 			assert.NoError(t, ferr)
 			if tt.forbidPHP {
 				for _, tech := range technologies {
@@ -233,7 +233,7 @@ func TestFingerprint_WingFTP(t *testing.T) {
 				Header:     http.Header{"Server": {tt.serverHeader}},
 				Body:       io.NopCloser(strings.NewReader(tt.body)),
 			}
-			technologies, cpes, metadata, _, _, _, _, err := fingerprint(resp, wappalyzerClient, nil, "", "", false)
+			technologies, cpes, metadata, _, _, _, _, err := fingerprint(resp, wappalyzerClient, nil, "", "", false, nil)
 			require.NoError(t, err)
 
 			var wingTechnologies, wingCPEs []string
@@ -279,7 +279,7 @@ func TestFingerprint_Drupal(t *testing.T) {
 	require.NoError(t, err)
 	defer resp.Body.Close()
 
-	technologies, cpes, metadata, fingerprintedTechs, findings, _, _, err := fingerprint(resp, wappalyzerClient, client, server.URL, "", true)
+	technologies, cpes, metadata, fingerprintedTechs, findings, _, _, err := fingerprint(resp, wappalyzerClient, client, server.URL, "", true, nil)
 	require.NoError(t, err)
 	assert.Contains(t, technologies, "drupal")
 	assert.Contains(t, technologies, "drupal:11.5.1")
@@ -429,7 +429,7 @@ func TestFingerprint_TitleExtraction(t *testing.T) {
 				Header:     http.Header{"Content-Type": []string{tt.contentType}},
 				Body:       io.NopCloser(bytes.NewBufferString(tt.body)),
 			}
-			_, _, _, _, _, title, _, err := fingerprint(resp, wappalyzerClient, nil, "", "", false)
+			_, _, _, _, _, title, _, err := fingerprint(resp, wappalyzerClient, nil, "", "", false, nil)
 			assert.NoError(t, err)
 			assert.Equal(t, tt.expectedTitle, title)
 		})
@@ -529,7 +529,7 @@ func TestFingerprint_TitleEdgeCases(t *testing.T) {
 				Header:     http.Header{"Content-Type": []string{tt.contentType}},
 				Body:       io.NopCloser(bytes.NewBufferString(tt.body)),
 			}
-			_, _, _, _, _, title, _, err := fingerprint(resp, wappalyzerClient, nil, "", "", false)
+			_, _, _, _, _, title, _, err := fingerprint(resp, wappalyzerClient, nil, "", "", false, nil)
 			assert.NoError(t, err)
 			assert.Equal(t, tt.expectedTitle, title)
 		})
