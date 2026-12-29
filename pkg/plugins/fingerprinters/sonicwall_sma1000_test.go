@@ -82,14 +82,24 @@ func TestSonicWallSMA1000_Version(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, result)
 			assert.Equal(t, tt.version, result.Version)
-			assert.Equal(t, []string{buildSMA1000CPE(tt.version)}, result.CPEs)
+			assert.Equal(t, buildSMA1000CPEs(tt.version), result.CPEs)
 		})
 	}
 }
 
-func TestSonicWallSMA1000_CPE(t *testing.T) {
-	assert.Equal(t, "cpe:2.3:o:sonicwall:sma1000_firmware:12.4.3-03434:*:*:*:*:*:*:*", buildSMA1000CPE("12.4.3-03434"))
-	assert.Equal(t, "cpe:2.3:o:sonicwall:sma1000_firmware:*:*:*:*:*:*:*:*", buildSMA1000CPE(""))
+func TestSonicWallSMA1000_CPEs(t *testing.T) {
+	assert.Equal(t, []string{
+		"cpe:2.3:o:sonicwall:sma1000_firmware:12.4.3-03434:*:*:*:*:*:*:*",
+		"cpe:2.3:o:sonicwall:sma6210_firmware:12.4.3-03434:*:*:*:*:*:*:*",
+		"cpe:2.3:o:sonicwall:sma7210_firmware:12.4.3-03434:*:*:*:*:*:*:*",
+		"cpe:2.3:a:sonicwall:sma8200v:12.4.3-03434:*:*:*:*:*:*:*",
+	}, buildSMA1000CPEs("12.4.3-03434"))
+	assert.Equal(t, []string{
+		"cpe:2.3:o:sonicwall:sma1000_firmware:*:*:*:*:*:*:*:*",
+		"cpe:2.3:o:sonicwall:sma6210_firmware:*:*:*:*:*:*:*:*",
+		"cpe:2.3:o:sonicwall:sma7210_firmware:*:*:*:*:*:*:*:*",
+		"cpe:2.3:a:sonicwall:sma8200v:*:*:*:*:*:*:*:*",
+	}, buildSMA1000CPEs(""))
 }
 
 func TestSonicWallSMA1000_Negative(t *testing.T) {
