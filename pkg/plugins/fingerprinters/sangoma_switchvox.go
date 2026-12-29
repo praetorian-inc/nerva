@@ -29,6 +29,7 @@ var (
 	switchvoxNamespaceRegex = regexp.MustCompile(`\bswitchvox\.lang\.[A-Za-z_]`)
 	switchvoxPasswordRegex  = regexp.MustCompile(`(?i)<input\b[^>]*\btype\s*=\s*["']?password\b`)
 	switchvoxVersionRegex   = regexp.MustCompile(`(?i)\bswitchvox\s+(?:version:?\s+|v)(\d{1,4}(?:\.\d{1,6}){1,3})(?:\s*\(\d{1,10}\))?\s*<`)
+	switchvoxBuildRegex     = regexp.MustCompile(`"switchvox_version"\s*:\s*"(\d{1,10})"`)
 )
 
 type SangomaSwitchvoxFingerprinter struct{}
@@ -69,14 +70,18 @@ func (f *SangomaSwitchvoxFingerprinter) Fingerprint(resp *http.Response, body []
 		version = string(m[1])
 		cpeVersion = version
 	}
+	metadata := map[string]any{
+		"vendor":  "Sangoma",
+		"product": "Switchvox",
+	}
+	if m := switchvoxBuildRegex.FindSubmatch(body); m != nil {
+		metadata["build"] = string(m[1])
+	}
 	return &FingerprintResult{
 		Technology: "sangoma-switchvox",
 		Version:    version,
 		CPEs:       []string{fmt.Sprintf("cpe:2.3:a:sangoma:switchvox:%s:*:*:*:*:*:*:*", cpeVersion)},
-		Metadata: map[string]any{
-			"vendor":  "Sangoma",
-			"product": "Switchvox",
-		},
+		Metadata:   metadata,
 	}, nil
 }
 
