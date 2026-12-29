@@ -16,6 +16,7 @@ package fingerprinters
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -68,8 +69,11 @@ func TestIvantiSentryFingerprinter_Detects(t *testing.T) {
 	}
 	assert.Equal(t, want, fingerprintIvantiSentry(t, ivantiSentryLoginPage))
 
-	legacy := strings.ReplaceAll(ivantiSentryLoginPage, "Ivanti System", "MobileIron System")
-	assert.Equal(t, want, fingerprintIvantiSentry(t, legacy), "MobileIron branding")
+	legacy := `<title>MobileIron System Manager</title><link href="css/login.css?9.13.0">
+<div class="product-version">9.13.0</div>Note: Requires a local Sentry administrative user.`
+	result := fingerprintIvantiSentry(t, legacy)
+	require.NotNil(t, result, "older login page")
+	assert.Equal(t, "9.13.0", result.Version, "older login page")
 }
 
 func TestIvantiSentryFingerprinter_Version(t *testing.T) {
@@ -156,5 +160,16 @@ func TestIvantiSentryFingerprinter_ResponseGate(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, result != nil)
 		})
+	}
+}
+
+// NVD applies unrelated CVEs to every mobileiron:sentry release up to 10.6, so only
+// the releases CVE-2020-15505 affects may carry that name.
+func TestBuildIvantiSentryCPEs_MobileIronName(t *testing.T) {
+	for version, want := range map[string]bool{
+		"9.7.0": true, "9.7.2": true, "9.8.0": true, "9.7.3": false, "9.8.1": false,
+		"9.6.0": false, "9.7.10": false, "9.8.01": false, "19.7.0": false, "10.5.2": false,
+	} {
+		assert.Equal(t, want, slices.Contains(buildIvantiSentryCPEs(version), "cpe:2.3:a:mobileiron:sentry:"+version+":*:*:*:*:*:*:*"), version)
 	}
 }
