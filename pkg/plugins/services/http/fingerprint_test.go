@@ -538,7 +538,7 @@ func TestMagento_HTTPPluginRun(t *testing.T) {
 			rootHeader:       true,
 			versionBody:      "Magento/2.4 (Community)",
 			wantTechnologies: []string{"magento", "magento:2.4"},
-			wantCPEs:         []string{"cpe:2.3:a:adobe:magento:*:*:*:*:*:*:*:*", "cpe:2.3:a:adobe:magento:2.4:*:*:*:*:*:*:*"},
+			wantCPEs:         []string{"cpe:2.3:a:adobe:magento:2.4:*:*:*:*:*:*:*"},
 			wantMetadata: map[string]map[string]any{
 				"magento": {"vendor": "Adobe", "detection_method": "version_endpoint", "edition": "Community"},
 			},
@@ -548,7 +548,7 @@ func TestMagento_HTTPPluginRun(t *testing.T) {
 			rootHeader:       true,
 			versionBody:      "Magento/2.4 (Enterprise)",
 			wantTechnologies: []string{"magento", "adobe-commerce:2.4"},
-			wantCPEs:         []string{"cpe:2.3:a:adobe:magento:*:*:*:*:*:*:*:*", "cpe:2.3:a:adobe:commerce:2.4:*:*:*:*:*:*:*"},
+			wantCPEs:         []string{"cpe:2.3:a:adobe:commerce:2.4:*:*:*:*:*:*:*"},
 			wantMetadata: map[string]map[string]any{
 				"magento":        {"vendor": "Adobe", "detection_method": "response_header"},
 				"adobe-commerce": {"vendor": "Adobe", "detection_method": "version_endpoint", "edition": "Enterprise"},
@@ -569,9 +569,20 @@ func TestMagento_HTTPPluginRun(t *testing.T) {
 			versionBody:      "Magento/2.4 (Community)",
 			setupBody:        `<img src="/setup/pub/images/magento-logo.svg"/><p class="text-version">Version 2.4.8-p3</p>`,
 			wantTechnologies: []string{"magento", "magento:2.4", "magento:2.4.8-p3"},
-			wantCPEs:         []string{"cpe:2.3:a:adobe:magento:2.4:*:*:*:*:*:*:*", "cpe:2.3:a:adobe:magento:2.4.8:p3:*:*:*:*:*:*"},
+			wantCPEs:         []string{"cpe:2.3:a:adobe:magento:2.4.8:p3:*:*:*:*:*:*"},
 			wantMetadata: map[string]map[string]any{
 				"magento": {"vendor": "Adobe", "detection_method": "version_endpoint", "edition": "Community"},
+			},
+		},
+		{
+			name:             "enterprise with setup page exposed",
+			rootHeader:       true,
+			versionBody:      "Magento/2.4 (Enterprise)",
+			setupBody:        `<img src="/setup/pub/images/magento-logo.svg"/><p class="text-version">Version 2.4.8-p3</p>`,
+			wantTechnologies: []string{"magento", "adobe-commerce:2.4", "magento:2.4.8-p3"},
+			wantCPEs:         []string{"cpe:2.3:a:adobe:commerce:2.4.8:p3:*:*:*:*:*:*"},
+			wantMetadata: map[string]map[string]any{
+				"adobe-commerce": {"vendor": "Adobe", "detection_method": "version_endpoint", "edition": "Enterprise"},
 			},
 		},
 		{name: "unrelated site"},
@@ -615,11 +626,48 @@ func TestMagento_HTTPPluginRun(t *testing.T) {
 				}
 			}
 			assert.Subset(t, output.Technologies, tt.wantTechnologies)
-			assert.Subset(t, output.CPEs, tt.wantCPEs)
+			var adobeCPEs []string
+			for _, cpe := range output.CPEs {
+				if strings.HasPrefix(cpe, "cpe:2.3:a:adobe:") {
+					adobeCPEs = append(adobeCPEs, cpe)
+				}
+			}
+			assert.Equal(t, tt.wantCPEs, adobeCPEs)
 			for technology, metadata := range tt.wantMetadata {
 				assert.Equal(t, metadata, output.FingerprintMetadata[technology])
 			}
 			assert.False(t, service.AnonymousAccess)
+		})
+	}
+}
+
+func TestMergeMagentoCPEs(t *testing.T) {
+	const (
+		magentoAny    = "cpe:2.3:a:adobe:magento:*:*:*:*:*:*:*:*"
+		magentoMinor  = "cpe:2.3:a:adobe:magento:2.4:*:*:*:*:*:*:*"
+		magentoExact  = "cpe:2.3:a:adobe:magento:2.4.8:p3:*:*:*:*:*:*"
+		commerceMinor = "cpe:2.3:a:adobe:commerce:2.4:*:*:*:*:*:*:*"
+		commerceExact = "cpe:2.3:a:adobe:commerce:2.4.8:p3:*:*:*:*:*:*"
+		otherMinor    = "cpe:2.3:a:adobe:magento:2.40.1:-:*:*:*:*:*:*"
+		coldfusion    = "cpe:2.3:a:adobe:coldfusion:*:*:*:*:*:*:*:*"
+		nginxAny      = "cpe:2.3:a:f5:nginx:*:*:*:*:*:*:*:*"
+	)
+	tests := []struct {
+		name string
+		in   []string
+		want []string
+	}{
+		{"wildcard alone is kept", []string{magentoAny}, []string{magentoAny}},
+		{"exact release wins in any order", []string{magentoExact, magentoAny, magentoMinor}, []string{magentoExact}},
+		{"commerce edition applies to the exact release", []string{magentoAny, magentoExact, commerceMinor}, []string{commerceExact}},
+		{"commerce without an exact release", []string{magentoAny, commerceMinor}, []string{commerceMinor}},
+		{"disagreeing versions both survive", []string{magentoMinor, otherMinor}, []string{magentoMinor, otherMinor}},
+		{"other products are untouched", []string{nginxAny, coldfusion, magentoAny, magentoMinor, nginxAny}, []string{nginxAny, coldfusion, magentoMinor, nginxAny}},
+		{"no cpes", nil, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, mergeMagentoCPEs(tt.in))
 		})
 	}
 }

@@ -23,6 +23,9 @@ import (
 )
 
 const (
+	MagentoCPEPrefix       = "cpe:2.3:a:adobe:magento:"
+	AdobeCommerceCPEPrefix = "cpe:2.3:a:adobe:commerce:"
+
 	magentoVersionMaxBodySize = 256
 	magentoWebMaxBodySize     = 2 * 1024 * 1024
 	magentoVaryCookie         = "X-Magento-Vary"
@@ -104,7 +107,7 @@ func (f *MagentoSetupFingerprinter) Fingerprint(resp *http.Response, body []byte
 	return &FingerprintResult{
 		Technology: "magento",
 		Version:    fullVersion,
-		CPEs:       []string{fmt.Sprintf("cpe:2.3:a:adobe:magento:%s:%s:*:*:*:*:*:*", version, update)},
+		CPEs:       []string{fmt.Sprintf("%s%s:%s:*:*:*:*:*:*", MagentoCPEPrefix, version, update)},
 	}, nil
 }
 
@@ -161,9 +164,9 @@ func magentoHasStorefrontMarkup(body []byte) bool {
 }
 
 func magentoResult(version, edition, detectionMethod string) *FingerprintResult {
-	technology, cpeProduct := "magento", "magento"
+	technology, cpePrefix := "magento", MagentoCPEPrefix
 	if edition == magentoCommerceEdition {
-		technology, cpeProduct = "adobe-commerce", "commerce"
+		technology, cpePrefix = "adobe-commerce", AdobeCommerceCPEPrefix
 	}
 	cpeVersion := version
 	if cpeVersion == "" {
@@ -179,7 +182,7 @@ func magentoResult(version, edition, detectionMethod string) *FingerprintResult 
 	return &FingerprintResult{
 		Technology: technology,
 		Version:    version,
-		CPEs:       []string{fmt.Sprintf("cpe:2.3:a:adobe:%s:%s:*:*:*:*:*:*:*", cpeProduct, cpeVersion)},
+		CPEs:       []string{fmt.Sprintf("%s%s:*:*:*:*:*:*:*", cpePrefix, cpeVersion)},
 		Metadata:   metadata,
 	}
 }
