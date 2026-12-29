@@ -21,7 +21,6 @@ package epmd
 import (
 	"encoding/binary"
 	"fmt"
-	"io"
 	"net"
 	"strconv"
 	"strings"
@@ -30,8 +29,6 @@ import (
 	"github.com/praetorian-inc/nerva/pkg/plugins"
 	utils "github.com/praetorian-inc/nerva/pkg/plugins/pluginutils"
 )
-
-const maxEPMDResponseSize = 32768
 
 type EPMDPlugin struct{}
 
@@ -116,7 +113,7 @@ func parseNodeLines(body string) ([]plugins.EPMDNodeRecord, error) {
 			}
 		}
 		if len(name) > 256 {
-			name = name[:256]
+			name = string([]rune(name)[:256])
 		}
 		nodes = append(nodes, plugins.EPMDNodeRecord{
 			Name: name,
@@ -156,20 +153,9 @@ func (p *EPMDPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Ta
 }
 
 func DetectEPMD(conn net.Conn, target plugins.Target, timeout time.Duration) (*plugins.Service, error) {
-	if err := utils.Send(conn, namesReq, timeout); err != nil {
+	response, err := utils.SendRecv(conn, namesReq, timeout)
+	if err != nil || len(response) == 0 {
 		return nil, err
-	}
-
-	// Read until EOF with a size cap — EPMD streams node lines then closes.
-	if err := conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
-		return nil, err
-	}
-	response, err := io.ReadAll(io.LimitReader(conn, maxEPMDResponseSize))
-	if err != nil && len(response) == 0 {
-		return nil, err
-	}
-	if len(response) == 0 {
-		return nil, nil
 	}
 
 	nodes, err := checkEPMDResponse(response, target.Address.Port())
