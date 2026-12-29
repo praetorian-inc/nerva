@@ -78,6 +78,14 @@ func TestKestraFingerprinter_Fingerprint_NoCPEWithoutVersion(t *testing.T) {
 	assert.Empty(t, result.CPEs, "invalid version should not emit CPE")
 }
 
+func TestKestraFingerprinter_Fingerprint_GenericEditionJSON(t *testing.T) {
+	resp := &http.Response{StatusCode: 200, Header: http.Header{}}
+	body := []byte(`{"version":"2.0.0","edition":"Community","name":"nextcloud"}`)
+	result, err := (&KestraFingerprinter{}).Fingerprint(resp, body)
+	require.NoError(t, err)
+	assert.Nil(t, result, "Generic JSON with version+edition but no Kestra keys should not match")
+}
+
 func TestKestraFingerprinter_ProbeEndpoint(t *testing.T) {
 	assert.Equal(t, "/api/v1/configs", (&KestraFingerprinter{}).ProbeEndpoint())
 }

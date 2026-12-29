@@ -81,7 +81,7 @@ func (f *KestraFingerprinter) Match(resp *http.Response) bool {
 }
 
 func hasKestraSpecificKey(data map[string]any) bool {
-	kestraKeys := []string{"isTaskRunEnabled", "isMultitenancyEnabled", "isTemplateEnabled", "edition"}
+	kestraKeys := []string{"isTaskRunEnabled", "isMultitenancyEnabled", "isTemplateEnabled", "isAnonymousEnabled"}
 	for _, k := range kestraKeys {
 		if _, ok := data[k]; ok {
 			return true
