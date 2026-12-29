@@ -528,6 +528,7 @@ func TestMagento_HTTPPluginRun(t *testing.T) {
 		name             string
 		rootHeader       bool
 		versionBody      string
+		setupBody        string
 		wantTechnologies []string
 		wantCPEs         []string
 		wantMetadata     map[string]map[string]any
@@ -562,6 +563,17 @@ func TestMagento_HTTPPluginRun(t *testing.T) {
 				"magento": {"vendor": "Adobe", "detection_method": "response_header"},
 			},
 		},
+		{
+			name:             "setup page exposed",
+			rootHeader:       true,
+			versionBody:      "Magento/2.4 (Community)",
+			setupBody:        `<img src="/setup/pub/images/magento-logo.svg"/><p class="text-version">Version 2.4.8-p3</p>`,
+			wantTechnologies: []string{"magento", "magento:2.4", "magento:2.4.8-p3"},
+			wantCPEs:         []string{"cpe:2.3:a:adobe:magento:2.4:*:*:*:*:*:*:*", "cpe:2.3:a:adobe:magento:2.4.8:p3:*:*:*:*:*:*"},
+			wantMetadata: map[string]map[string]any{
+				"magento": {"vendor": "Adobe", "detection_method": "version_endpoint", "edition": "Community"},
+			},
+		},
 		{name: "unrelated site"},
 	}
 	for _, tt := range tests {
@@ -576,6 +588,8 @@ func TestMagento_HTTPPluginRun(t *testing.T) {
 					_, _ = io.WriteString(w, "<html><title>Store</title></html>")
 				case r.URL.Path == "/magento_version" && tt.versionBody != "":
 					_, _ = io.WriteString(w, tt.versionBody)
+				case r.URL.Path == "/setup/" && tt.setupBody != "":
+					_, _ = io.WriteString(w, tt.setupBody)
 				default:
 					http.NotFound(w, r)
 				}

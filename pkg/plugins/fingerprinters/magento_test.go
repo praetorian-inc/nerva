@@ -176,3 +176,63 @@ func TestMagentoWebFingerprinter_Rejects(t *testing.T) {
 		})
 	}
 }
+
+func magentoSetupPage(version string) string {
+	return `<img class="logo" src="/setup/pub/images/magento-logo.svg" alt="Magento"/>` +
+		"\n" + `<p class="text-version">Version ` + version + `</p>`
+}
+
+func TestMagentoSetupFingerprinter_Detects(t *testing.T) {
+	tests := []struct {
+		name    string
+		version string
+		wantCPE string
+	}{
+		{"patch release", "2.4.8-p3", "cpe:2.3:a:adobe:magento:2.4.8:p3:*:*:*:*:*:*"},
+		{"two digit patch", "2.4.6-p15", "cpe:2.3:a:adobe:magento:2.4.6:p15:*:*:*:*:*:*"},
+		{"beta release", "2.4.8-beta1", "cpe:2.3:a:adobe:magento:2.4.8:beta1:*:*:*:*:*:*"},
+		{"unpatched release", "2.4.7", "cpe:2.3:a:adobe:magento:2.4.7:-:*:*:*:*:*:*"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fp := &MagentoSetupFingerprinter{}
+			resp := magentoResponse(http.StatusOK, nil)
+			require.True(t, fp.Match(resp))
+
+			result, err := fp.Fingerprint(resp, []byte(magentoSetupPage(tt.version)))
+			require.NoError(t, err)
+			assert.Equal(t, &FingerprintResult{
+				Technology: "magento",
+				Version:    tt.version,
+				CPEs:       []string{tt.wantCPE},
+			}, result)
+		})
+	}
+}
+
+func TestMagentoSetupFingerprinter_Rejects(t *testing.T) {
+	ok := magentoResponse(http.StatusOK, nil)
+	valid := magentoSetupPage("2.4.8-p3")
+	tests := []struct {
+		name string
+		resp *http.Response
+		body string
+	}{
+		{"nil response", nil, valid},
+		{"redirect", magentoResponse(http.StatusFound, nil), valid},
+		{"not found", magentoResponse(http.StatusNotFound, nil), valid},
+		{"version without magento logo", ok, `<p class="text-version">Version 2.4.8-p3</p>`},
+		{"magento logo without version", ok, `<img src="/setup/pub/images/magento-logo.svg"/>`},
+		{"cpe metacharacters", ok, magentoSetupPage("2.4.8:*")},
+		{"development version", ok, magentoSetupPage("dev-2.4-develop")},
+		{"unknown suffix", ok, magentoSetupPage("2.4.8-custom")},
+		{"oversized body", ok, valid + strings.Repeat(" ", magentoWebMaxBodySize)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := (&MagentoSetupFingerprinter{}).Fingerprint(tt.resp, []byte(tt.body))
+			require.NoError(t, err)
+			assert.Nil(t, result)
+		})
+	}
+}

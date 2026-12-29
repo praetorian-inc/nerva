@@ -15,6 +15,7 @@
 package fingerprinters
 
 import (
+	"bytes"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -25,6 +26,7 @@ const (
 	magentoVersionMaxBodySize = 256
 	magentoWebMaxBodySize     = 2 * 1024 * 1024
 	magentoVaryCookie         = "X-Magento-Vary"
+	magentoSetupLogo          = "/setup/pub/images/magento-logo.svg"
 	magentoCommerceEdition    = "Enterprise"
 )
 
@@ -33,6 +35,8 @@ var (
 	magentoVersionRegex = regexp.MustCompile(
 		`\A\s*Magento/([0-9]{1,3}\.[0-9]{1,3}(?:\.[0-9]{1,3})?) \(([A-Za-z0-9 ]{1,32})\)` +
 			`(?: with Elasticsuite/[A-Za-z0-9.+-]{1,32} \([A-Za-z0-9 ]{1,32}\))?\s*\z`)
+	magentoSetupVersionRegex = regexp.MustCompile(
+		`<p class="text-version">\s*Version ([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})(?:-((?:p|alpha|beta|rc)[0-9]{1,3}))?\s*</p>`)
 	magentoInitRegex   = regexp.MustCompile(`(?i)<script\s[^>]*type=["']text/x-magento-init["']`)
 	magentoMarkerRegex = regexp.MustCompile(`"mage/cookies"|\sdata-mage-init=`)
 )
@@ -40,6 +44,7 @@ var (
 func init() {
 	Register(&MagentoFingerprinter{})
 	Register(&MagentoWebFingerprinter{})
+	Register(&MagentoSetupFingerprinter{})
 }
 
 type MagentoFingerprinter struct{}
@@ -63,6 +68,44 @@ func (f *MagentoFingerprinter) Fingerprint(resp *http.Response, body []byte) (*F
 		return nil, nil
 	}
 	return magentoResult(string(match[1]), string(match[2]), "version_endpoint"), nil
+}
+
+// MagentoSetupFingerprinter reads the exact release from the setup landing page,
+// which Magento 2.4 serves without authentication when /setup/ is reachable.
+type MagentoSetupFingerprinter struct{}
+
+func (f *MagentoSetupFingerprinter) Name() string { return "magento_setup" }
+
+func (f *MagentoSetupFingerprinter) ProbeEndpoint() string { return "/setup/" }
+
+func (f *MagentoSetupFingerprinter) ProbeAccept() string { return "*/*" }
+
+func (f *MagentoSetupFingerprinter) Match(resp *http.Response) bool {
+	return resp != nil && resp.StatusCode == http.StatusOK
+}
+
+func (f *MagentoSetupFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
+	if !f.Match(resp) || len(body) > magentoWebMaxBodySize || !bytes.Contains(body, []byte(magentoSetupLogo)) {
+		return nil, nil
+	}
+	match := magentoSetupVersionRegex.FindSubmatch(body)
+	if match == nil {
+		return nil, nil
+	}
+	// NVD keeps the patch level in the CPE update field and uses "-" for an unpatched release.
+	version, update := string(match[1]), "-"
+	fullVersion := version
+	if len(match[2]) > 0 {
+		update = string(match[2])
+		fullVersion += "-" + update
+	}
+	// Metadata is keyed by technology and probes run in random order, so setting it
+	// here could overwrite the edition reported by MagentoFingerprinter.
+	return &FingerprintResult{
+		Technology: "magento",
+		Version:    fullVersion,
+		CPEs:       []string{fmt.Sprintf("cpe:2.3:a:adobe:magento:%s:%s:*:*:*:*:*:*", version, update)},
+	}, nil
 }
 
 type MagentoWebFingerprinter struct{}
