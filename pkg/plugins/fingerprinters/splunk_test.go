@@ -26,7 +26,7 @@ import (
 
 func TestSplunkFingerprinter_Name(t *testing.T) {
 	fp := &SplunkFingerprinter{}
-	assert.Equal(t, "splunk_header", fp.Name())
+	assert.Equal(t, "splunk", fp.Name())
 }
 
 func TestSplunkFingerprinter_Match(t *testing.T) {
@@ -105,7 +105,7 @@ func TestSplunkFingerprinter_Fingerprint_XSplunkVersion(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
-	assert.Equal(t, "splunk_header", result.Technology)
+	assert.Equal(t, "splunk", result.Technology)
 	assert.Equal(t, "9.1.2", result.Version)
 	assert.Contains(t, result.CPEs, "cpe:2.3:a:splunk:splunk:9.1.2:*:*:*:*:*:*:*")
 }
@@ -153,7 +153,7 @@ func TestSplunkFingerprinter_Fingerprint_ServerHeader(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, result)
 
-			assert.Equal(t, "splunk_header", result.Technology)
+			assert.Equal(t, "splunk", result.Technology)
 			assert.Equal(t, tt.expectedVersion, result.Version)
 			assert.Contains(t, result.CPEs, tt.expectedCPE)
 
@@ -179,7 +179,7 @@ func TestSplunkFingerprinter_Fingerprint_NoVersion(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
-	assert.Equal(t, "splunk_header", result.Technology)
+	assert.Equal(t, "splunk", result.Technology)
 	assert.Equal(t, "", result.Version)
 	assert.Contains(t, result.CPEs, "cpe:2.3:a:splunk:splunk:*:*:*:*:*:*:*:*")
 }
@@ -306,7 +306,7 @@ func TestSplunkFingerprinter_Integration(t *testing.T) {
 	result, err := fp.Fingerprint(resp, body)
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	assert.Equal(t, "splunk_header", result.Technology)
+	assert.Equal(t, "splunk", result.Technology)
 	assert.Equal(t, "9.1.2", result.Version)
 }
 

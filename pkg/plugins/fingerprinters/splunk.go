@@ -74,7 +74,7 @@ func init() {
 }
 
 func (f *SplunkFingerprinter) Name() string {
-	return "splunk_header"
+	return "splunk"
 }
 
 func (f *SplunkFingerprinter) Match(resp *http.Response) bool {
@@ -128,7 +128,7 @@ func (f *SplunkFingerprinter) Fingerprint(resp *http.Response, body []byte) (*Fi
 	}
 
 	return &FingerprintResult{
-		Technology: "splunk_header",
+		Technology: "splunk",
 		Version:    version,
 		CPEs:       []string{buildSplunkCPE(version)},
 		Metadata:   metadata,
