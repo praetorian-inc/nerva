@@ -36,6 +36,7 @@ component is dropped because NVD lists Sentry releases with three.
 # What We Do NOT Detect
 
   - Login pages with neither marker, because they cannot be told from EPMM.
+  - The version on a page that shows it only in its "product-version" element.
 
 # Active Probe Safety
 
@@ -51,7 +52,9 @@ is never requested.
 NVD files CVE-2026-10520 under the first name, CVE-2023-38035 only under the second
 and CVE-2020-15505 only under the third. The third is limited to the releases NVD
 lists for that CVE, because NVD also applies CVE-2020-15506 and CVE-2020-15507 to
-every release up to 10.6 under it, although neither describes Sentry.
+every release up to 10.6 under it, although neither describes Sentry. CVE-2020-15505
+is therefore not matched when the version is unknown, nor on releases before 9.7.0,
+which its description includes but NVD's range does not.
 */
 package fingerprinters
 

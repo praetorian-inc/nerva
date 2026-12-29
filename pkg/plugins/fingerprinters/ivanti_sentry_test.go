@@ -25,7 +25,8 @@ import (
 )
 
 // The Sentry fixtures are excerpts of real login pages; the EPMM one is
-// reconstructed from public templates.
+// reconstructed, with its path, console name and version element taken from
+// public templates.
 const (
 	ivantiSentryLoginPage = `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">
     <title>Ivanti System Manager: Sign In</title>
@@ -141,7 +142,7 @@ func TestIvantiSentryFingerprinter_Rejects(t *testing.T) {
 	}{
 		{"EPMM", ivantiEPMMLoginPage},
 		{"EPMM with a banner naming Sentry", strings.Replace(ivantiEPMMLoginPage, "<p>", "<p>Sentry admins: use port 9443. ", 1)},
-		{"EPMM mentioning Sentry, no version element", `<title>Ivanti System Manager: Sign In</title><p>Sentry traffic uses port 9443.</p>`},
+		{"another vendor's console", `<title>Acme System Manager</title><img src="sentry-ivanti-logo.png">`},
 		{"console name without product", strings.ReplaceAll(ivantiSentryLoginPage, "sentry", "")},
 		{"product without console name", `<title>Ivanti System Status</title><img src="sentry-ivanti-logo.png">`},
 		{"Connect Secure", `<title>Ivanti Connect Secure</title><img src="sentry-ivanti-logo.png">`},
@@ -179,7 +180,7 @@ func TestIvantiSentryFingerprinter_ResponseGate(t *testing.T) {
 }
 
 // NVD applies unrelated CVEs to every mobileiron:sentry release up to 10.6, so only
-// the releases CVE-2020-15505 affects may carry that name.
+// the releases NVD lists for CVE-2020-15505 may carry that name.
 func TestBuildIvantiSentryCPEs_MobileIronName(t *testing.T) {
 	for version, want := range map[string]bool{
 		"9.7.0": true, "9.7.2": true, "9.8.0": true, "9.7.3": false, "9.8.1": false,
