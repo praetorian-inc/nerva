@@ -1,3 +1,17 @@
+// Copyright 2022 Praetorian Security, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
 package fingerprinters
 
 import (
@@ -35,6 +49,8 @@ func TestMagentoFingerprinter_Detects(t *testing.T) {
 		{"community", "Magento/2.4 (Community)", "magento", "2.4", "cpe:2.3:a:adobe:magento:2.4:*:*:*:*:*:*:*", "Community"},
 		{"enterprise", "Magento/2.4 (Enterprise)", "adobe-commerce", "2.4", "cpe:2.3:a:adobe:commerce:2.4:*:*:*:*:*:*:*", "Enterprise"},
 		{"unconfirmed edition", "Magento/2.4 (B2B)", "magento", "2.4", "cpe:2.3:a:adobe:magento:2.4:*:*:*:*:*:*:*", "B2B"},
+		{"community with elasticsuite", "Magento/2.4 (Community) with Elasticsuite/2.11.22.1 (Open Source)", "magento", "2.4", "cpe:2.3:a:adobe:magento:2.4:*:*:*:*:*:*:*", "Community"},
+		{"enterprise with elasticsuite", "Magento/2.4 (Enterprise) with Elasticsuite/2.10.11 (Open Source)", "adobe-commerce", "2.4", "cpe:2.3:a:adobe:commerce:2.4:*:*:*:*:*:*:*", "Enterprise"},
 		{"trailing newline", "Magento/2.3 (Community)\n", "magento", "2.3", "cpe:2.3:a:adobe:magento:2.3:*:*:*:*:*:*:*", "Community"},
 		{"three part version", "Magento/2.4.7 (Community)", "magento", "2.4.7", "cpe:2.3:a:adobe:magento:2.4.7:*:*:*:*:*:*:*", "Community"},
 	}
@@ -74,6 +90,7 @@ func TestMagentoFingerprinter_Rejects(t *testing.T) {
 		{"empty body", ok, ""},
 		{"html quoting the version string", ok, "<p>Magento/2.4 (Community)</p>"},
 		{"trailing junk", ok, validBody + " and more"},
+		{"junk after elasticsuite", ok, validBody + " with Elasticsuite/2.11.22.1 (Open Source) and more"},
 		{"mage-os fork", ok, "Mage-OS/1.0 (Community)"},
 		{"cpe metacharacters", ok, "Magento/2.4:* (Community)"},
 		{"major version only", ok, "Magento/2 (Community)"},
