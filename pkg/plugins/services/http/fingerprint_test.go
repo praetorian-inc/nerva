@@ -344,6 +344,10 @@ func TestFingerprint_TitleEdgeCases(t *testing.T) {
 		description   string
 	}{
 		{
+			// The outer <title> tag is opened; its text content begins with "<title>Inner"
+			// because the tokenizer treats the nested <title> open tag as literal text
+			// inside an already-open title element. The trailing </title> closes the inner
+			// tag, leaving the outer unclosed, so the extracted value is "<title>Inner".
 			name:          "nested title tags",
 			contentType:   "text/html",
 			body:          "<title><title>Inner</title></title>",
@@ -351,6 +355,8 @@ func TestFingerprint_TitleEdgeCases(t *testing.T) {
 			description:   "tokenizer behavior with nested title tags — outer tag text includes the inner open tag",
 		},
 		{
+			// wappalyzergo's tokenizer extracts titles without truncation.
+			// The full 10001-character string is returned unchanged.
 			name:          "very long title",
 			contentType:   "text/html",
 			body:          "<html><head><title>" + strings.Repeat("A", 10001) + "</title></head></html>",
@@ -358,6 +364,7 @@ func TestFingerprint_TitleEdgeCases(t *testing.T) {
 			description:   "wappalyzergo handles 10k+ character titles without truncation or panic",
 		},
 		{
+			// The HTML tokenizer decodes &amp; to & before returning the title text.
 			name:          "title with html entities",
 			contentType:   "text/html",
 			body:          "<html><head><title>Dashboard &amp; Settings</title></head></html>",
@@ -365,6 +372,7 @@ func TestFingerprint_TitleEdgeCases(t *testing.T) {
 			description:   "tokenizer decodes HTML entities in title text",
 		},
 		{
+			// Whitespace and newlines inside the title are preserved as-is; no trimming occurs.
 			name:          "title with whitespace and newlines",
 			contentType:   "text/html",
 			body:          "<html><head><title>\n  My Dashboard  \n</title></head></html>",
@@ -372,6 +380,8 @@ func TestFingerprint_TitleEdgeCases(t *testing.T) {
 			description:   "tokenizer preserves leading/trailing whitespace and newlines in title",
 		},
 		{
+			// When multiple title tags appear, the last one wins — the tokenizer overwrites
+			// the title on each new <title> open/close pair it encounters.
 			name:          "multiple title tags last wins",
 			contentType:   "text/html",
 			body:          "<html><head><title>First</title><title>Second</title></head></html>",
@@ -379,6 +389,8 @@ func TestFingerprint_TitleEdgeCases(t *testing.T) {
 			description:   "last title tag wins when multiple are present",
 		},
 		{
+			// The tokenizer does not validate HTML structure, so a <title> inside <body>
+			// is extracted the same as one inside <head>.
 			name:          "title in body not head",
 			contentType:   "text/html",
 			body:          "<html><body><title>Body Title</title></body></html>",
@@ -386,6 +398,7 @@ func TestFingerprint_TitleEdgeCases(t *testing.T) {
 			description:   "HTML tokenizer extracts title regardless of its position in the document",
 		},
 		{
+			// An empty <title></title> pair returns an empty string, not nil or a blank.
 			name:          "empty title tag",
 			contentType:   "text/html",
 			body:          "<html><head><title></title></head></html>",
@@ -393,6 +406,7 @@ func TestFingerprint_TitleEdgeCases(t *testing.T) {
 			description:   "empty title tag returns empty string",
 		},
 		{
+			// Tag matching is case-insensitive: <TITLE> is treated identically to <title>.
 			name:          "uppercase TITLE tag",
 			contentType:   "text/html",
 			body:          "<html><head><TITLE>Caps Title</TITLE></head></html>",

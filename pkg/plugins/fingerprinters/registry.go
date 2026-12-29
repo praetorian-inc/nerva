@@ -87,7 +87,9 @@ type DeepHTTPFingerprinter interface {
 // FollowupHTTPFingerprinter extends ActiveHTTPFingerprinter with one more
 // exchange that cannot run on the shared probe connection (e.g., a WebSocket
 // upgrade). Followup is called by the HTTP service layer during standard
-// detection, only after Fingerprint has returned a result.
+// detection, only after Fingerprint has returned a result. It is never called for
+// fingerprinters that use the root page, so ProbeEndpoint must return a path
+// other than "" or "/".
 type FollowupHTTPFingerprinter interface {
 	ActiveHTTPFingerprinter
 
