@@ -345,6 +345,30 @@ func TestCreateHTTPServiceFrom_BaseProtocol(t *testing.T) {
 	}
 }
 
+// Guards the ProtoNodeInspector arm of Service.Metadata(): without it the
+// payload decodes as ServiceUnknown and the protocol version and CPEs are lost.
+func TestService_Metadata_NodeInspector(t *testing.T) {
+	const cpe = "cpe:2.3:a:nodejs:node.js:24.24.0:*:*:*:*:*:*:*"
+	target := Target{Address: netip.MustParseAddrPort("10.0.0.1:9229")}
+	payload := ServiceNodeInspector{ProtocolVersion: "1.1", CPEs: []string{cpe}}
+
+	svc := CreateHTTPServiceFrom(target, payload, false, "24.24.0", TCP)
+
+	got, ok := svc.Metadata().(ServiceNodeInspector)
+	if !ok {
+		t.Fatalf("Metadata() = %T, want ServiceNodeInspector", svc.Metadata())
+	}
+	if got.ProtocolVersion != "1.1" {
+		t.Errorf("ProtocolVersion = %q, want %q", got.ProtocolVersion, "1.1")
+	}
+	if len(got.CPEs) != 1 || got.CPEs[0] != cpe {
+		t.Errorf("CPEs = %v, want [%s]", got.CPEs, cpe)
+	}
+	if got.Type() != ProtoNodeInspector {
+		t.Errorf("Type() = %q, want %q", got.Type(), ProtoNodeInspector)
+	}
+}
+
 func TestService_BaseProtocolOmitempty(t *testing.T) {
 	t.Run("empty base_protocol is omitted", func(t *testing.T) {
 		data, err := json.Marshal(Service{Protocol: "ftp", Transport: "tcp", Raw: json.RawMessage(`{}`)})
