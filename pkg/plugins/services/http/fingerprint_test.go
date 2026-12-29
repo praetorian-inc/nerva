@@ -16,14 +16,22 @@ package http
 
 import (
 	"bytes"
+	"crypto/tls"
+	"encoding/json"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	wappalyzer "github.com/projectdiscovery/wappalyzergo"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	"github.com/praetorian-inc/nerva/pkg/plugins"
 	"github.com/praetorian-inc/nerva/pkg/plugins/fingerprinters"
 )
 
@@ -511,4 +519,121 @@ func TestProcessFingerprintResult_EmptyTechWithMetadata(t *testing.T) {
 	assert.Nil(t, cpes)
 	assert.NotNil(t, metadata, "metadata must be accessible even with empty Technology")
 	assert.Equal(t, "-1787112514", metadata["favicon_hash"])
+}
+
+func gpustackHandler(page, schema string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = io.WriteString(w, page)
+		case r.URL.Path == "/openapi.json" && schema != "":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, schema)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"detail":"Not Found"}`)
+		}
+	})
+}
+
+func scanHTTP(t *testing.T, handler http.Handler) plugins.ServiceHTTP {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	conn, err := net.Dial("tcp", server.Listener.Addr().String())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	analyzer, err := wappalyzer.New()
+	require.NoError(t, err)
+	return runPlugin(t, &HTTPPlugin{analyzer: analyzer}, conn)
+}
+
+func scanHTTPS(t *testing.T, handler http.Handler) plugins.ServiceHTTP {
+	t.Helper()
+	server := httptest.NewTLSServer(handler)
+	t.Cleanup(server.Close)
+	conn, err := tls.Dial("tcp", server.Listener.Addr().String(), &tls.Config{InsecureSkipVerify: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	return runPlugin(t, newHTTPSPlugin(t), conn)
+}
+
+func runPlugin(t *testing.T, plugin plugins.Plugin, conn net.Conn) plugins.ServiceHTTP {
+	t.Helper()
+	target := plugins.Target{Address: netip.MustParseAddrPort(conn.RemoteAddr().String())}
+	service, err := plugin.Run(conn, 10*time.Second, target)
+	require.NoError(t, err)
+	require.NotNil(t, service)
+
+	var payload plugins.ServiceHTTP
+	require.NoError(t, json.Unmarshal(service.Raw, &payload))
+	return payload
+}
+
+func entriesNamingGPUStack(entries []string) []string {
+	var matches []string
+	for _, entry := range entries {
+		if strings.Contains(strings.ToLower(entry), "gpustack") {
+			matches = append(matches, entry)
+		}
+	}
+	return matches
+}
+
+func TestGPUStackEndToEnd(t *testing.T) {
+	const (
+		page211   = `<html data-env="production" data-version="v2.1.1"></html>`
+		page232   = `<html lang="en" data-env="production" data-version="v2.3.2"><head><title>GPUStack</title></head></html>`
+		schema211 = `{"openapi":"3.1.0","info":{"title":"GPUStack","version":"v2.1.1"},"paths":{}}`
+	)
+	tests := []struct {
+		name             string
+		scan             func(*testing.T, http.Handler) plugins.ServiceHTTP
+		page             string
+		schema           string
+		wantTechnologies []string
+		wantCPEs         []string
+		wantMethod       string
+	}{
+		{
+			name:             "2.1.1 over HTTP",
+			scan:             scanHTTP,
+			page:             page211,
+			schema:           schema211,
+			wantTechnologies: []string{"gpustack:2.1.1"},
+			wantCPEs:         []string{"cpe:2.3:a:gpustack:gpustack:2.1.1:*:*:*:*:*:*:*"},
+			wantMethod:       "openapi_spec",
+		},
+		{
+			name:             "2.1.1 over HTTPS",
+			scan:             scanHTTPS,
+			page:             page211,
+			schema:           schema211,
+			wantTechnologies: []string{"gpustack:2.1.1"},
+			wantCPEs:         []string{"cpe:2.3:a:gpustack:gpustack:2.1.1:*:*:*:*:*:*:*"},
+			wantMethod:       "openapi_spec",
+		},
+		{
+			name:             "2.3.2 with the schema disabled",
+			scan:             scanHTTP,
+			page:             page232,
+			wantTechnologies: []string{"gpustack:2.3.2"},
+			wantCPEs:         []string{"cpe:2.3:a:gpustack:gpustack:2.3.2:*:*:*:*:*:*:*"},
+			wantMethod:       "html_title",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			payload := tt.scan(t, gpustackHandler(tt.page, tt.schema))
+
+			assert.Equal(t, tt.wantTechnologies, entriesNamingGPUStack(payload.Technologies))
+			assert.Equal(t, tt.wantCPEs, entriesNamingGPUStack(payload.CPEs))
+			require.Contains(t, payload.FingerprintMetadata, "gpustack")
+			assert.Equal(t, tt.wantMethod, payload.FingerprintMetadata["gpustack"]["detection_method"])
+		})
+	}
 }
