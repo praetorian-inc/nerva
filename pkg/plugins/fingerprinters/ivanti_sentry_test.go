@@ -30,7 +30,7 @@ const (
 <html><head><title>Ivanti System Manager: Sign In</title>
 <link rel="stylesheet" href="/mics/css/login.css?10.5.1">
 <script src="/mics/js/login.js?10.5.1"></script></head>
-<body><img src="/mics/images/ivanti_sentry_logo.png">
+<body><img src="/mics/images/sentry-ivanti-logo.png">
 <form action="/mics/login" method="post"></form></body></html>`
 
 	ivantiEPMMLoginPage = `<!DOCTYPE html>
@@ -91,21 +91,18 @@ func TestIvantiSentryFingerprinter_Version(t *testing.T) {
 		assets string
 		want   string
 	}{
-		{"lowest accepted major", `<script src="a.js?9.14.0"></script>`, "9.14.0"},
-		{"highest rejected major", `<script src="a.js?8.99.9"></script>`, ""},
-		{"single quotes", `<script src='a.js?10.5.1'></script>`, "10.5.1"},
-		{"fourth component dropped", `<script src="a.js?10.7.0.20260610"></script>`, "10.7.0"},
-		{"bundled library ignored", `<script src="jquery.js?3.7.1"></script><script src="a.js?10.7.1"></script>`, "10.7.1"},
-		{"only a bundled library", `<script src="jquery.js?3.7.1"></script>`, ""},
-		{"no versioned asset", `<script src="a.js"></script>`, ""},
-		{"assets disagree", `<script src="a.js?10.5.1"></script><script src="b.js?10.7.1"></script>`, ""},
-		{"first and last agree, middle differs", `"a?10.5.1" "b?10.7.1" "c?10.5.1"`, ""},
-		{"two components", `<script src="a.js?10.5"></script>`, ""},
-		{"five components", `<script src="a.js?10.5.1.2.3"></script>`, ""},
-		{"three-digit major", `<script src="a.js?100.5.1"></script>`, ""},
-		{"date stamp", `<script src="a.js?10.20260610.1"></script>`, ""},
-		{"CPE injection", `<script src="a.js?10.5.1:*:evil"></script>`, ""},
-		{"version outside an asset suffix", `<p title="10.5.1"></p>`, ""},
+		{"double quotes", `<link href="/mics/css/login.css?9.14.0">`, "9.14.0"},
+		{"single quotes", `<link href='css/login.css?10.5.1'>`, "10.5.1"},
+		{"fourth component dropped", `<link href="css/login.css?10.7.0.20260610">`, "10.7.0"},
+		{"other assets ignored", `<script src="highlight.js?11.9.0"></script><link href="css/login.css?10.5.1">`, "10.5.1"},
+		{"only another asset", `<script src="highlight.js?11.9.0"></script>`, ""},
+		{"no cache-buster", `<link href="css/login.css">`, ""},
+		{"two components", `<link href="css/login.css?10.5">`, ""},
+		{"five components", `<link href="css/login.css?10.5.1.2.3">`, ""},
+		{"long major", `<link href="css/login.css?2026.5.1">`, ""},
+		{"date stamp", `<link href="css/login.css?10.20260610.1">`, ""},
+		{"CPE injection", `<link href="css/login.css?10.5.1:*:evil">`, ""},
+		{"similar file name", `<link href="css/loginXcss?10.5.1">`, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -129,12 +126,13 @@ func TestIvantiSentryFingerprinter_Rejects(t *testing.T) {
 		body string
 	}{
 		{"EPMM", ivantiEPMMLoginPage},
+		{"EPMM with a single-quoted class", "<title>Ivanti System Manager</title><div class='product-version'>12.5.0.0</div>Sentry"},
 		{"EPMM with an unquoted class", "<title>Ivanti System Manager</title><div class=product-version>12.5.0.0</div>Sentry"},
 		{"EPMM with a banner naming Sentry", strings.Replace(ivantiEPMMLoginPage, "<p>", "<p>Sentry admins: use port 9443. ", 1)},
 		{"console name without product", strings.ReplaceAll(ivantiSentryLoginPage, "sentry", "")},
 		{"product without console name", `<title>Sign in</title><script src="https://browser.sentry-cdn.com/7.1.1/bundle.js"></script>`},
-		{"Connect Secure", `<title>Ivanti Connect Secure</title><link href="/dana-na/css/ds.css">`},
-		{"Tomcat 200 echoing the path", `<title>Apache Tomcat</title>/mics/login.jsp`},
+		{"Connect Secure", `<title>Ivanti Connect Secure</title><link href="/dana-na/css/ds.css"> Sentry`},
+		{"Tomcat 200 echoing the path", `<title>Apache Tomcat</title>/mics/login.jsp Sentry`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -143,9 +141,12 @@ func TestIvantiSentryFingerprinter_Rejects(t *testing.T) {
 	}
 }
 
-// A stylesheet rule is not the element EPMM renders its release in.
-func TestIvantiSentryFingerprinter_EPMMMarkerIsAnElement(t *testing.T) {
-	assert.NotNil(t, fingerprintIvantiSentry(t, ivantiSentryLoginPage+"<style>.product-version{color:red}</style>"))
+func TestIvantiSentryFingerprinter_SentryDespiteVersionMarkup(t *testing.T) {
+	assert.NotNil(t, fingerprintIvantiSentry(t, ivantiSentryLoginPage+`<div class="product-version">10.5.1</div>`),
+		"the Sentry logo outranks EPMM's marker")
+
+	noLogo := `<title>Ivanti System Manager</title> Sentry <style>.product-version{color:red}</style>`
+	assert.NotNil(t, fingerprintIvantiSentry(t, noLogo), "a stylesheet rule is not EPMM's element")
 }
 
 func TestIvantiSentryFingerprinter_ResponseGate(t *testing.T) {

@@ -18,27 +18,26 @@ Package fingerprinters provides HTTP fingerprinting for Ivanti Sentry.
 # Detection Strategy
 
 Ivanti Sentry (formerly MobileIron Sentry) serves its management portal, MICS, on
-port 8443. The unauthenticated login page at /mics/login.jsp carries the console
-name "Ivanti System Manager" ("MobileIron System Manager" before the rebrand) and
-the product name "Sentry". Both are required.
+port 8443. Ivanti EPMM (formerly MobileIron Core) serves the same login page path,
+/mics/login.jsp, with the same console name, "Ivanti System Manager", so the
+console name alone does not identify Sentry.
 
-Ivanti EPMM (formerly MobileIron Core) serves the same path with the same console
-name, so the console name alone does not identify Sentry. Public templates read
-EPMM's release from a "product-version" element on that page; a page with that
-element is never reported as Sentry, even if a login banner on it mentions Sentry.
+With the console name, the Sentry logo file is conclusive. Without the logo, the
+page must mention Sentry and must not contain the "product-version" element that
+public templates read EPMM's release from.
 
 # Version Extraction
 
-Public templates read the release from a cache-buster on the page's asset URLs,
-for example "?10.5.1". Bundled libraries can carry one too, so only majors from 9
-up count (NVD's Sentry list starts at 9.14.0), and all of those must agree. A
+The release is the cache-buster on the login stylesheet, "css/login.css?10.5.1".
+Other assets are ignored because bundled libraries carry versions of their own. A
 fourth component is dropped because NVD lists Sentry releases with three.
 
 # What We Do NOT Detect
 
-  - Sentry's ActiveSync and AppTunnel gateway ports, which do not serve MICS.
   - Pages that name the console but not the product, which may be EPMM. Older
     MobileIron-branded Sentry pages may be among them.
+
+The markers come from public detection templates, not from a captured page.
 
 # Active Probe Safety
 
@@ -56,6 +55,7 @@ the second, so both are emitted.
 package fingerprinters
 
 import (
+	"bytes"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -63,12 +63,12 @@ import (
 )
 
 var (
-	micsConsoleRegex = regexp.MustCompile(`\b(?:Ivanti|MobileIron) System Manager\b`)
+	micsConsoleRegex = regexp.MustCompile(`(?:Ivanti|MobileIron) System Manager`)
 	micsSentryRegex  = regexp.MustCompile(`(?i)sentry`)
-	micsEPMMRegex    = regexp.MustCompile(`(?i)\bclass\s*=\s*["']?[^"'>]*\bproduct-version\b`)
+	micsEPMMRegex    = regexp.MustCompile(`class=["']?[^"'>]*\bproduct-version`)
 
-	// micsAssetVersionRegex captures only digits and dots, so a match is safe in a CPE.
-	micsAssetVersionRegex = regexp.MustCompile(`\?((?:9|[1-9]\d)(?:\.\d{1,3}){2})(?:\.\d+)?["']`)
+	// micsVersionRegex captures only digits and dots, so a match is safe in a CPE.
+	micsVersionRegex = regexp.MustCompile(`css/login\.css\?(\d{1,3}(?:\.\d{1,3}){2})(?:\.\d+)?["']`)
 )
 
 // IvantiSentryFingerprinter detects the Ivanti Sentry management portal (MICS).
@@ -91,10 +91,7 @@ func (f *IvantiSentryFingerprinter) Match(resp *http.Response) bool {
 }
 
 func (f *IvantiSentryFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
-	if !f.Match(resp) ||
-		!micsConsoleRegex.Match(body) ||
-		!micsSentryRegex.Match(body) ||
-		micsEPMMRegex.Match(body) {
+	if !f.Match(resp) || !micsConsoleRegex.Match(body) || !isIvantiSentry(body) {
 		return nil, nil
 	}
 
@@ -103,8 +100,9 @@ func (f *IvantiSentryFingerprinter) Fingerprint(resp *http.Response, body []byte
 		"product":              "Sentry",
 		"management_interface": true,
 	}
-	version := extractIvantiSentryVersion(body)
-	if version != "" {
+	version := ""
+	if m := micsVersionRegex.FindSubmatch(body); m != nil {
+		version = string(m[1])
 		metadata["version_source"] = "asset_cache_buster"
 	}
 
@@ -116,23 +114,10 @@ func (f *IvantiSentryFingerprinter) Fingerprint(resp *http.Response, body []byte
 	}, nil
 }
 
-// extractIvantiSentryVersion returns the release shared by every asset URL that
-// carries one, or "" when there is none or they disagree. It walks the body rather
-// than collecting all matches, so a hostile page cannot grow the memory held.
-func extractIvantiSentryVersion(body []byte) string {
-	version := ""
-	for {
-		loc := micsAssetVersionRegex.FindSubmatchIndex(body)
-		if loc == nil {
-			return version
-		}
-		found := string(body[loc[2]:loc[3]])
-		if version != "" && found != version {
-			return ""
-		}
-		version = found
-		body = body[loc[1]:]
-	}
+// isIvantiSentry tells Sentry from EPMM on a page that carries the console name.
+func isIvantiSentry(body []byte) bool {
+	return bytes.Contains(body, []byte("sentry-ivanti-logo")) ||
+		micsSentryRegex.Match(body) && !micsEPMMRegex.Match(body)
 }
 
 func buildIvantiSentryCPEs(version string) []string {

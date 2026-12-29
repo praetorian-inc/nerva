@@ -523,7 +523,7 @@ func TestFingerprint_IvantiSentryProbe(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html;charset=UTF-8")
-		_, _ = io.WriteString(w, `<title>Ivanti System Manager: Sign In</title><img src="sentry.png?10.5.1">`)
+		_, _ = io.WriteString(w, `<title>Ivanti System Manager: Sign In</title><link href="css/login.css?10.5.1"><img src="sentry-ivanti-logo.png">`)
 	}))
 	defer server.Close()
 
