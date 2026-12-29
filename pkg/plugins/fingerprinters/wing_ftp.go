@@ -17,6 +17,7 @@ package fingerprinters
 import (
 	"net/http"
 	"regexp"
+	"strings"
 )
 
 var (
@@ -37,7 +38,15 @@ func (f *WingFTPFingerprinter) Name() string {
 }
 
 func (f *WingFTPFingerprinter) Match(resp *http.Response) bool {
-	return resp.StatusCode >= 200 && resp.StatusCode < 500
+	if resp.StatusCode < 200 || resp.StatusCode >= 500 {
+		return false
+	}
+	if wingFTPServerRegex.MatchString(resp.Header.Get("Server")) {
+		return true
+	}
+	// Title detection only applies to HTML (or undeclared) content.
+	ct := resp.Header.Get("Content-Type")
+	return ct == "" || strings.Contains(strings.ToLower(ct), "html")
 }
 
 func (f *WingFTPFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {

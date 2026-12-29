@@ -37,6 +37,32 @@ func TestWingFTPFingerprinter_Match(t *testing.T) {
 		resp := wingFTPResponse(statusCode, "Wing FTP Server(UNREGISTERED)")
 		assert.Equal(t, want, (&WingFTPFingerprinter{}).Match(resp), "status %d", statusCode)
 	}
+
+	tests := []struct {
+		name         string
+		statusCode   int
+		serverHeader string
+		contentType  string
+		want         bool
+	}{
+		{"HTML", 200, "", "text/html; charset=utf-8", true},
+		{"uppercase HTML", 200, "", "TEXT/HTML", true},
+		{"empty Content-Type", 200, "", "", true},
+		{"JSON without Wing header", 200, "", "application/json", false},
+		{"image without Wing header", 200, "", "image/png", false},
+		{"JSON with Wing header", 200, "Wing FTP Server(UNREGISTERED)", "application/json", true},
+		{"HTML server error", 500, "", "text/html", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := wingFTPResponse(tt.statusCode, tt.serverHeader)
+			if tt.contentType != "" {
+				resp.Header.Set("Content-Type", tt.contentType)
+			}
+			assert.Equal(t, tt.want, (&WingFTPFingerprinter{}).Match(resp))
+		})
+	}
 }
 
 func TestWingFTPFingerprinter_Fingerprint_Valid(t *testing.T) {
