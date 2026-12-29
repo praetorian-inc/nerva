@@ -30,7 +30,7 @@ func (f *KestraFingerprinter) Fingerprint(resp *http.Response, body []byte) (*Fi
 	if err := json.Unmarshal(body, &data); err != nil {
 		return nil, nil
 	}
-	if _, ok := data["version"]; !ok {
+	if _, ok := data["version"].(string); !ok {
 		return nil, nil
 	}
 	if !hasKestraSpecificKey(data) {
@@ -61,7 +61,7 @@ func (f *KestraFingerprinter) Fingerprint(resp *http.Response, body []byte) (*Fi
 
 func hasKestraSpecificKey(data map[string]any) bool {
 	for _, k := range []string{"isTaskRunEnabled", "isMultitenancyEnabled", "isTemplateEnabled", "isAnonymousEnabled"} {
-		if v, ok := data[k]; ok && v != nil {
+		if _, ok := data[k].(bool); ok {
 			return true
 		}
 	}

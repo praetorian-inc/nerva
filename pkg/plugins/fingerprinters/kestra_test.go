@@ -24,6 +24,8 @@ func TestKestraFingerprinter_Fingerprint(t *testing.T) {
 		{"non-JSON", `<html><body>Not JSON</body></html>`, true, "", ""},
 		{"no version key", `{"isTaskRunEnabled":true}`, true, "", ""},
 		{"null kestra keys", `{"version":"1.0.0","isTaskRunEnabled":null}`, true, "", ""},
+		{"non-string version", `{"version":{},"isAnonymousEnabled":true}`, true, "", ""},
+		{"string-typed kestra key", `{"version":"1.0.0","isAnonymousEnabled":"false"}`, true, "", ""},
 		{"generic edition JSON", `{"version":"2.0.0","edition":"Community","name":"nextcloud"}`, true, "", ""},
 	}
 	fp := &KestraFingerprinter{}
@@ -54,9 +56,14 @@ func TestKestraFingerprinter_Fingerprint(t *testing.T) {
 
 func TestKestraFingerprinter_Fingerprint_OversizedBody(t *testing.T) {
 	resp := &http.Response{StatusCode: 200, Header: http.Header{}}
+	payload := `{"version":"1.0.0","isTaskRunEnabled":true, "pad":"`
 	body := make([]byte, 3*1024*1024)
-	copy(body, []byte(`{"version":"1.0.0","isTaskRunEnabled":true}`))
+	copy(body, []byte(payload))
+	for i := len(payload); i < len(body)-2; i++ {
+		body[i] = ' '
+	}
+	copy(body[len(body)-2:], []byte(`"}`))
 	result, err := (&KestraFingerprinter{}).Fingerprint(resp, body)
 	require.NoError(t, err)
-	assert.Nil(t, result)
+	assert.Nil(t, result, "body cap should reject before JSON parse")
 }
