@@ -190,6 +190,33 @@ func TestGeoServerWebFingerprinter_Fingerprint_NotGeoServer(t *testing.T) {
 	}
 }
 
+func TestGeoServerWebFingerprinter_Fingerprint_FallbackVersionRegex(t *testing.T) {
+	body := `<!DOCTYPE html>
+<html>
+<head><title>GeoServer: Welcome</title></head>
+<body>
+<div wicket:id="header">
+<span>GeoServer 2.25.0</span>
+</div>
+</body>
+</html>`
+
+	fp := &GeoServerWebFingerprinter{}
+	resp := &http.Response{StatusCode: 200, Header: make(http.Header)}
+	resp.Header.Set("Content-Type", "text/html")
+
+	result, err := fp.Fingerprint(resp, []byte(body))
+	if err != nil {
+		t.Fatalf("Fingerprint() error = %v", err)
+	}
+	if result == nil {
+		t.Fatal("Fingerprint() returned nil, want result")
+	}
+	if result.Version != "2.25.0" {
+		t.Errorf("Version = %q, want %q (fallback regex path)", result.Version, "2.25.0")
+	}
+}
+
 func TestGeoServerOWSFingerprinter_Name(t *testing.T) {
 	fp := &GeoServerOWSFingerprinter{}
 	if got := fp.Name(); got != "geoserver_ows" {
@@ -249,7 +276,7 @@ func TestGeoServerOWSFingerprinter_Fingerprint_WMS(t *testing.T) {
   <Service>
     <Name>OGC:WMS</Name>
     <Title>GeoServer Web Map Service</Title>
-    <Abstract>A compliant implementation of WMS by GeoServer 2.23.1</Abstract>
+    <Abstract>A compliant implementation of WMS plus GeoServer 2.23.1</Abstract>
   </Service>
 </WMT_MS_Capabilities>`
 
@@ -317,6 +344,10 @@ func TestGeoServerOWSFingerprinter_Fingerprint_NotGeoServer(t *testing.T) {
 		{
 			"Non-WMS XML",
 			`<?xml version="1.0"?><root>GeoServer mentioned but not a WMS capabilities doc</root>`,
+		},
+		{
+			"GeoServer in operator metadata only",
+			`<?xml version="1.0"?><WMS_Capabilities><Service><Title>Our Corporate WMS</Title><Abstract>Migrated from GeoServer 2.23.1</Abstract></Service></WMS_Capabilities>`,
 		},
 		{
 			"Empty",

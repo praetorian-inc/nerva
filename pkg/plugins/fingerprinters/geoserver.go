@@ -37,6 +37,11 @@ var geoserverVersionRegex = regexp.MustCompile(`GeoServer\s+(\d+\.\d+(?:\.\d+)?)
 
 var geoserverCPEVersionRegex = regexp.MustCompile(`^\d+\.\d+(?:\.\d+)?$`)
 
+// Requires "GeoServer" inside a WMS <Title> element. The <Abstract> is
+// operator-controlled and may mention GeoServer without the server
+// actually being GeoServer.
+var geoserverOWSServiceRegex = regexp.MustCompile(`(?i)<Title>[^<]*GeoServer[^<]*</Title>`)
+
 func init() {
 	Register(&GeoServerWebFingerprinter{})
 	Register(&GeoServerOWSFingerprinter{})
@@ -153,11 +158,14 @@ func (f *GeoServerOWSFingerprinter) Fingerprint(resp *http.Response, body []byte
 	}
 
 	bodyStr := string(body)
-	if !strings.Contains(bodyStr, "GeoServer") {
+
+	if !strings.Contains(bodyStr, "WMS_Capabilities") && !strings.Contains(bodyStr, "WMT_MS_Capabilities") {
 		return nil, nil
 	}
 
-	if !strings.Contains(bodyStr, "WMS_Capabilities") && !strings.Contains(bodyStr, "WMT_MS_Capabilities") {
+	// Require "GeoServer" inside a <Title> or <Abstract> element to avoid
+	// false positives from operator metadata that merely mentions GeoServer.
+	if !geoserverOWSServiceRegex.MatchString(bodyStr) {
 		return nil, nil
 	}
 
