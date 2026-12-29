@@ -21,10 +21,10 @@ func init() {
 
 var axisTitle = regexp.MustCompile(`(?i)<title[^>]*>[^<]*(?:Axis\s*2|Available\s+[Ss]ervices|List\s+[Ss]ervices)[^<]*</title>`)
 var axisBodyMarker = regexp.MustCompile(`(?i)(?:axis2[/-]web|org\.apache\.axis2|axis2-admin)`)
-var axisVersionRegex = regexp.MustCompile(`(?i)(?:Apache[- ])?Axis2?[/\s]+(?:version[:\s]*)?(\d+\.\d+(?:\.\d+)*)`)
+var axisVersionRegex = regexp.MustCompile(`(?i)(?:Apache[- ])?Axis2[/\s]+(?:version[:\s]*)?(\d+\.\d+(?:\.\d+)*)`)
 
 func (f *ApacheAxisFingerprinter) Name() string {
-	return "apache-axis"
+	return "apache-axis2"
 }
 
 func (f *ApacheAxisFingerprinter) ProbeEndpoint() string {

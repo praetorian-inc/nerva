@@ -85,6 +85,16 @@ func TestApacheAxisFingerprinter_Fingerprint_SOAPWithoutAxis(t *testing.T) {
 	assert.Nil(t, result, "Generic SOAP without Axis markers should not match")
 }
 
+func TestApacheAxisFingerprinter_Fingerprint_Axis1VersionNotExtracted(t *testing.T) {
+	resp := &http.Response{StatusCode: 200, Header: http.Header{}}
+	body := []byte(`<html><head><title>Axis 2 - Home</title></head><body>Powered by Axis 1.4</body></html>`)
+	result, err := (&ApacheAxisFingerprinter{}).Fingerprint(resp, body)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.Empty(t, result.Version, "Axis 1.x version string should not be extracted for Axis2 CPE")
+	assert.Empty(t, result.CPEs, "Axis 1.x version should not emit Axis2 CPE")
+}
+
 func TestApacheAxisFingerprinter_Fingerprint_404(t *testing.T) {
 	resp := &http.Response{StatusCode: 404, Header: http.Header{}}
 	body := []byte(`<html><body>Not Found</body></html>`)
