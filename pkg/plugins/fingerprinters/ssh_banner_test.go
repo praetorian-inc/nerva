@@ -147,7 +147,9 @@ func TestFingerprintSSHProductBanner(t *testing.T) {
 		{"erlang_single_number", "SSH-2.0-Erlang/5"},
 		{"erlang_trailing_dot", "SSH-2.0-Erlang/5.2."},
 		{"erlang_cpe_injection", "SSH-2.0-Erlang/5.2.9:*"},
-		{"erlang_with_comment", "SSH-2.0-Erlang/5.2.9 x"},
+		{"erlang_cpe_injection_before_comment", "SSH-2.0-Erlang/5.2.9:* x"},
+		{"erlang_control_character_in_comment", "SSH-2.0-Erlang/5.2.9 a\x1bb"},
+		{"erlang_unversioned_with_trailing_text", "SSH-2.0-Erlang x"},
 		{"erlang_with_suffix", "SSH-2.0-ErlangX"},
 		{"erlang_name_later_in_line", "SSH-2.0-Foo Erlang/5.2.9"},
 	}
@@ -174,6 +176,7 @@ func TestFingerprintSSHProductBannerErlang(t *testing.T) {
 		{"four_part_version", "SSH-2.0-Erlang/4.11.1.7", "4.11.1.7", []string{anyOTPRelease, `cpe:2.3:a:erlang:erlang\/ssh:4.11.1.7:*:*:*:*:*:*:*`}, "2.0"},
 		{"two_part_version", "SSH-2.0-Erlang/6.0", "6.0", []string{anyOTPRelease, `cpe:2.3:a:erlang:erlang\/ssh:6.0:*:*:*:*:*:*:*`}, "2.0"},
 		{"lowercase", "SSH-2.0-erlang/5.2.9", "5.2.9", []string{anyOTPRelease, `cpe:2.3:a:erlang:erlang\/ssh:5.2.9:*:*:*:*:*:*:*`}, "2.0"},
+		{"with_comment", "SSH-2.0-Erlang/5.2.9 site-a:*", "5.2.9", []string{anyOTPRelease, `cpe:2.3:a:erlang:erlang\/ssh:5.2.9:*:*:*:*:*:*:*`}, "2.0"},
 		{"unversioned", "SSH-2.0-Erlang", "", []string{anyOTPRelease}, "2.0"},
 		{"unversioned_compat_protocol", "SSH-1.99-Erlang", "", []string{anyOTPRelease}, "1.99"},
 	}

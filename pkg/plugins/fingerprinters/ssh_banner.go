@@ -30,7 +30,7 @@ var (
 		`^SSH-(2\.0|1\.99)-(?i:openssh)_([0-9]+(?:\.[0-9]+)+)(?:(?i:p)([0-9]+))?(?:[ -]|$)`,
 	)
 	erlangSSHBannerRegex = regexp.MustCompile(
-		sshBannerPrefix + `(?i:erlang)(?:/(` + sshDottedVersion + `))?$`,
+		sshBannerPrefix + `(?i:erlang)(?:/(` + sshDottedVersion + `)(?: [ -~]+)?)?$`,
 	)
 )
 
