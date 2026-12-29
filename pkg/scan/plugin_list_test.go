@@ -12,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/praetorian-inc/nerva/pkg/plugins"
 )
 
 // TestAllServicePluginsRegistered guards against a recurring bug: a service
@@ -65,6 +67,20 @@ func TestAllServicePluginsRegistered(t *testing.T) {
 	if walkErr != nil {
 		t.Fatalf("walk %s: %v", servicesDir, walkErr)
 	}
+}
+
+// The fast lane runs claimants of a port in Priority() order and stops at the
+// first detection, so a second claimant of 9229 with a lower priority could
+// silently displace nodeinspector.
+func TestNodeInspectorIsSoleTCPClaimantOfPort9229(t *testing.T) {
+	var claimants []string
+	for _, plugin := range plugins.Plugins[plugins.TCP] {
+		if plugin.PortPriority(9229) {
+			claimants = append(claimants, plugin.Name())
+		}
+	}
+
+	assert.Equal(t, []string{plugins.ProtoNodeInspector}, claimants)
 }
 
 func TestCommentedImportPathNotCounted(t *testing.T) {
