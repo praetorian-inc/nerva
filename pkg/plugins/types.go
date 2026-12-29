@@ -217,6 +217,7 @@ const (
 	ProtoNRPE              = "nrpe"
 	ProtoNetbios           = "netbios"
 	ProtoNFS               = "nfs"
+	ProtoNodeInspector     = "node-inspector"
 	ProtoNTP               = "ntp"
 	ProtoOMRONFINS         = "omron-fins"
 	ProtoOPCUA             = "opcua"
@@ -1021,6 +1022,10 @@ func (e Service) Metadata() Metadata {
 		return p
 	case ProtoNFS:
 		var p ServiceNFS
+		_ = json.Unmarshal(e.Raw, &p)
+		return p
+	case ProtoNodeInspector:
+		var p ServiceNodeInspector
 		_ = json.Unmarshal(e.Raw, &p)
 		return p
 	case ProtoPFCP:
@@ -2281,6 +2286,13 @@ type ServiceNeo4j struct {
 }
 
 func (e ServiceNeo4j) Type() string { return ProtoNeo4j }
+
+type ServiceNodeInspector struct {
+	ProtocolVersion string   `json:"protocol_version,omitempty"` // Inspector wire protocol revision (e.g. "1.1")
+	CPEs            []string `json:"cpes,omitempty"`             // Common Platform Enumeration identifiers
+}
+
+func (e ServiceNodeInspector) Type() string { return ProtoNodeInspector }
 
 type ServiceNRPE struct {
 	CommandArgsEnabled *bool    `json:"command_args_enabled,omitempty"`
