@@ -1,0 +1,4 @@
+{ "code": 400,
+  "message": "Unknown command",
+  "status": "fail"
+}

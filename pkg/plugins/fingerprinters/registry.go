@@ -84,14 +84,16 @@ type DeepHTTPFingerprinter interface {
 	DeepProbe(client *http.Client, baseURL, host string) []plugins.SecurityFinding
 }
 
-// FollowupHTTPFingerprinter extends ActiveHTTPFingerprinter with one more
-// exchange that cannot run on the shared probe connection (e.g., a WebSocket
-// upgrade). Followup is called by the HTTP service layer during standard
-// detection, only after Fingerprint has returned a result. It is never called for
-// fingerprinters that use the root page, so ProbeEndpoint must return a path
-// other than "" or "/".
+// FollowupHTTPFingerprinter extends HTTPFingerprinter with one more exchange that
+// cannot run on the shared probe connection (e.g., a WebSocket upgrade) or cannot
+// wait for the active probes. Followup is called by the HTTP service layer during
+// standard detection, only after Fingerprint has returned a result, whether that
+// result came from the root page or from a ProbeEndpoint.
+//
+// A result with an empty Technology is a candidate: the HTTP service layer
+// discards it unless Followup completes it by setting Technology.
 type FollowupHTTPFingerprinter interface {
-	ActiveHTTPFingerprinter
+	HTTPFingerprinter
 
 	// Followup may update result in place, for example to add a version. It must
 	// leave result unchanged on failure. client opens a new connection to the
@@ -126,6 +128,8 @@ func GetFingerprinters() []HTTPFingerprinter {
 // RunFingerprinters executes all matching passive fingerprinters and returns results.
 // Active fingerprinters with a dedicated probe endpoint (not "/" or "") are skipped
 // here and run separately in the active phase against their specific endpoint response.
+// It does not call Followup, so the results can include candidates (see
+// FollowupHTTPFingerprinter).
 func RunFingerprinters(resp *http.Response, body []byte) []*FingerprintResult {
 	var results []*FingerprintResult
 	for _, fp := range httpFingerprinters {
