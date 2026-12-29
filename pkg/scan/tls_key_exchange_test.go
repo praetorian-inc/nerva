@@ -224,16 +224,17 @@ func TestSimpleScanTarget_ResetThenAlertReachesMisconfigFallback(t *testing.T) {
 	}
 }
 
-func TestDialTLS_ClassicalRetryThroughProxy(t *testing.T) {
-	backend := startUnclaimedTCPServer(t, serveTLSHandshake(splitByHello(t, resetHello, acceptHello)))
+func startFixtureConnectProxy(t *testing.T, authority, upstreamAddr string) (string, *atomic.Int64) {
+	t.Helper()
 	var connects atomic.Int64
 	proxy := startUnclaimedTCPServer(t, func(c net.Conn) {
 		defer c.Close()
 		br := bufio.NewReader(c)
-		if req, err := http.ReadRequest(br); err != nil || req.Method != http.MethodConnect {
+		req, err := http.ReadRequest(br)
+		if err != nil || req.Method != http.MethodConnect || req.Host != authority {
 			return
 		}
-		upstream, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(backend))))
+		upstream, err := net.Dial("tcp", upstreamAddr)
 		if err != nil {
 			return
 		}
@@ -243,8 +244,15 @@ func TestDialTLS_ClassicalRetryThroughProxy(t *testing.T) {
 		go func() { _, _ = io.Copy(upstream, br) }()
 		_, _ = io.Copy(c, upstream)
 	})
-	config := &Config{DefaultTimeout: 2 * time.Second, Proxy: "http://127.0.0.1:" + strconv.Itoa(int(proxy))}
+	return "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(int(proxy))), &connects
+}
+
+func TestDialTLS_ClassicalRetryThroughProxy(t *testing.T) {
+	backend := startUnclaimedTCPServer(t, serveTLSHandshake(splitByHello(t, resetHello, acceptHello)))
 	unreachable := plugins.Target{Address: netip.AddrPortFrom(netip.MustParseAddr("192.0.2.1"), backend)}
+	upstreamAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(backend)))
+	proxy, connects := startFixtureConnectProxy(t, unreachable.Address.String(), upstreamAddr)
+	config := &Config{DefaultTimeout: 2 * time.Second, Proxy: proxy}
 
 	conn, err := config.DialTLS(unreachable)
 	if err != nil {
