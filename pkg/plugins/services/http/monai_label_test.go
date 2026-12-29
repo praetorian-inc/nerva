@@ -65,6 +65,7 @@ func onlyContaining(values []string, substring string) []string {
 func TestMONAILabelEndToEnd(t *testing.T) {
 	const (
 		info        = `{"name":"MONAILabel - Radiology (0.8.5)","version":"0.8.5","models":{},"trainers":{},"strategies":{},"scoring":{},"train_stats":{},"datastore":{}}`
+		customInfo  = `{"name":"DeepEdit","version":"3.1.4","models":{},"trainers":{},"strategies":{},"scoring":{},"train_stats":{},"datastore":{}}`
 		openSpec    = `{"openapi":"3.1.0","info":{"title":"MONAILabel","version":"0.1.0"},"paths":{"/info/":{"get":{}},"/activelearning/{strategy}":{},"/infer/{model}":{},"/datastore/label":{}}}`
 		authSpec    = `{"openapi":"3.1.0","info":{"title":"MONAILabel","version":"0.1.0"},"paths":{"/info/":{"get":{"security":[{"OAuth2PasswordBearer":[]}]}},"/activelearning/{strategy}":{},"/infer/{model}":{},"/datastore/label":{}}}`
 		wildcardCPE = "cpe:2.3:a:monai:monai_label:*:*:*:*:*:*:*:*"
@@ -86,6 +87,25 @@ func TestMONAILabelEndToEnd(t *testing.T) {
 			expectedTechnologies: []string{"monai-label", "monai-label:0.8.5"},
 			expectedCPEs:         []string{"cpe:2.3:a:monai:monai_label:0.8.5:*:*:*:*:*:*:*"},
 			expectedMetadata:     map[string]any{"app_name": "MONAILabel - Radiology (0.8.5)", "app_version": "0.8.5"},
+		},
+		{
+			name: "open with custom app",
+			responses: map[string]monaiLabelStubResponse{
+				"/info/":        {http.StatusOK, customInfo},
+				"/openapi.json": {http.StatusOK, openSpec},
+			},
+			expectedTechnologies: []string{"monai-label", "monai-label"},
+			expectedCPEs:         []string{wildcardCPE},
+			expectedMetadata:     map[string]any{"app_name": "DeepEdit", "app_version": "3.1.4"},
+		},
+		{
+			name: "open with failing info",
+			responses: map[string]monaiLabelStubResponse{
+				"/info/":        {http.StatusInternalServerError, `{"detail":"Internal Server Error"}`},
+				"/openapi.json": {http.StatusOK, openSpec},
+			},
+			expectedTechnologies: []string{"monai-label"},
+			expectedCPEs:         []string{wildcardCPE},
 		},
 		{
 			name: "auth enabled",

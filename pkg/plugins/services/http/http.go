@@ -24,6 +24,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -447,6 +448,24 @@ func dropNodeJSWildcardCPE(cpes []string) []string {
 	return filtered
 }
 
+// mergeMONAILabelCPEs keeps the versioned MONAI Label CPE when there is one, and
+// a single wildcard otherwise. The /info/ and /openapi.json probes each report a
+// CPE without seeing the other's result, and only the first can know the version.
+func mergeMONAILabelCPEs(cpes []string) []string {
+	dropWildcard := slices.ContainsFunc(cpes, func(cpe string) bool {
+		return strings.HasPrefix(cpe, fingerprinters.MONAILabelCPEPrefix) && cpe != fingerprinters.MONAILabelWildcardCPE
+	})
+
+	return slices.DeleteFunc(cpes, func(cpe string) bool {
+		if cpe != fingerprinters.MONAILabelWildcardCPE {
+			return false
+		}
+		drop := dropWildcard
+		dropWildcard = true
+		return drop
+	})
+}
+
 // formatTechnologyWithVersion returns a technology string with version appended if present.
 // This matches wappalyzer's format: "tech:version" (e.g., "kubernetes:1.29.0").
 func formatTechnologyWithVersion(technology, version string) string {
@@ -741,6 +760,7 @@ func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *ht
 	}
 
 	cpes = dropNodeJSWildcardCPE(cpes)
+	cpes = mergeMONAILabelCPEs(cpes)
 
 	return technologies, cpes, fingerprintMetadata, fingerprintedTechs, fpFindings, title, data, nil
 }

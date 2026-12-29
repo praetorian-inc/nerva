@@ -22,7 +22,12 @@ import (
 	"strings"
 )
 
-const monaiLabelTechnology = "monai-label"
+const (
+	monaiLabelTechnology = "monai-label"
+
+	MONAILabelCPEPrefix   = "cpe:2.3:a:monai:monai_label:"
+	MONAILabelWildcardCPE = MONAILabelCPEPrefix + "*:*:*:*:*:*:*:*"
+)
 
 type MONAILabelInfoFingerprinter struct{}
 
@@ -77,6 +82,8 @@ func (f *MONAILabelInfoFingerprinter) Fingerprint(resp *http.Response, body []by
 		return nil, nil
 	}
 
+	info.Name = sanitizeHTTPHeaderValue(info.Name)
+	info.Version = sanitizeHTTPHeaderValue(info.Version)
 	version := info.verifiedProductVersion()
 	return &FingerprintResult{
 		Technology: monaiLabelTechnology,
@@ -111,11 +118,15 @@ func (f *MONAILabelOpenAPIFingerprinter) Fingerprint(resp *http.Response, body [
 		return nil, nil
 	}
 
-	result := &FingerprintResult{Technology: monaiLabelTechnology}
+	result := &FingerprintResult{
+		Technology: monaiLabelTechnology,
+		CPEs:       []string{MONAILabelWildcardCPE},
+	}
+	// Both probes store metadata under the same technology key, so leave it to
+	// the /info/ probe whenever that probe can reach the endpoint.
 	if !route.reachableByInfoFingerprinter() {
-		result.CPEs = []string{buildMONAILabelCPE("")}
 		result.Metadata = map[string]any{
-			"info_path":     route.path,
+			"info_path":     sanitizeHTTPHeaderValue(route.path),
 			"auth_required": route.authRequired,
 		}
 	}
@@ -163,7 +174,7 @@ func (r monaiLabelInfoRoute) reachableByInfoFingerprinter() bool {
 
 func buildMONAILabelCPE(version string) string {
 	if version == "" {
-		version = "*"
+		return MONAILabelWildcardCPE
 	}
-	return fmt.Sprintf("cpe:2.3:a:monai:monai_label:%s:*:*:*:*:*:*:*", version)
+	return fmt.Sprintf("%s%s:*:*:*:*:*:*:*", MONAILabelCPEPrefix, version)
 }

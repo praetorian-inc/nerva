@@ -156,8 +156,8 @@ func TestMONAILabelOpenAPIDetection(t *testing.T) {
 		expectedCPEs     []string
 		expectedMetadata map[string]any
 	}{
-		{"open server defers to info probe", monaiLabelOpenSpec, nil, nil},
-		{"renamed project", strings.Replace(monaiLabelOpenSpec, `"title":"MONAILabel"`, `"title":"Hospital Annotation"`, 1), nil, nil},
+		{"open server leaves metadata to info probe", monaiLabelOpenSpec, []string{monaiLabelWildcardCPE}, nil},
+		{"renamed project", strings.Replace(monaiLabelOpenSpec, `"title":"MONAILabel"`, `"title":"Hospital Annotation"`, 1), []string{monaiLabelWildcardCPE}, nil},
 		{"auth enabled", monaiLabelSpecWithAuth(), []string{monaiLabelWildcardCPE}, map[string]any{"info_path": "/info/", "auth_required": true}},
 		{"prefixed", monaiLabelSpecWithPrefix("/api/v1"), []string{monaiLabelWildcardCPE}, map[string]any{"info_path": "/api/v1/info/", "auth_required": false}},
 	}
@@ -173,6 +173,30 @@ func TestMONAILabelOpenAPIDetection(t *testing.T) {
 			}, result)
 		})
 	}
+}
+
+func TestMONAILabelMetadataIsSanitized(t *testing.T) {
+	hostile := `\u001b[31m\u202e` + strings.Repeat("a", 300)
+
+	info, err := (&MONAILabelInfoFingerprinter{}).Fingerprint(nil, []byte(monaiLabelInfoWithIdentity(hostile, hostile)))
+	require.NoError(t, err)
+	require.NotNil(t, info)
+	bounded := "[31m" + strings.Repeat("a", 252)
+	assert.Equal(t, map[string]any{"app_name": bounded, "app_version": bounded}, info.Metadata)
+
+	spec, err := (&MONAILabelOpenAPIFingerprinter{}).Fingerprint(nil, []byte(monaiLabelSpecWithPrefix("/"+hostile)))
+	require.NoError(t, err)
+	require.NotNil(t, spec)
+	assert.Equal(t, "/[31m"+strings.Repeat("a", 251), spec.Metadata["info_path"])
+}
+
+func TestMONAILabelInfoIgnoresOversizedVersion(t *testing.T) {
+	version := "0.8." + strings.Repeat("5", 300)
+	result, err := (&MONAILabelInfoFingerprinter{}).Fingerprint(nil, []byte(monaiLabelInfoWithIdentity("MONAILabel - Radiology ("+version+")", version)))
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.Empty(t, result.Version)
+	assert.Equal(t, []string{monaiLabelWildcardCPE}, result.CPEs)
 }
 
 func TestMONAILabelOpenAPIRejectsUnrelatedSpecs(t *testing.T) {
