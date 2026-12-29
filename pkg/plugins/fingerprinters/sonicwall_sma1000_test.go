@@ -1,3 +1,17 @@
+// Copyright 2026 Praetorian Security, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
 package fingerprinters
 
 import (
@@ -31,6 +45,7 @@ func TestSonicWallSMA1000_Detection(t *testing.T) {
 		{"cookie on a redirect", 302, map[string]string{"Set-Cookie": "EXTRAWEB_REFERER=%2F; path=/; secure", "Location": "/workplace/"}, "", "extraweb-cookie"},
 		{"portal asset path without content type", 200, nil, `<img src="/__extraweb__/logo.gif" alt="SONICWALL">`, "extraweb-asset"},
 		{"management console title", 200, map[string]string{"Content-Type": "text/html"}, `<title>SonicWall Appliance Management Console</title>`, "amc-title"},
+		{"management console login title without branding", 200, map[string]string{"Content-Type": "text/html"}, `<title>Appliance Management Console Login</title>`, "amc-title"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -96,6 +111,7 @@ func TestSonicWallSMA1000_Negative(t *testing.T) {
 		{"SMA token without a digit", 200, withServer("SMA/beta"), ""},
 		{"asset path without branding", 200, html, `<script src="/__extraweb__/login.js"></script>`},
 		{"management console without branding", 200, html, `<title>Appliance Management Console</title>`},
+		{"unbranded title containing the login phrase", 200, html, `<title>Acme Appliance Management Console Login Help</title>`},
 		{"management console outside the title", 200, html, `<title>News</title>SonicWall Appliance Management Console`},
 		{"article about WorkPlace", 200, html, `<title>Using SonicWall WorkPlace</title>SonicWall SMA 1000 WorkPlace portal`},
 		{"nginx", 200, withServer("nginx"), `<title>Welcome to nginx!</title>`},

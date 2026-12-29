@@ -1,3 +1,17 @@
+// Copyright 2026 Praetorian Security, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
 package fingerprinters
 
 import (
@@ -14,7 +28,9 @@ var (
 	sma1000ServerPattern   = regexp.MustCompile(`(?i)^SMA/([0-9]\S*)`)
 	sma1000BrandPattern    = regexp.MustCompile(`(?i)sonicwall`)
 	sma1000AMCTitlePattern = regexp.MustCompile(`(?i)<title[^>]{0,200}>[^<]{0,200}Appliance Management Console[^<]{0,200}</title>`)
-	sma1000AssetPath       = []byte("/__extraweb__/")
+	// runZero's SMA1000 signature matches this exact title alone, so it needs no SonicWall branding.
+	sma1000AMCLoginTitlePattern = regexp.MustCompile(`(?i)<title[^>]{0,200}>\s{0,200}Appliance Management Console Login\s{0,200}</title>`)
+	sma1000AssetPath            = []byte("/__extraweb__/")
 )
 
 type SonicWallSMA1000Fingerprinter struct{}
@@ -88,6 +104,9 @@ func sma1000BodyEvidence(body []byte) string {
 		return ""
 	}
 	if !sma1000BrandPattern.Match(body) {
+		if sma1000AMCLoginTitlePattern.Match(body) {
+			return "amc-title"
+		}
 		return ""
 	}
 	if hasAsset {
