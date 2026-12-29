@@ -107,6 +107,8 @@ func TestBigIPAPMFingerprinter_Detects(t *testing.T) {
 		{name: "absolute redirect to same host", resp: bigIPAPMResponse(302, "https://vpn.example.com/my.policy"), wantMarkers: []string{"redirect:my.policy"}},
 		{name: "absolute redirect ignores port and case", resp: onHost("vpn.example.com:8080", bigIPAPMResponse(302, "https://VPN.Example.com:443/my.policy")), wantMarkers: []string{"redirect:my.policy"}},
 		{name: "absolute redirect to same IPv6 host", resp: onHost("[2001:db8::1]:80", bigIPAPMResponse(302, "https://[2001:db8::1]/my.policy")), wantMarkers: []string{"redirect:my.policy"}},
+		{name: "IPv4 scan redirected to a hostname by BIG-IP", resp: onHost("203.0.113.10:8443", withServer(bigIPAPMResponse(302, "https://vpn.example.com/my.policy"))), wantMarkers: []string{"redirect:my.policy"}},
+		{name: "IPv6 scan redirected to a hostname by BIG-IP", resp: onHost("[2001:db8::1]", withServer(bigIPAPMResponse(302, "https://vpn.example.com/my.policy"))), wantMarkers: []string{"redirect:my.policy"}},
 		{
 			name:        "synthetic logon page with form action and table header",
 			resp:        bigIPAPMResponse(200, ""),
@@ -186,6 +188,13 @@ func TestBigIPAPMFingerprinter_Rejects(t *testing.T) {
 	ltmWithServer.Header.Set("Server", "BigIP")
 	absoluteWithoutRequest := bigIPAPMResponse(302, "https://vpn.example.com/my.policy")
 	absoluteWithoutRequest.Request = nil
+	ipScanWithoutServer := bigIPAPMResponse(302, "https://vpn.example.com/my.policy")
+	ipScanWithoutServer.Request.Host = "203.0.113.10"
+	ipScanOtherServer := bigIPAPMResponse(302, "https://vpn.example.com/my.policy")
+	ipScanOtherServer.Request.Host = "203.0.113.10"
+	ipScanOtherServer.Header.Set("Server", "nginx")
+	hostnameScanWithServer := bigIPAPMResponse(302, "https://other.example.com/my.policy")
+	hostnameScanWithServer.Header.Set("Server", "BigIP")
 	portOnlyWithoutHost := bigIPAPMResponse(302, "http://:443/my.policy")
 	portOnlyWithoutHost.Request.Host = ""
 	logonMarkupAsText := bigIPAPMResponse(200, "")
@@ -205,6 +214,9 @@ func TestBigIPAPMFingerprinter_Rejects(t *testing.T) {
 		{name: "absolute redirect to another host", resp: bigIPAPMResponse(302, "https://other.example.com/my.policy")},
 		{name: "scheme-relative redirect to another host", resp: bigIPAPMResponse(302, "//other.example.com/my.policy")},
 		{name: "absolute redirect without a request", resp: absoluteWithoutRequest},
+		{name: "IP scan redirected to a hostname without a Server header", resp: ipScanWithoutServer},
+		{name: "IP scan redirected to a hostname by another server", resp: ipScanOtherServer},
+		{name: "hostname scan redirected to another host by BIG-IP", resp: hostnameScanWithServer},
 		{name: "port-only redirect with an empty request host", resp: portOnlyWithoutHost},
 		{name: "logon markup served as plain text", resp: logonMarkupAsText, body: syntheticAPMFormAction + syntheticAPMTableHeader},
 		{name: "unsafe redirect scheme", resp: bigIPAPMResponse(302, "ftp://vpn.example.com/my.policy")},

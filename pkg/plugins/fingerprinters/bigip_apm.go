@@ -17,6 +17,7 @@ package fingerprinters
 import (
 	"fmt"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
@@ -121,8 +122,14 @@ func isBigIPAPMPolicyRedirect(resp *http.Response) bool {
 	if resp.Request == nil {
 		return false
 	}
+	if target.Hostname() == "" {
+		return false
+	}
 	scanned := url.URL{Host: resp.Request.Host}
-	return target.Hostname() != "" && strings.EqualFold(target.Hostname(), scanned.Hostname())
+	if _, err := netip.ParseAddr(scanned.Hostname()); err == nil && strings.EqualFold(resp.Header.Get("Server"), "BigIP") {
+		return true
+	}
+	return strings.EqualFold(target.Hostname(), scanned.Hostname())
 }
 
 func bigIPAPMLogonMarkers(body []byte) []string {
