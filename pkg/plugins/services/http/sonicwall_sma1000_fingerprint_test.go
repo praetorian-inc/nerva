@@ -63,9 +63,7 @@ func TestFingerprint_SonicWallSMA1000(t *testing.T) {
 			technologies, cpes, metadata, techs := scanSMA1000TestServer(t, wappalyzerClient, tt.handler)
 
 			assert.Contains(t, technologies, tt.technology)
-			for _, product := range []string{"o:sonicwall:sma1000_firmware", "o:sonicwall:sma6210_firmware", "o:sonicwall:sma7210_firmware", "a:sonicwall:sma8200v"} {
-				assert.Contains(t, cpes, "cpe:2.3:"+product+":"+tt.version+":*:*:*:*:*:*:*")
-			}
+			assert.Equal(t, []string{"cpe:2.3:o:sonicwall:sma1000_firmware:" + tt.version + ":*:*:*:*:*:*:*"}, cpes)
 			require.Contains(t, metadata, "sonicwall-sma1000")
 			assert.Equal(t, tt.method, metadata["sonicwall-sma1000"]["detection_method"])
 			assert.Empty(t, techs)

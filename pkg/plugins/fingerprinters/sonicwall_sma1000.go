@@ -60,7 +60,7 @@ func (f *SonicWallSMA1000Fingerprinter) Fingerprint(resp *http.Response, body []
 	return &FingerprintResult{
 		Technology: "sonicwall-sma1000",
 		Version:    version,
-		CPEs:       buildSMA1000CPEs(version),
+		CPEs:       []string{buildSMA1000CPE(version)},
 		Metadata: map[string]any{
 			"vendor":           "SonicWall",
 			"product":          "SMA 1000 Series",
@@ -104,14 +104,9 @@ func sma1000Version(h http.Header) string {
 	return m[1]
 }
 
-func buildSMA1000CPEs(version string) []string {
+func buildSMA1000CPE(version string) string {
 	if version == "" {
 		version = "*"
 	}
-	products := []string{"o:sonicwall:sma1000_firmware", "o:sonicwall:sma6210_firmware", "o:sonicwall:sma7210_firmware", "a:sonicwall:sma8200v"}
-	cpes := make([]string, 0, len(products))
-	for _, p := range products {
-		cpes = append(cpes, fmt.Sprintf("cpe:2.3:%s:%s:*:*:*:*:*:*:*", p, version))
-	}
-	return cpes
+	return fmt.Sprintf("cpe:2.3:o:sonicwall:sma1000_firmware:%s:*:*:*:*:*:*:*", version)
 }
