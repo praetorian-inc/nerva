@@ -16,6 +16,7 @@ func TestCiscoIOSXEFingerprinter_Match(t *testing.T) {
 		want   bool
 	}{
 		{"cisco-IOS header", 200, "cisco-IOS", true},
+		{"redirect rejected", 302, "cisco-IOS", false},
 		{"nginx header", 200, "nginx", false},
 		{"server error", 500, "cisco-IOS", false},
 	}

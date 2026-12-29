@@ -21,7 +21,7 @@ func (f *CiscoIOSXEFingerprinter) ProbeEndpoint() string { return "/webui" }
 func (f *CiscoIOSXEFingerprinter) ProbeAccept() string   { return "text/html" }
 
 func (f *CiscoIOSXEFingerprinter) Match(resp *http.Response) bool {
-	return resp.StatusCode >= 200 && resp.StatusCode < 400 &&
+	return resp.StatusCode >= 200 && resp.StatusCode < 300 &&
 		strings.Contains(strings.ToLower(resp.Header.Get("Server")), "cisco-ios")
 }
 
