@@ -1,0 +1,90 @@
+package http
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	wappalyzer "github.com/projectdiscovery/wappalyzergo"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestFingerprint_SonicWallSMA1000(t *testing.T) {
+	wappalyzerClient, err := wappalyzer.New()
+	require.NoError(t, err)
+
+	tests := []struct {
+		name       string
+		handler    http.HandlerFunc
+		technology string
+		version    string
+		method     string
+	}{
+		{
+			name: "server header on the root response",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/" {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Server", "SMA/12.4.3-03434")
+			},
+			technology: "sonicwall-sma1000:12.4.3-03434",
+			version:    "12.4.3-03434",
+			method:     "server-header",
+		},
+		{
+			name: "portal reached only by the WorkPlace probe",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/":
+					http.Redirect(w, r, "/workplace/home.action", http.StatusFound)
+				case "/workplace/home.action":
+					if r.Header.Get("Accept") != "text/html" {
+						http.NotFound(w, r)
+						return
+					}
+					w.Header().Set("Content-Type", "text/html")
+					_, _ = io.WriteString(w, `<title>SonicWall WorkPlace</title><script src="/__extraweb__/login.js"></script>`)
+				default:
+					http.NotFound(w, r)
+				}
+			},
+			technology: "sonicwall-sma1000",
+			version:    "*",
+			method:     "extraweb-asset",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			technologies, cpes, metadata, techs := scanSMA1000TestServer(t, wappalyzerClient, tt.handler)
+
+			assert.Contains(t, technologies, tt.technology)
+			for _, product := range []string{"o:sonicwall:sma1000_firmware", "o:sonicwall:sma6210_firmware", "o:sonicwall:sma7210_firmware", "a:sonicwall:sma8200v"} {
+				assert.Contains(t, cpes, "cpe:2.3:"+product+":"+tt.version+":*:*:*:*:*:*:*")
+			}
+			require.Contains(t, metadata, "sonicwall-sma1000")
+			assert.Equal(t, tt.method, metadata["sonicwall-sma1000"]["detection_method"])
+			assert.Empty(t, techs)
+		})
+	}
+}
+
+func scanSMA1000TestServer(t *testing.T, analyzer *wappalyzer.Wappalyze, handler http.HandlerFunc) ([]string, []string, map[string]map[string]any, []fingerprintedTech) {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+
+	client := server.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Get(server.URL + "/")
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	technologies, cpes, metadata, techs, _, _, _, err := fingerprint(resp, analyzer, client, server.URL, "", true)
+	require.NoError(t, err)
+	return technologies, cpes, metadata, techs
+}

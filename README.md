@@ -272,11 +272,11 @@ nerva -l huge-target-list.txt -W 50 -v
 
 **170+ service detection plugins** across TCP, UDP, and SCTP:
 
-### HTTP Fingerprint Modules (68)
+### HTTP Fingerprint Modules (69)
 
 Technology detection for web services, organized by category:
 
-#### Firewalls & Network Security (12)
+#### Firewalls & Network Security (13)
 
 | Module | Description |
 |--------|-------------|
@@ -288,6 +288,7 @@ Technology detection for web services, organized by category:
 | OPNsense | OPNsense firewall |
 | pfSense | pfSense firewall |
 | SonicWall | SonicWall firewalls |
+| SonicWall SMA 1000 | SonicWall SMA 1000 series secure access gateways |
 | AnyConnect | Cisco AnyConnect SSL VPN |
 | Cisco Expressway | Cisco collaboration gateway |
 | BigIP | F5 BIG-IP load balancer |
