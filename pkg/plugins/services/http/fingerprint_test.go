@@ -18,11 +18,13 @@ import (
 	"bytes"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	wappalyzer "github.com/projectdiscovery/wappalyzergo"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/praetorian-inc/nerva/pkg/plugins/fingerprinters"
 )
@@ -511,4 +513,27 @@ func TestProcessFingerprintResult_EmptyTechWithMetadata(t *testing.T) {
 	assert.Nil(t, cpes)
 	assert.NotNil(t, metadata, "metadata must be accessible even with empty Technology")
 	assert.Equal(t, "-1787112514", metadata["favicon_hash"])
+}
+
+// Runs the real registry and probe phase, so it also covers registration.
+func TestFingerprint_IvantiSentryProbe(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/mics/login.jsp" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html;charset=UTF-8")
+		_, _ = io.WriteString(w, `<title>Ivanti System Manager: Sign In</title><img src="sentry.png?10.5.1">`)
+	}))
+	defer server.Close()
+
+	wappalyzerClient, err := wappalyzer.New()
+	require.NoError(t, err)
+	resp, err := server.Client().Get(server.URL)
+	require.NoError(t, err)
+
+	technologies, cpes, _, _, _, _, _, err := fingerprint(resp, wappalyzerClient, server.Client(), server.URL, "", false)
+	require.NoError(t, err)
+	assert.Contains(t, technologies, "ivanti-sentry:10.5.1")
+	assert.Contains(t, cpes, "cpe:2.3:a:ivanti:standalone_sentry:10.5.1:*:*:*:*:*:*:*")
 }
