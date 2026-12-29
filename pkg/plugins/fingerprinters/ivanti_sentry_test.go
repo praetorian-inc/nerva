@@ -24,15 +24,34 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The fixtures are reconstructions, not captures: they combine the markers that
-// public detection templates match on real appliances with invented markup.
+// The Sentry fixtures are excerpts of real login pages; the EPMM one is
+// reconstructed from public templates.
 const (
-	ivantiSentryLoginPage = `<!DOCTYPE html>
-<html><head><title>Ivanti System Manager: Sign In</title>
-<link rel="stylesheet" href="/mics/css/login.css?10.5.1">
-<script src="/mics/js/login.js?10.5.1"></script></head>
-<body><img src="/mics/images/sentry-ivanti-logo.png">
-<form action="/mics/login" method="post"></form></body></html>`
+	ivantiSentryLoginPage = `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">
+    <title>Ivanti System Manager: Sign In</title>
+    <link href="css/login.css?10.7.5" rel="stylesheet" type="text/css"/>
+                <div class="logo" style="background-image:url(images/sentry-ivanti-logo-178x32.png)">
+                    <a href="http://www.ivanti.com"></a>
+                </div>
+                <form method="post" action='/mics/j_spring_security_check'>
+<div id="copyright">
+    Copyright &copy; 2025 Ivanti. All rights reserved.
+</div>`
+
+	mobileIronSentryLoginPage = `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">
+    	<title>MobileIron System Manager: Sign In</title>
+        <link href="css/login.css?9.1.1" rel="stylesheet" type="text/css" />
+	    <!--[if lte IE 8]><link href="css/login/login-ie.css?9.1.1" rel="stylesheet" type="text/css" /><![endif]-->
+	    <!--[if gte IE 9]><link href="css/login/login-ie9.css?9.1.1" rel="stylesheet" type="text/css" /><![endif]-->
+						<div class="logo" style="background-image:url(images/sentry-mi-logo-300x40.png)">
+			        		<a href="http://www.mobileiron.com"></a>
+			      		</div>
+                            <div class="product-version">9.1.1</div>
+			          	<form method="post" action='/mics/j_spring_security_check'>
+								<label id="note">Note: Requires a local Sentry administrative user.</label>
+	    <div id="copyright">
+	    	Copyright &copy; 2017 MobileIron. All rights reserved.
+	    </div>`
 
 	ivantiEPMMLoginPage = `<!DOCTYPE html>
 <html><head><title>Ivanti System Manager: Sign In</title>
@@ -55,25 +74,30 @@ func fingerprintIvantiSentry(t *testing.T, body string) *FingerprintResult {
 func TestIvantiSentryFingerprinter_Detects(t *testing.T) {
 	want := &FingerprintResult{
 		Technology: "ivanti-sentry",
-		Version:    "10.5.1",
+		Version:    "10.7.5",
 		CPEs: []string{
-			"cpe:2.3:a:ivanti:standalone_sentry:10.5.1:*:*:*:*:*:*:*",
-			"cpe:2.3:a:ivanti:mobileiron_sentry:10.5.1:*:*:*:*:*:*:*",
+			"cpe:2.3:a:ivanti:standalone_sentry:10.7.5:*:*:*:*:*:*:*",
+			"cpe:2.3:a:ivanti:mobileiron_sentry:10.7.5:*:*:*:*:*:*:*",
 		},
 		Metadata: map[string]any{
 			"vendor":               "Ivanti",
 			"product":              "Sentry",
 			"management_interface": true,
-			"version_source":       "login_page",
+			"version_source":       "asset_cache_buster",
 		},
 	}
 	assert.Equal(t, want, fingerprintIvantiSentry(t, ivantiSentryLoginPage))
 
-	legacy := `<title>MobileIron System Manager</title>
-<div class="login product-version left" id="v"> 9.13.0 </div>Note: Requires a local Sentry administrative user.`
-	result := fingerprintIvantiSentry(t, legacy)
-	require.NotNil(t, result, "older login page")
-	assert.Equal(t, "9.13.0", result.Version, "older login page")
+	// The older page carries both markers; each one must be enough on its own.
+	for name, body := range map[string]string{
+		"both markers": mobileIronSentryLoginPage,
+		"note only":    strings.Replace(mobileIronSentryLoginPage, "sentry-mi-logo", "", 1),
+		"logo only":    strings.Replace(mobileIronSentryLoginPage, "local Sentry administrative user", "", 1),
+	} {
+		result := fingerprintIvantiSentry(t, body)
+		require.NotNil(t, result, name)
+		assert.Equal(t, "9.1.1", result.Version, name)
+	}
 }
 
 func TestIvantiSentryFingerprinter_Version(t *testing.T) {
@@ -92,11 +116,11 @@ func TestIvantiSentryFingerprinter_Version(t *testing.T) {
 		{"date stamp", `<link href="css/login.css?10.20260610.1">`, ""},
 		{"text after the version", `<link href="css/login.css?10.5.1:*:evil">`, ""},
 		{"near-miss paths", `"css/loginXcss?10.5.1" "js/login.css?10.5.1" "css/login.css#10.5.1" "highlight.js?11.9.0"`, ""},
-		{"unclosed element", `<p>product-version</p>10.5.1 `, ""},
+		{"only in product-version", `<div class="product-version">9.1.1</div>`, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := fingerprintIvantiSentry(t, "<title>Ivanti System Manager</title> Sentry "+tt.assets)
+			result := fingerprintIvantiSentry(t, `<title>Ivanti System Manager</title><img src="sentry-ivanti-logo.png">`+tt.assets)
 			require.NotNil(t, result, "an unusable version must not suppress detection")
 			assert.Equal(t, tt.want, result.Version)
 			assert.Equal(t, tt.want != "", result.Metadata["version_source"] != nil)
@@ -116,29 +140,18 @@ func TestIvantiSentryFingerprinter_Rejects(t *testing.T) {
 		body string
 	}{
 		{"EPMM", ivantiEPMMLoginPage},
-		{"EPMM with a single-quoted class", "<title>Ivanti System Manager</title><div class='product-version'>12.5.0.0</div>Sentry"},
-		{"EPMM with a spaced uppercase class", `<title>Ivanti System Manager</title><div CLASS = "product-version">12.5.0.0</div>Sentry`},
-		{"EPMM with an unquoted class", "<title>Ivanti System Manager</title><div class=product-version>12.5.0.0</div>Sentry"},
 		{"EPMM with a banner naming Sentry", strings.Replace(ivantiEPMMLoginPage, "<p>", "<p>Sentry admins: use port 9443. ", 1)},
+		{"EPMM mentioning Sentry, no version element", `<title>Ivanti System Manager: Sign In</title><p>Sentry traffic uses port 9443.</p>`},
 		{"console name without product", strings.ReplaceAll(ivantiSentryLoginPage, "sentry", "")},
 		{"product without console name", `<title>Ivanti System Status</title><img src="sentry-ivanti-logo.png">`},
-		{"Connect Secure", `<title>Ivanti Connect Secure</title><link href="/dana-na/css/ds.css"> Sentry`},
-		{"Tomcat 200 echoing the path", `<title>Apache Tomcat</title>/mics/login.jsp Sentry`},
+		{"Connect Secure", `<title>Ivanti Connect Secure</title><img src="sentry-ivanti-logo.png">`},
+		{"Tomcat 200 echoing the path", `<title>Apache Tomcat</title>/mics/login.jsp<img src="sentry-ivanti-logo.png">`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Nil(t, fingerprintIvantiSentry(t, tt.body))
 		})
 	}
-}
-
-func TestIvantiSentryFingerprinter_SentryDespiteVersionMarkup(t *testing.T) {
-	result := fingerprintIvantiSentry(t, `<title>Ivanti System Manager</title><img src="sentry-ivanti-logo.png"><div class="product-version">10.5.2</div>`)
-	require.NotNil(t, result, "the Sentry logo outranks EPMM's marker")
-	assert.Equal(t, "10.5.2", result.Version, "the Sentry logo outranks EPMM's marker")
-
-	noLogo := `<title>Ivanti System Manager</title> Sentry <style>.product-version{}</style><p class=a>product-version</p><p class="b" title="product-version">`
-	assert.NotNil(t, fingerprintIvantiSentry(t, noLogo), "only a class attribute marks EPMM")
 }
 
 func TestIvantiSentryFingerprinter_ResponseGate(t *testing.T) {

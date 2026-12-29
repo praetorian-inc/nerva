@@ -22,25 +22,20 @@ port 8443. Ivanti EPMM (formerly MobileIron Core) serves the same login page pat
 /mics/login.jsp, with the same console name, "Ivanti System Manager", so the
 console name alone does not identify Sentry.
 
-With the console name, either the Sentry logo file or the sentence "Requires a
-local Sentry administrative user" (older releases) is enough. Otherwise the page
-must mention Sentry and must not contain a "product-version" element, which every
-public EPMM template relies on.
+Sentry is identified by its logo file, "sentry-ivanti-logo" or, on
+MobileIron-branded releases, "sentry-mi-logo", or by the sentence "Requires a
+local Sentry administrative user" that those older releases also show. The markers
+were checked against real login pages of releases 9.1.1 and 10.7.5.
 
 # Version Extraction
 
-The release is the cache-buster on the login stylesheet, "css/login.css?10.5.1",
-or the "product-version" element, whichever comes first. Other assets are ignored
-because their versions may not be Sentry's. A fourth component is dropped because
-NVD lists Sentry releases with three.
+The release is the cache-buster on the login stylesheet, "css/login.css?10.7.5".
+Other assets are ignored because their versions may not be Sentry's. A fourth
+component is dropped because NVD lists Sentry releases with three.
 
 # What We Do NOT Detect
 
-  - Pages with a "product-version" element that carry neither of the first two markers,
-    or pages that never mention Sentry. Both may be EPMM.
-
-The markers come from public detection templates and Ivanti's documentation,
-not from a captured page.
+  - Login pages with neither marker, because they cannot be told from EPMM.
 
 # Active Probe Safety
 
@@ -69,12 +64,10 @@ import (
 
 var (
 	micsConsoleRegex = regexp.MustCompile(`(?:Ivanti|MobileIron) System Manager`)
-	micsSentryRegex  = regexp.MustCompile(`sentry-ivanti-logo|local Sentry administrative user`)
-	micsMentionRegex = regexp.MustCompile(`(?i)sentry`)
-	micsEPMMRegex    = regexp.MustCompile(`(?i)class\s*=\s*["']?[^"'>]*product-version`)
+	micsSentryRegex  = regexp.MustCompile(`sentry-(?:ivanti|mi)-logo|local Sentry administrative user`)
 
 	// micsVersionRegex captures only digits and dots, so a match is safe in a CPE.
-	micsVersionRegex = regexp.MustCompile(`(?:css/login\.css\?|class="[^"]*product-version[^"]*"[^>]*>\s*)(\d{1,3}(?:\.\d{1,3}){2})(?:\.\d+)?["'<\s]`)
+	micsVersionRegex = regexp.MustCompile(`css/login\.css\?(\d{1,3}(?:\.\d{1,3}){2})(?:\.\d+)?["']`)
 
 	// These are the releases NVD lists for CVE-2020-15505, which it files only under
 	// mobileiron:sentry.
@@ -101,7 +94,7 @@ func (f *IvantiSentryFingerprinter) Match(resp *http.Response) bool {
 }
 
 func (f *IvantiSentryFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
-	if !f.Match(resp) || !micsConsoleRegex.Match(body) || !isIvantiSentry(body) {
+	if !f.Match(resp) || !micsConsoleRegex.Match(body) || !micsSentryRegex.Match(body) {
 		return nil, nil
 	}
 
@@ -113,7 +106,7 @@ func (f *IvantiSentryFingerprinter) Fingerprint(resp *http.Response, body []byte
 	version := ""
 	if m := micsVersionRegex.FindSubmatch(body); m != nil {
 		version = string(m[1])
-		metadata["version_source"] = "login_page"
+		metadata["version_source"] = "asset_cache_buster"
 	}
 
 	return &FingerprintResult{
@@ -122,11 +115,6 @@ func (f *IvantiSentryFingerprinter) Fingerprint(resp *http.Response, body []byte
 		CPEs:       buildIvantiSentryCPEs(version),
 		Metadata:   metadata,
 	}, nil
-}
-
-// isIvantiSentry tells Sentry from EPMM on a page that carries the console name.
-func isIvantiSentry(body []byte) bool {
-	return micsSentryRegex.Match(body) || micsMentionRegex.Match(body) && !micsEPMMRegex.Match(body)
 }
 
 func buildIvantiSentryCPEs(version string) []string {
