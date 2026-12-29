@@ -16,14 +16,21 @@ package http
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	wappalyzer "github.com/projectdiscovery/wappalyzergo"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	"github.com/praetorian-inc/nerva/pkg/plugins"
 	"github.com/praetorian-inc/nerva/pkg/plugins/fingerprinters"
 )
 
@@ -511,4 +518,94 @@ func TestProcessFingerprintResult_EmptyTechWithMetadata(t *testing.T) {
 	assert.Nil(t, cpes)
 	assert.NotNil(t, metadata, "metadata must be accessible even with empty Technology")
 	assert.Equal(t, "-1787112514", metadata["favicon_hash"])
+}
+
+func TestMagento_HTTPPluginRun(t *testing.T) {
+	analyzer, err := wappalyzer.New()
+	require.NoError(t, err)
+
+	tests := []struct {
+		name             string
+		rootHeader       bool
+		versionBody      string
+		wantTechnologies []string
+		wantCPEs         []string
+		wantMetadata     map[string]map[string]any
+	}{
+		{
+			name:             "community",
+			rootHeader:       true,
+			versionBody:      "Magento/2.4 (Community)",
+			wantTechnologies: []string{"magento", "magento:2.4"},
+			wantCPEs:         []string{"cpe:2.3:a:adobe:magento:*:*:*:*:*:*:*:*", "cpe:2.3:a:adobe:magento:2.4:*:*:*:*:*:*:*"},
+			wantMetadata: map[string]map[string]any{
+				"magento": {"vendor": "Adobe", "detection_method": "version_endpoint", "edition": "Community"},
+			},
+		},
+		{
+			name:             "enterprise",
+			rootHeader:       true,
+			versionBody:      "Magento/2.4 (Enterprise)",
+			wantTechnologies: []string{"magento", "adobe-commerce:2.4"},
+			wantCPEs:         []string{"cpe:2.3:a:adobe:magento:*:*:*:*:*:*:*:*", "cpe:2.3:a:adobe:commerce:2.4:*:*:*:*:*:*:*"},
+			wantMetadata: map[string]map[string]any{
+				"magento":        {"vendor": "Adobe", "detection_method": "response_header"},
+				"adobe-commerce": {"vendor": "Adobe", "detection_method": "version_endpoint", "edition": "Enterprise"},
+			},
+		},
+		{
+			name:             "version endpoint blocked",
+			rootHeader:       true,
+			wantTechnologies: []string{"magento"},
+			wantCPEs:         []string{"cpe:2.3:a:adobe:magento:*:*:*:*:*:*:*:*"},
+			wantMetadata: map[string]map[string]any{
+				"magento": {"vendor": "Adobe", "detection_method": "response_header"},
+			},
+		},
+		{name: "unrelated site"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/":
+					if tt.rootHeader {
+						w.Header().Set("X-Magento-Tags", "store")
+					}
+					w.Header().Set("Content-Type", "text/html")
+					_, _ = io.WriteString(w, "<html><title>Store</title></html>")
+				case r.URL.Path == "/magento_version" && tt.versionBody != "":
+					_, _ = io.WriteString(w, tt.versionBody)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			conn, err := net.Dial("tcp", server.Listener.Addr().String())
+			require.NoError(t, err)
+			defer conn.Close()
+			address, err := netip.ParseAddrPort(conn.RemoteAddr().String())
+			require.NoError(t, err)
+
+			service, err := (&HTTPPlugin{analyzer: analyzer}).Run(conn, 5*time.Second, plugins.Target{Address: address, Misconfigs: true})
+			require.NoError(t, err)
+			require.NotNil(t, service)
+
+			var output plugins.ServiceHTTP
+			require.NoError(t, json.Unmarshal(service.Raw, &output))
+
+			if len(tt.wantTechnologies) == 0 {
+				for _, value := range append(output.Technologies, output.CPEs...) {
+					assert.NotContains(t, strings.ToLower(value), "magento")
+					assert.NotContains(t, value, "adobe")
+				}
+			}
+			assert.Subset(t, output.Technologies, tt.wantTechnologies)
+			assert.Subset(t, output.CPEs, tt.wantCPEs)
+			for technology, metadata := range tt.wantMetadata {
+				assert.Equal(t, metadata, output.FingerprintMetadata[technology])
+			}
+			assert.False(t, service.AnonymousAccess)
+		})
+	}
 }
