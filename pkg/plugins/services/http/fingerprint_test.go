@@ -588,7 +588,9 @@ func TestGPUStackEndToEnd(t *testing.T) {
 	const (
 		page211   = `<html data-env="production" data-version="v2.1.1"></html>`
 		page232   = `<html lang="en" data-env="production" data-version="v2.3.2"><head><title>GPUStack</title></head></html>`
+		pageMain  = `<html lang="en" data-env="production" data-version="main"><head><title>GPUStack</title></head></html>`
 		schema211 = `{"openapi":"3.1.0","info":{"title":"GPUStack","version":"v2.1.1"},"paths":{}}`
+		schema232 = `{"openapi":"3.1.0","info":{"title":"GPUStack","version":"v2.3.2"},"paths":{}}`
 	)
 	tests := []struct {
 		name             string
@@ -622,8 +624,25 @@ func TestGPUStackEndToEnd(t *testing.T) {
 			scan:             scanHTTP,
 			page:             page232,
 			wantTechnologies: []string{"gpustack:2.3.2"},
-			wantCPEs:         []string{"cpe:2.3:a:gpustack:gpustack:2.3.2:*:*:*:*:*:*:*"},
 			wantMethod:       "html_title",
+		},
+		{
+			name:             "2.3.2 matching both detectors reports one CPE",
+			scan:             scanHTTP,
+			page:             page232,
+			schema:           schema232,
+			wantTechnologies: []string{"gpustack:2.3.2", "gpustack:2.3.2"},
+			wantCPEs:         []string{"cpe:2.3:a:gpustack:gpustack:2.3.2:*:*:*:*:*:*:*"},
+			wantMethod:       "openapi_spec",
+		},
+		{
+			name:             "unparseable page version adds no wildcard CPE",
+			scan:             scanHTTP,
+			page:             pageMain,
+			schema:           schema232,
+			wantTechnologies: []string{"gpustack", "gpustack:2.3.2"},
+			wantCPEs:         []string{"cpe:2.3:a:gpustack:gpustack:2.3.2:*:*:*:*:*:*:*"},
+			wantMethod:       "openapi_spec",
 		},
 	}
 	for _, tt := range tests {

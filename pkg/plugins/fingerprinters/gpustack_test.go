@@ -16,6 +16,7 @@ package fingerprinters
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -137,7 +138,6 @@ func TestGPUStackHTMLFingerprinter_Fingerprint(t *testing.T) {
 	assert.Equal(t, &FingerprintResult{
 		Technology: "gpustack",
 		Version:    "2.3.2",
-		CPEs:       []string{"cpe:2.3:a:gpustack:gpustack:2.3.2:*:*:*:*:*:*:*"},
 		Metadata: map[string]any{
 			"vendor":           "GPUStack",
 			"product":          "GPUStack",
@@ -146,6 +146,21 @@ func TestGPUStackHTMLFingerprinter_Fingerprint(t *testing.T) {
 			"version":          "2.3.2",
 		},
 	}, result)
+}
+
+func TestGPUStackHTMLFingerprinter_UnparseableVersion(t *testing.T) {
+	for _, raw := range []string{"main", "v0.0.0", ""} {
+		t.Run(raw, func(t *testing.T) {
+			page := strings.Replace(gpustackTitledPage232, "v2.3.2", raw, 1)
+			result, err := (&GPUStackHTMLFingerprinter{}).Fingerprint(gpustackResponse(200, "text/html"), []byte(page))
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			assert.Equal(t, "gpustack", result.Technology)
+			assert.Empty(t, result.Version)
+			assert.Empty(t, result.CPEs)
+			assert.NotContains(t, result.Metadata, "version")
+		})
+	}
 }
 
 func TestGPUStackHTMLFingerprinter_Negative(t *testing.T) {

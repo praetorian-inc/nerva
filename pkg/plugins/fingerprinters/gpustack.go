@@ -75,7 +75,13 @@ func (f *GPUStackHTMLFingerprinter) Fingerprint(resp *http.Response, body []byte
 	if m == nil {
 		return nil, nil
 	}
-	return buildGPUStackResult(string(m[1]), "html_title", "/"), nil
+	result := buildGPUStackResult(string(m[1]), "html_title", "/")
+	// data-version is the web UI build, which can differ from the server version.
+	// The HTTP engine appends CPEs from every match without reconciling them, so
+	// a wildcard or mismatched CPE here could make a patched server correlate as
+	// vulnerable. Only the /openapi.json detector reports a CPE.
+	result.CPEs = nil
+	return result, nil
 }
 
 func buildGPUStackResult(rawVersion, method, path string) *FingerprintResult {
