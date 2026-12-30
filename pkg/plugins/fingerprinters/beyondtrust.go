@@ -54,8 +54,8 @@ func isBeyondtrustCandidate(resp *http.Response) bool {
 //
 //  1. The "powered_by_text" element links to the vendor, as on 11 of 11 archived RS
 //     portals: RS if the element says remote support and does not name PRA; otherwise PRA
-//     if the page names PRA; otherwise RS, because 5 of the 11 have only the link and no
-//     product name.
+//     if the page names PRA; otherwise RS, because 3 of the 11 name no product anywhere
+//     on the page.
 //  2. The page says remote support and does not name PRA: RS with a root-relative
 //     appliance path (articles and embedding sites lack one), otherwise "".
 //  3. Generic markers, BeyondTrust with an appliance path or Bomgar with a "powered by"

@@ -25,10 +25,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The portal links as archived Remote Support portals carry them.
+// Remote Support portal links: the first as a live portal serves it, the second as an
+// archived portal carries it.
 const (
-	beyondtrustPortalLink = `<a id="powered_by_text" href="https://www.beyondtrust.com/remote-support" class="inverse" target="_blank">BeyondTrust Remote Support</a>`
-	bomgarPortalLink      = `<a id="powered_by_text" href="http://www.bomgar.com/products/security" class="inverse" target="_blank">Secure Remote Access Software</a>`
+	beyondtrustPortalLink = `<a
+		id="powered_by_text"
+		href="https://www.beyondtrust.com/"
+		class="inverse"
+		target="_blank"
+		rel="noopener"
+	>BeyondTrust Remote Support</a>`
+	bomgarPortalLink = `<a id="powered_by_text" href="http://www.bomgar.com/products/security" class="inverse" target="_blank">Secure Remote Access Software</a>`
 )
 
 func beyondtrustResp(status int, contentType string) *http.Response {
