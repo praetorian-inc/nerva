@@ -94,27 +94,30 @@ func TestUDPScan_ReportsProgress(t *testing.T) {
 	log.SetOutput(&logged)
 	defer log.SetOutput(original)
 
-	found := map[uint16][]int{}
-	var counts []int64
-	config := Config{
-		Verbose: true,
-		OnProgress: func(target plugins.Target, services []plugins.Service, completed int64) {
-			found[target.Address.Port()] = ports(services)
-			counts = append(counts, completed)
-		},
-	}
-	services, err := UDPScan(t.Context(), makeTargets(3), config)
-	require.NoError(t, err)
-	require.Equal(t, []int{3}, ports(services))
-	require.Equal(t, map[uint16][]int{2: {}, 3: {3}}, found)
-	require.Equal(t, []int64{1, 2}, counts)
-	require.Contains(t, logged.String(), "[progress] 2/3 completed, 1 failed")
+	// Virtual time keeps a slow machine from firing the unsynchronized progress ticker.
+	synctest.Test(t, func(t *testing.T) {
+		found := map[uint16][]int{}
+		var counts []int64
+		config := Config{
+			Verbose: true,
+			OnProgress: func(target plugins.Target, services []plugins.Service, completed int64) {
+				found[target.Address.Port()] = ports(services)
+				counts = append(counts, completed)
+			},
+		}
+		services, err := UDPScan(t.Context(), makeTargets(3), config)
+		require.NoError(t, err)
+		require.Equal(t, []int{3}, ports(services))
+		require.Equal(t, map[uint16][]int{2: {}, 3: {3}}, found)
+		require.Equal(t, []int64{1, 2}, counts)
+		require.Contains(t, logged.String(), "[progress] 2/3 completed, 1 failed")
 
-	// Resumed scans skip completed targets, so one that could not be dialed must not count.
-	config.Proxy = "http://127.0.0.1:1" // HTTP proxies cannot relay UDP
-	_, err = UDPScan(t.Context(), makeTargets(3), config)
-	require.NoError(t, err)
-	require.Len(t, counts, 2)
+		// Resumed scans skip completed targets, so one that could not be dialed must not count.
+		config.Proxy = "http://127.0.0.1:1" // HTTP proxies cannot relay UDP
+		_, err = UDPScan(t.Context(), makeTargets(3), config)
+		require.NoError(t, err)
+		require.Len(t, counts, 2)
+	})
 }
 
 func TestUDPScan_CancelStartsNoQueuedTargets(t *testing.T) {
