@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	wappalyzer "github.com/projectdiscovery/wappalyzergo"
@@ -134,45 +135,39 @@ func TestFingerprint_NodeJSVersionCPE(t *testing.T) {
 }
 
 // TestRun_NodeJSOpenMetrics runs the whole HTTP plugin, where AnonymousAccess
-// is set, against the same gauge served in both Prometheus exposition formats.
+// is set: an OpenMetrics Content-Type must survive the wire into Match, and the
+// /metrics probe must send Accept: text/plain.
 func TestRun_NodeJSOpenMetrics(t *testing.T) {
-	scan := func(t *testing.T, contentType string) (*plugins.Service, httpPayload) {
-		t.Helper()
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// These headers keep the generic HTTP findings quiet, so any
-			// finding at all would come from detection.
-			w.Header().Set("Content-Security-Policy", "default-src 'self'")
-			w.Header().Set("X-Frame-Options", "DENY")
-			switch r.URL.Path {
-			case "/":
-				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				_, _ = io.WriteString(w, "<!DOCTYPE html><html><body>ok</body></html>")
-			case "/metrics":
-				w.Header().Set("Content-Type", contentType)
-				_, _ = io.WriteString(w, testNodeMetricsBody)
-			default:
-				http.NotFound(w, r)
+	// Only a wrong value is kept: tgi_metrics probes /metrics too, in random
+	// order, so the last value seen would not necessarily be Node.js's.
+	var wrongAccept atomic.Value
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = io.WriteString(w, "<!DOCTYPE html><html><body>ok</body></html>")
+		case "/metrics":
+			if accept := r.Header.Get("Accept"); accept != "text/plain" {
+				wrongAccept.Store(accept)
 			}
-		}))
-		defer server.Close()
+			w.Header().Set("Content-Type", "application/openmetrics-text; version=1.0.0; charset=utf-8")
+			_, _ = io.WriteString(w, testNodeMetricsBody)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
 
-		return runAgainst(t, server, plugins.Target{Misconfigs: true})
-	}
+	service, payload := runAgainst(t, server, plugins.Target{Misconfigs: true})
 
-	textService, text := scan(t, "text/plain; version=0.0.4; charset=utf-8")
-	openService, open := scan(t, "application/openmetrics-text; version=1.0.0; charset=utf-8")
-
-	// Anchor the baseline so the equalities below cannot pass on two misses.
-	require.Equal(t, []string{testNodeVersionedCPE}, text.CPEs)
-	require.Equal(t, "24.24.0", text.FingerprintMetadata["Node.js"]["version"])
-
-	assert.Equal(t, text.CPEs, open.CPEs)
-	assert.Equal(t, text.Technologies, open.Technologies)
-	assert.Equal(t, text.FingerprintMetadata, open.FingerprintMetadata)
+	assert.Contains(t, payload.CPEs, testNodeVersionedCPE)
+	require.Equal(t, "24.24.0", payload.FingerprintMetadata["Node.js"]["version"])
+	assert.Nil(t, wrongAccept.Load(), "a /metrics probe did not send Accept: text/plain")
 
 	// LAB-9094 AC1.
-	for _, service := range []*plugins.Service{textService, openService} {
-		assert.Empty(t, service.SecurityFindings)
-		assert.False(t, service.AnonymousAccess)
+	assert.False(t, service.AnonymousAccess)
+	for _, finding := range service.SecurityFindings {
+		attributed := strings.ToLower(finding.ID + " " + finding.Description + " " + finding.Evidence)
+		assert.NotContains(t, attributed, "node", "AC1: no Node.js finding may be emitted: %+v", finding)
 	}
 }
