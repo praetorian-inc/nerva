@@ -69,6 +69,7 @@ func TestTapestryFingerprinter_Markers(t *testing.T) {
 	}{
 		{"3.x generator", tapestryGenerator304, "3.0.4", "generator"},
 		{"5.x generator", `<meta content="Apache Tapestry Framework (version 5.4.1)" name="generator">`, "5.4.1", "generator"},
+		{"5.x generator with a four-part version", `<meta name="generator" content="Apache Tapestry Framework (version 5.1.0.5)">`, "5.1.0.5", "generator"},
 		{"generator with single quotes and entities", `<META content='Tapestry Application Framework&#44; version 4.0.2' NAME='Generator'>`, "4.0.2", "generator"},
 		{"4.1.6 release, which calls itself a snapshot", `<meta name="generator" content="Tapestry Application Framework, version 4.1.6-SNAPSHOT"/>`, "4.1.6", "generator"},
 		{"generator beats form", tapestryGenerator304 + tapestry3Form, "3.0.4", "generator"},
@@ -235,6 +236,26 @@ func TestTapestryAppFingerprinter_LinkedPaths(t *testing.T) {
 			root.Header.Set("Location", tt.root.location)
 			root.Request = &http.Request{URL: &url.URL{Scheme: "http", Host: "192.0.2.10:8080"}, Host: "app.example.test"}
 			assert.Equal(t, tt.want, (&TapestryAppFingerprinter{}).LinkedPaths(root, []byte(tt.root.body)))
+		})
+	}
+}
+
+func TestTapestryAppFingerprinter_LinkedPathsWithoutRequest(t *testing.T) {
+	f := &TapestryAppFingerprinter{}
+	t.Run("nil response", func(t *testing.T) {
+		assert.NotPanics(t, func() { assert.Empty(t, f.LinkedPaths(nil, nil)) })
+	})
+
+	// Without a scanned URL, an absolute link cannot be shown to stay on the host.
+	body := []byte(`<a href="http://192.0.2.10:8080/a/app">x</a><a href="b/app">x</a>`)
+	for name, request := range map[string]*http.Request{
+		"nil Request":     nil,
+		"nil Request.URL": {Host: "192.0.2.10:8080"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp := tapestryResp(http.StatusOK, "text/html")
+			resp.Request = request
+			assert.NotPanics(t, func() { assert.Equal(t, []string{"/b/app"}, f.LinkedPaths(resp, body)) })
 		})
 	}
 }

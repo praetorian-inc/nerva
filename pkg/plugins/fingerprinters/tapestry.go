@@ -86,7 +86,7 @@ var (
 	tapestryGeneratorRegex = regexp.MustCompile(`^(?:Tapestry Application Framework, version|Apache Tapestry Framework \(version)(?: ([^)]*)\)?)?$`)
 
 	// tapestryVersionRegex captures only digits and dots, so a match is safe in a CPE.
-	tapestryVersionRegex = regexp.MustCompile(`^([0-9]{1,3}(?:\.[0-9]{1,3}){1,2})(?:-[A-Za-z0-9.-]{1,20})?$`)
+	tapestryVersionRegex = regexp.MustCompile(`^([0-9]{1,3}(?:\.[0-9]{1,3}){1,3})(?:-[A-Za-z0-9.-]{1,20})?$`)
 
 	tapestry3ServiceRegex  = regexp.MustCompile(`^(?:direct/[01](?:/[^/]+){2,3}|action/[01](?:/[^/]+){3,4})$`)
 	tapestry3FormNameRegex = regexp.MustCompile(`^Form[0-9a-f]{1,8}$`)
@@ -123,6 +123,9 @@ func (f *TapestryAppFingerprinter) Technology() string { return tapestryTechnolo
 // LinkedPaths returns the paths ending in /app that the root response points to:
 // redirects first, then meta refreshes, then links.
 func (f *TapestryAppFingerprinter) LinkedPaths(resp *http.Response, body []byte) []string {
+	if resp == nil {
+		return nil
+	}
 	var redirects, links []string
 	if resp.StatusCode >= 300 && resp.StatusCode <= 399 {
 		redirects = append(redirects, resp.Header.Get("Location"))
@@ -258,7 +261,7 @@ func tapestryLinkedPath(root *http.Request, ref string, isRedirect bool) string 
 		return ""
 	}
 	if target.IsAbs() || target.Host != "" {
-		if root == nil || !isTapestryScanTarget(root, root.URL.ResolveReference(target)) {
+		if root == nil || root.URL == nil || !isTapestryScanTarget(root, root.URL.ResolveReference(target)) {
 			return ""
 		}
 	}
