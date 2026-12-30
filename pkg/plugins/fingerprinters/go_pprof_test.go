@@ -92,6 +92,7 @@ func TestGoPprofFingerprinter_Match(t *testing.T) {
 }
 
 func TestGoPprofFingerprinter_Fingerprint_PprofPage(t *testing.T) {
+	// Real Go pprof index page uses single-quoted hrefs.
 	body := []byte(`<html>
 <head>
 <title>/debug/pprof/</title>
@@ -101,14 +102,14 @@ func TestGoPprofFingerprinter_Fingerprint_PprofPage(t *testing.T) {
 <br>
 Types of profiles available:
 <table>
-<tr><td align=right>0<td><a href="goroutine?debug=2">goroutine</a>
-<tr><td align=right>0<td><a href="heap?debug=1">heap</a>
-<tr><td align=right>0<td><a href="threadcreate?debug=1">threadcreate</a>
-<tr><td align=right>0<td><a href="block?debug=1">block</a>
-<tr><td align=right>0<td><a href="allocs?debug=1">allocs</a>
-<tr><td align=right>0<td><a href="mutex?debug=1">mutex</a>
+<tr><td align=right>0<td><a href='goroutine?debug=2'>goroutine</a>
+<tr><td align=right>0<td><a href='heap?debug=1'>heap</a>
+<tr><td align=right>0<td><a href='threadcreate?debug=1'>threadcreate</a>
+<tr><td align=right>0<td><a href='block?debug=1'>block</a>
+<tr><td align=right>0<td><a href='allocs?debug=1'>allocs</a>
+<tr><td align=right>0<td><a href='mutex?debug=1'>mutex</a>
 </table>
-<a href="goroutine?debug=2">full goroutine stack dump</a>
+<a href='goroutine?debug=2'>full goroutine stack dump</a>
 </body>
 </html>`)
 
@@ -142,7 +143,9 @@ Types of profiles available:
 	}
 }
 
-func TestGoPprofFingerprinter_Fingerprint_WithVersion(t *testing.T) {
+func TestGoPprofFingerprinter_Fingerprint_NoVersionOnRealPage(t *testing.T) {
+	// Real Go pprof pages don't expose the Go version.
+	// Version extraction is best-effort for custom pages that include it.
 	body := []byte(`<html>
 <head>
 <title>/debug/pprof/</title>
@@ -152,12 +155,9 @@ func TestGoPprofFingerprinter_Fingerprint_WithVersion(t *testing.T) {
 <br>
 Types of profiles available:
 <table>
-<tr><td align=right>0<td><a href="goroutine?debug=2">goroutine</a>
-<tr><td align=right>0<td><a href="heap?debug=1">heap</a>
+<tr><td align=right>0<td><a href='goroutine?debug=2'>goroutine</a>
+<tr><td align=right>0<td><a href='heap?debug=1'>heap</a>
 </table>
-<p>
-Profile Coverage: go1.21.5
-</p>
 </body>
 </html>`)
 
@@ -174,10 +174,9 @@ Profile Coverage: go1.21.5
 
 	require.NoError(t, err)
 	require.NotNil(t, result)
-
 	assert.Equal(t, "go_pprof", result.Technology)
-	assert.Equal(t, "1.21.5", result.Version)
-	assert.Contains(t, result.CPEs[0], "cpe:2.3:a:golang:go:1.21.5:")
+	assert.Empty(t, result.Version, "real pprof pages don't expose Go version")
+	assert.Contains(t, result.CPEs[0], "cpe:2.3:a:golang:go:*:")
 }
 
 func TestGoPprofFingerprinter_Fingerprint_NoMatch(t *testing.T) {
@@ -272,8 +271,8 @@ func TestGoPprofFingerprinter_Integration(t *testing.T) {
 <br>
 Types of profiles available:
 <table>
-<tr><td align=right>0<td><a href="goroutine?debug=2">goroutine</a>
-<tr><td align=right>0<td><a href="heap?debug=1">heap</a>
+<tr><td align=right>0<td><a href='goroutine?debug=2'>goroutine</a>
+<tr><td align=right>0<td><a href='heap?debug=1'>heap</a>
 </table>
 </body>
 </html>`)
@@ -389,7 +388,9 @@ func TestGoExpvarFingerprinter_Fingerprint_WithMemstatsAndCmdline(t *testing.T) 
 	assert.Contains(t, exposedVars, "custom_counter")
 }
 
-func TestGoExpvarFingerprinter_Fingerprint_MemstatsOnly(t *testing.T) {
+func TestGoExpvarFingerprinter_Fingerprint_MemstatsOnly_NoMatch(t *testing.T) {
+	// Real Go expvar always publishes both memstats and cmdline.
+	// Memstats alone should NOT match.
 	body := []byte(`{"memstats": {"Alloc": 1234567}}`)
 
 	fp := &GoExpvarFingerprinter{}
@@ -402,12 +403,25 @@ func TestGoExpvarFingerprinter_Fingerprint_MemstatsOnly(t *testing.T) {
 	}
 
 	result, err := fp.Fingerprint(resp, body)
-
 	require.NoError(t, err)
-	require.NotNil(t, result)
-	assert.Equal(t, "go_expvar", result.Technology)
-	assert.Equal(t, true, result.Metadata["has_memstats"])
-	assert.Equal(t, false, result.Metadata["has_cmdline"])
+	assert.Nil(t, result, "memstats alone should not match — real expvar publishes both")
+}
+
+func TestGoExpvarFingerprinter_Fingerprint_CmdlineOnly_NoMatch(t *testing.T) {
+	body := []byte(`{"cmdline": ["./myapp"]}`)
+
+	fp := &GoExpvarFingerprinter{}
+	header := http.Header{}
+	header.Set("Content-Type", "application/json")
+	resp := &http.Response{
+		StatusCode: 200,
+		Header:     header,
+		Body:       io.NopCloser(bytes.NewReader(body)),
+	}
+
+	result, err := fp.Fingerprint(resp, body)
+	require.NoError(t, err)
+	assert.Nil(t, result, "cmdline alone should not match — real expvar publishes both")
 }
 
 func TestGoExpvarFingerprinter_Fingerprint_NoMatch(t *testing.T) {
@@ -667,6 +681,7 @@ func TestGoNetTraceFingerprinter_Fingerprint_NoMatch(t *testing.T) {
 func TestGoExpvarFingerprinter_Fingerprint_MetadataCap(t *testing.T) {
 	vars := map[string]any{
 		"memstats": map[string]any{"Alloc": 1234},
+		"cmdline":  []string{"./myapp"},
 	}
 	for i := 0; i < 150; i++ {
 		vars[fmt.Sprintf("var_%03d", i)] = i
@@ -686,16 +701,18 @@ func TestGoExpvarFingerprinter_Fingerprint_MetadataCap(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	exposedVars := result.Metadata["exposed_vars"].([]string)
-	assert.LessOrEqual(t, len(exposedVars), maxMetadataEntries)
-	// Verify deterministic (sorted) order
-	for i := 1; i < len(exposedVars); i++ {
-		assert.True(t, exposedVars[i-1] <= exposedVars[i], "exposed_vars not sorted at index %d", i)
-	}
+	assert.Equal(t, maxMetadataEntries, len(exposedVars), "must cap at exactly %d entries", maxMetadataEntries)
+	// Sorted, so first 100 alphabetically from: cmdline, memstats, var_000..var_149
+	assert.Equal(t, "cmdline", exposedVars[0])
+	assert.Equal(t, "memstats", exposedVars[1])
+	assert.Equal(t, "var_000", exposedVars[2])
+	assert.Equal(t, "var_097", exposedVars[99])
 }
 
 func TestGoExpvarFingerprinter_Fingerprint_SanitizesControlChars(t *testing.T) {
 	vars := map[string]any{
 		"memstats":      map[string]any{"Alloc": 1234},
+		"cmdline":       []string{"./myapp"},
 		"clean_var":     1,
 		"\x00evil\x01":  2,
 	}
@@ -745,6 +762,42 @@ func TestGoNetTraceFingerprinter_Fingerprint_MetadataCap(t *testing.T) {
 	require.NotNil(t, result)
 	families := result.Metadata["trace_families"].([]string)
 	assert.LessOrEqual(t, len(families), maxMetadataEntries)
+}
+
+func TestGoDebugEndpoints_ProbeRegistration(t *testing.T) {
+	endpoints := GetProbeEndpoints()
+	assert.Equal(t, "/debug/vars", endpoints["go_expvar"], "go_expvar must be registered")
+	assert.Equal(t, "/debug/requests", endpoints["go_nettrace"], "go_nettrace must be registered")
+}
+
+func TestGoNetTraceFingerprinter_Fingerprint_SanitizesFamilyNames(t *testing.T) {
+	body := []byte(`<html><head><title>/debug/requests</title></head><body>
+<table id="tr-status">
+<tr><td class="family">` + "\x00evil\x01family" + `</td></tr>
+<tr><td class="family">clean.family</td></tr>
+</table>
+</body></html>`)
+
+	fp := &GoNetTraceFingerprinter{}
+	header := http.Header{}
+	header.Set("Content-Type", "text/html")
+	resp := &http.Response{
+		StatusCode: 200,
+		Header:     header,
+		Body:       io.NopCloser(bytes.NewReader(body)),
+	}
+
+	result, err := fp.Fingerprint(resp, body)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	families := result.Metadata["trace_families"].([]string)
+	for _, f := range families {
+		for _, c := range f {
+			assert.False(t, c < 0x20 || (c >= 0x7f && c <= 0x9f),
+				"control character found in sanitized family: %q", f)
+		}
+	}
+	assert.Contains(t, families, "clean.family")
 }
 
 func TestGoNetTraceFingerprinter_Fingerprint_DedupesFamilies(t *testing.T) {

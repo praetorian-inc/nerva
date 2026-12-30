@@ -48,8 +48,8 @@ import (
 var goVersionRegex = regexp.MustCompile(`go(\d+\.\d+\.\d+)`)
 
 // pprofProfileRegex extracts profile names from href links.
-// Matches patterns like <a href="goroutine?debug=2">goroutine</a>
-var pprofProfileRegex = regexp.MustCompile(`href="([a-z]+)\?`)
+// Real Go pprof uses single quotes: href='goroutine?debug=2'
+var pprofProfileRegex = regexp.MustCompile(`href=['"]([a-z]+)\?`)
 
 // GoPprofFingerprinter detects Go pprof debug endpoints via /debug/pprof/ index page.
 type GoPprofFingerprinter struct{}
@@ -182,11 +182,11 @@ func (f *GoExpvarFingerprinter) Fingerprint(resp *http.Response, body []byte) (*
 	memstatsRaw, hasMemstats := vars["memstats"]
 	cmdlineRaw, hasCmdline := vars["cmdline"]
 
-	// Require at least one Go-specific key with the correct JSON type.
-	// memstats must be an object, cmdline must be an array.
+	// Go's expvar handler always publishes both memstats (object) and cmdline (array).
+	// Require both to avoid false positives on generic JSON endpoints.
 	memstatsValid := hasMemstats && len(memstatsRaw) > 0 && memstatsRaw[0] == '{'
 	cmdlineValid := hasCmdline && len(cmdlineRaw) > 0 && cmdlineRaw[0] == '['
-	if !memstatsValid && !cmdlineValid {
+	if !memstatsValid || !cmdlineValid {
 		return nil, nil
 	}
 
