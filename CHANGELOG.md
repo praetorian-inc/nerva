@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Report TLS 1.3 servers that accept only pure ML-KEM-1024 key exchange, which were reported as no service. When neither the default nor the classical-only ClientHello is accepted and the server refused one of them with an alert such as `handshake_failure`, the scan makes one more attempt that offers only `MLKEM1024` (LAB-9073). Servers that hang up without an alert are still not detected.
 - Stop reading the Debian revision counter in an Ubuntu package version (the `3ubuntu13.20` of `SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.20`) as an Ubuntu release, which reported `ubuntu_linux:13.20` instead of `24.04` (ENG-12536).
 - MongoDB servers that require TLS (`net.tls.mode: requireTLS`) are now detected. A TLS variant of the MongoDB plugin runs on 27017 over a TLS connection and reports `transport: tcptls` with `tls: true`; before, only the plaintext probe existed, so a TLS-only MongoDB was reported as no service (#458). The TLS probe runs after HTTPS on other TLS ports, so it does not slow down HTTPS detection. Servers that also require a client certificate (`net.tls.CAFile` without `allowConnectionsWithoutCertificates`) are still not detected, because the scanner presents no client certificate.
 - Stop the Oracle MFT, OUAF/UTA, EBS and Spatial Studio plugins treating a redirect that repeats the requested path as product evidence, and require an OUAF-specific marker on `/ouaf/rest` (LAB-8526).
