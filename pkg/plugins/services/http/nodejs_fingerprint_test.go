@@ -135,11 +135,15 @@ func TestFingerprint_NodeJSVersionCPE(t *testing.T) {
 }
 
 // TestRun_NodeJSOpenMetrics runs the whole HTTP plugin, where AnonymousAccess
-// is set: an OpenMetrics Content-Type must survive the wire into Match, and the
-// /metrics probe must send Accept: text/plain.
+// is set: an OpenMetrics Content-Type must survive the wire into Match, and
+// every /metrics probe must send Accept: text/plain.
 func TestRun_NodeJSOpenMetrics(t *testing.T) {
-	// Only a wrong value is kept: tgi_metrics probes /metrics too, in random
-	// order, so the last value seen would not necessarily be Node.js's.
+	// nodejs_metrics and tgi_metrics both probe /metrics with Accept: text/plain,
+	// and the handler cannot tell them apart. This assertion therefore covers
+	// BOTH probes, so a TGI change fails this Node.js test too. That is deliberate:
+	// the constant's unit pin in nodejs_metrics_test.go does not prove that
+	// services/http puts the value on the wire. LAB-10687, which reworks the probe
+	// loop, is the natural point to give the /metrics contract its own test.
 	var wrongAccept atomic.Value
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -162,7 +166,7 @@ func TestRun_NodeJSOpenMetrics(t *testing.T) {
 
 	assert.Contains(t, payload.CPEs, testNodeVersionedCPE)
 	require.Equal(t, "24.24.0", payload.FingerprintMetadata["Node.js"]["version"])
-	assert.Nil(t, wrongAccept.Load(), "a /metrics probe did not send Accept: text/plain")
+	assert.Nil(t, wrongAccept.Load(), "a /metrics probe (nodejs_metrics or tgi_metrics) did not send Accept: text/plain")
 
 	// LAB-9094 AC1.
 	assert.False(t, service.AnonymousAccess)
