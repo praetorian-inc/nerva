@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"net/http"
 	"regexp"
+	"strings"
 )
 
 var (
@@ -45,7 +46,11 @@ func (f *CiscoFMCFingerprinter) ProbeAccept() string {
 }
 
 func (f *CiscoFMCFingerprinter) Match(resp *http.Response) bool {
-	return resp != nil && resp.StatusCode == http.StatusOK
+	if resp == nil || resp.StatusCode != http.StatusOK {
+		return false
+	}
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	return ct == "" || strings.Contains(ct, "text/html")
 }
 
 func (f *CiscoFMCFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {

@@ -124,3 +124,26 @@ func TestCiscoFMCFingerprinter_RequiresOKStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestCiscoFMCFingerprinter_ContentType(t *testing.T) {
+	tests := []struct {
+		name     string
+		header   http.Header
+		detected bool
+	}{
+		{"missing", nil, true},
+		{"html with charset", http.Header{"Content-Type": {"Text/HTML; charset=utf-8"}}, true},
+		{"json", http.Header{"Content-Type": {"application/json"}}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := ciscoFMCResponse(http.StatusOK)
+			resp.Header = tt.header
+
+			result, err := (&CiscoFMCFingerprinter{}).Fingerprint(resp, ciscoFMCLoginPage(t))
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.detected, result != nil)
+		})
+	}
+}
