@@ -80,8 +80,8 @@ func TestSplunkFingerprinter_Fingerprint(t *testing.T) {
 
 // --- SplunkWebFingerprinter (active, login page) ---
 
-// Realistic Splunk 10.9.0.3 login page (verified by Anushka against real instance).
-// Note: modern Splunk uses a build hash in asset URLs, not a version number.
+// Hand-written Splunk 10.9.0.3 login page fixture based on observed markers.
+// Modern Splunk uses a build hash in asset URLs, not a version number.
 const splunkLoginPage = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -200,6 +200,8 @@ func TestSplunkWebFingerprinter_Fingerprint_NoMatch(t *testing.T) {
 		{"empty page", ``},
 		{"mentions Splunk but no markers", `<html><body><h1>Splunk Dashboard</h1></body></html>`},
 		{"reflected probe path", `<html><body><p>404 Not Found: /en-US/account/login</p></body></html>`},
+		{"author meta only (no partials)", `<html><head><meta name="author" content="Splunk Inc."></head><body></body></html>`},
+		{"partials only (no author)", `<html><body><script type="text/json" id="splunkd-partials">{"app":"launcher"}</script></body></html>`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -297,6 +299,7 @@ func TestSplunkServerInfoFingerprinter_Fingerprint_NoMatch(t *testing.T) {
 		body string
 	}{
 		{"non-Splunk XML", `<?xml version="1.0"?><rss><channel><title>News</title></channel></rss>`},
+		{"version but no Splunk namespace", `<?xml version="1.0"?><feed><generator version="1.2.3"/></feed>`},
 		{"empty feed", `<?xml version="1.0"?><feed></feed>`},
 		{"Splunk namespace but no generator", `<?xml version="1.0"?><feed xmlns:s="http://dev.splunk.com/ns/rest"><title>splunkd</title></feed>`},
 		{"invalid XML", `not xml at all`},
@@ -321,9 +324,8 @@ func TestSplunkServerInfoFingerprinter_Fingerprint_NoMatch(t *testing.T) {
 // --- Probe registration ---
 
 func TestSplunk_ProbeRegistration(t *testing.T) {
-	probes := GetProbeEndpoints()
-	assert.Equal(t, "/en-US/account/login", probes["splunk_web"])
-	assert.Equal(t, "/", probes["splunk_server_info"])
+	assert.Equal(t, "/en-US/account/login", (&SplunkWebFingerprinter{}).ProbeEndpoint())
+	assert.Equal(t, "/", (&SplunkServerInfoFingerprinter{}).ProbeEndpoint())
 }
 
 // --- CPE builder ---

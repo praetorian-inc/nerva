@@ -27,7 +27,7 @@ type SplunkFingerprinter struct{}
 // SplunkWebFingerprinter detects Splunk Web via the login page at /en-US/account/login.
 type SplunkWebFingerprinter struct{}
 
-// SplunkServerInfoFingerprinter detects Splunkd management API via /services/server/info.
+// SplunkServerInfoFingerprinter detects Splunkd via the root Atom feed on port 8089.
 type SplunkServerInfoFingerprinter struct{}
 
 // splunkVersionRegex validates Splunk version format (prevents CPE injection).
@@ -46,7 +46,6 @@ var splunkGeneratorVersionRegex = regexp.MustCompile(`<generator[^>]+version="(\
 const splunkRestNamespace = "http://dev.splunk.com/ns/rest"
 
 const splunkMaxBodySize = 2 * 1024 * 1024
-
 
 func init() {
 	Register(&SplunkFingerprinter{})
@@ -125,7 +124,6 @@ func buildSplunkCPE(version string) string {
 	return fmt.Sprintf("cpe:2.3:a:splunk:splunk:%s:*:*:*:*:*:*:*", version)
 }
 
-
 // --- SplunkWebFingerprinter ---
 
 func (f *SplunkWebFingerprinter) Name() string {
@@ -160,7 +158,7 @@ func (f *SplunkWebFingerprinter) Fingerprint(resp *http.Response, body []byte) (
 	// Require both to avoid false positives on other apps.
 	hasPartials := strings.Contains(bodyStr, `id="splunkd-partials"`)
 	hasAuthor := strings.Contains(bodyStr, `content="Splunk Inc."`)
-	if !hasPartials && !hasAuthor {
+	if !hasPartials || !hasAuthor {
 		return nil, nil
 	}
 
