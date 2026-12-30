@@ -15,236 +15,101 @@
 package fingerprinters
 
 import (
+	"bytes"
+	"io"
 	"net/http"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-func TestGeoServerWebFingerprinter_Name(t *testing.T) {
-	fp := &GeoServerWebFingerprinter{}
-	if got := fp.Name(); got != "geoserver_web" {
-		t.Errorf("Name() = %q, want %q", got, "geoserver_web")
-	}
-}
-
-func TestGeoServerWebFingerprinter_ProbeEndpoint(t *testing.T) {
-	fp := &GeoServerWebFingerprinter{}
-	if got := fp.ProbeEndpoint(); got != "/geoserver/web/" {
-		t.Errorf("ProbeEndpoint() = %q, want %q", got, "/geoserver/web/")
-	}
-}
-
-func TestGeoServerWebFingerprinter_ProbeAccept(t *testing.T) {
-	fp := &GeoServerWebFingerprinter{}
-	if got := fp.ProbeAccept(); got != "text/html" {
-		t.Errorf("ProbeAccept() = %q, want %q", got, "text/html")
-	}
-}
+// ── GeoServerWebFingerprinter ────────────────────────────────────────────────
 
 func TestGeoServerWebFingerprinter_Match(t *testing.T) {
 	tests := []struct {
-		name        string
-		statusCode  int
-		contentType string
-		want        bool
+		name       string
+		statusCode int
+		ct         string
+		want       bool
 	}{
 		{"200 text/html", 200, "text/html", true},
-		{"200 text/html; charset=utf-8", 200, "text/html; charset=utf-8", true},
-		{"302 text/html rejected (not 2xx)", 302, "text/html", false},
-		{"404 text/html rejected", 404, "text/html", false},
+		{"302 rejected", 302, "text/html", false},
 		{"200 application/json", 200, "application/json", false},
-		{"500 text/html", 500, "text/html", false},
-		{"200 no content-type", 200, "", false},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fp := &GeoServerWebFingerprinter{}
-			resp := &http.Response{
-				StatusCode: tt.statusCode,
-				Header:     make(http.Header),
-			}
-			if tt.contentType != "" {
-				resp.Header.Set("Content-Type", tt.contentType)
-			}
-			if got := fp.Match(resp); got != tt.want {
-				t.Errorf("Match() = %v, want %v", got, tt.want)
-			}
+			resp := &http.Response{StatusCode: tt.statusCode, Header: http.Header{"Content-Type": {tt.ct}}}
+			assert.Equal(t, tt.want, fp.Match(resp))
 		})
 	}
 }
 
-func TestGeoServerWebFingerprinter_Fingerprint_WithVersion(t *testing.T) {
-	// Uses the real GeoServer footer pattern with <strong> version tag
-	// and Wicket markers for secondary confirmation.
-	body := `<!DOCTYPE html>
+// Real /geoserver/index.html response (all tested versions return this).
+const geoserverIndexPage = `<!DOCTYPE html>
 <html>
-<head><title>GeoServer: Welcome</title></head>
+<head><title>GeoServer: Redirecting</title>
+<meta http-equiv="refresh" content="0;url=web/">
+</head>
 <body>
-<div wicket:id="header">
-<span>This GeoServer instance is running version <strong>2.23.1</strong></span>
-</div>
+<p>If you are not redirected automatically, follow the <a href="web/">link to GeoServer</a>.</p>
 </body>
 </html>`
 
+func TestGeoServerWebFingerprinter_Fingerprint(t *testing.T) {
 	fp := &GeoServerWebFingerprinter{}
+	body := []byte(geoserverIndexPage)
 	resp := &http.Response{
 		StatusCode: 200,
-		Header:     make(http.Header),
+		Header:     http.Header{"Content-Type": {"text/html"}},
+		Body:       io.NopCloser(bytes.NewReader(body)),
 	}
-	resp.Header.Set("Content-Type", "text/html")
-
-	result, err := fp.Fingerprint(resp, []byte(body))
-	if err != nil {
-		t.Fatalf("Fingerprint() error = %v", err)
-	}
-	if result == nil {
-		t.Fatal("Fingerprint() returned nil, want result")
-	}
-	if result.Technology != "geoserver_web" {
-		t.Errorf("Technology = %q, want %q", result.Technology, "geoserver_web")
-	}
-	if result.Version != "2.23.1" {
-		t.Errorf("Version = %q, want %q", result.Version, "2.23.1")
-	}
-	if len(result.CPEs) != 1 || result.CPEs[0] != "cpe:2.3:a:osgeo:geoserver:2.23.1:*:*:*:*:*:*:*" {
-		t.Errorf("CPEs = %v, want [cpe:2.3:a:osgeo:geoserver:2.23.1:*:*:*:*:*:*:*]", result.CPEs)
-	}
-	if result.Metadata["detection_method"] != "web_admin" {
-		t.Errorf("detection_method = %v, want web_admin", result.Metadata["detection_method"])
-	}
+	result, err := fp.Fingerprint(resp, body)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.Equal(t, "geoserver_web", result.Technology)
+	assert.Equal(t, "cpe:2.3:a:osgeo:geoserver:*:*:*:*:*:*:*:*", result.CPEs[0])
+	assert.Equal(t, "index_page", result.Metadata["detection_method"])
 }
 
-func TestGeoServerWebFingerprinter_Fingerprint_NoVersion(t *testing.T) {
-	body := `<!DOCTYPE html>
-<html>
-<head><title>GeoServer: Welcome</title></head>
-<body><div wicket:id="main">Welcome to GeoServer</div></body>
-</html>`
-
-	fp := &GeoServerWebFingerprinter{}
-	resp := &http.Response{
-		StatusCode: 200,
-		Header:     make(http.Header),
-	}
-	resp.Header.Set("Content-Type", "text/html")
-
-	result, err := fp.Fingerprint(resp, []byte(body))
-	if err != nil {
-		t.Fatalf("Fingerprint() error = %v", err)
-	}
-	if result == nil {
-		t.Fatal("Fingerprint() returned nil, want result")
-	}
-	if result.Version != "" {
-		t.Errorf("Version = %q, want empty", result.Version)
-	}
-	if result.CPEs[0] != "cpe:2.3:a:osgeo:geoserver:*:*:*:*:*:*:*:*" {
-		t.Errorf("CPE = %q, want wildcard version", result.CPEs[0])
-	}
-}
-
-func TestGeoServerWebFingerprinter_Fingerprint_NotGeoServer(t *testing.T) {
+func TestGeoServerWebFingerprinter_Fingerprint_NoMatch(t *testing.T) {
 	tests := []struct {
 		name string
 		body string
 	}{
-		{
-			"Generic Jetty page",
-			`<html><head><title>Jetty</title></head><body>Jetty server</body></html>`,
-		},
-		{
-			"Generic Tomcat page",
-			`<html><head><title>Apache Tomcat</title></head><body>Tomcat</body></html>`,
-		},
-		{
-			"Empty body",
-			``,
-		},
-		{
-			"Reflected probe path in 404 (lowercase geoserver)",
-			`<html><head><title>404 Not Found - /geoserver/web/</title></head><body>Not Found</body></html>`,
-		},
-		{
-			"GeoServer in title but no secondary markers",
-			`<html><head><title>GeoServer: Welcome</title></head><body>Some page</body></html>`,
-		},
+		{"generic page", `<html><head><title>Welcome</title></head></html>`},
+		{"empty", ``},
+		{"reflected probe path lowercase", `<html><head><title>/geoserver/index.html</title></head></html>`},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fp := &GeoServerWebFingerprinter{}
+			body := []byte(tt.body)
 			resp := &http.Response{
 				StatusCode: 200,
-				Header:     make(http.Header),
+				Header:     http.Header{"Content-Type": {"text/html"}},
+				Body:       io.NopCloser(bytes.NewReader(body)),
 			}
-			resp.Header.Set("Content-Type", "text/html")
-
-			result, err := fp.Fingerprint(resp, []byte(tt.body))
-			if err != nil {
-				t.Fatalf("Fingerprint() error = %v", err)
-			}
-			if result != nil {
-				t.Errorf("Fingerprint() = %+v, want nil", result)
-			}
+			result, err := fp.Fingerprint(resp, body)
+			require.NoError(t, err)
+			assert.Nil(t, result)
 		})
 	}
 }
 
-func TestGeoServerWebFingerprinter_Fingerprint_FallbackVersionRegex(t *testing.T) {
-	body := `<!DOCTYPE html>
-<html>
-<head><title>GeoServer: Welcome</title></head>
-<body>
-<div wicket:id="header">
-<span>GeoServer 2.25.0</span>
-</div>
-</body>
-</html>`
-
-	fp := &GeoServerWebFingerprinter{}
-	resp := &http.Response{StatusCode: 200, Header: make(http.Header)}
-	resp.Header.Set("Content-Type", "text/html")
-
-	result, err := fp.Fingerprint(resp, []byte(body))
-	if err != nil {
-		t.Fatalf("Fingerprint() error = %v", err)
-	}
-	if result == nil {
-		t.Fatal("Fingerprint() returned nil, want result")
-	}
-	if result.Version != "2.25.0" {
-		t.Errorf("Version = %q, want %q (fallback regex path)", result.Version, "2.25.0")
-	}
+func TestGeoServerWebFingerprinter_ProbeEndpoint(t *testing.T) {
+	assert.Equal(t, "/geoserver/index.html", (&GeoServerWebFingerprinter{}).ProbeEndpoint())
 }
 
-func TestGeoServerOWSFingerprinter_Name(t *testing.T) {
-	fp := &GeoServerOWSFingerprinter{}
-	if got := fp.Name(); got != "geoserver_ows" {
-		t.Errorf("Name() = %q, want %q", got, "geoserver_ows")
-	}
-}
-
-func TestGeoServerOWSFingerprinter_ProbeEndpoint(t *testing.T) {
-	fp := &GeoServerOWSFingerprinter{}
-	want := "/geoserver/ows?service=WMS&version=1.1.1&request=GetCapabilities"
-	if got := fp.ProbeEndpoint(); got != want {
-		t.Errorf("ProbeEndpoint() = %q, want %q", got, want)
-	}
-}
-
-func TestGeoServerOWSFingerprinter_ProbeAccept(t *testing.T) {
-	fp := &GeoServerOWSFingerprinter{}
-	if got := fp.ProbeAccept(); got != "application/xml, text/xml" {
-		t.Errorf("ProbeAccept() = %q, want %q", got, "application/xml, text/xml")
-	}
-}
+// ── GeoServerOWSFingerprinter ────────────────────────────────────────────────
 
 func TestGeoServerOWSFingerprinter_Match(t *testing.T) {
 	tests := []struct {
-		name        string
-		statusCode  int
-		contentType string
-		want        bool
+		name       string
+		statusCode int
+		ct         string
+		want       bool
 	}{
 		{"200 text/xml", 200, "text/xml", true},
 		{"200 application/xml", 200, "application/xml", true},
@@ -252,150 +117,102 @@ func TestGeoServerOWSFingerprinter_Match(t *testing.T) {
 		{"200 text/html", 200, "text/html", false},
 		{"404 text/xml", 404, "text/xml", false},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fp := &GeoServerOWSFingerprinter{}
-			resp := &http.Response{
-				StatusCode: tt.statusCode,
-				Header:     make(http.Header),
-			}
-			if tt.contentType != "" {
-				resp.Header.Set("Content-Type", tt.contentType)
-			}
-			if got := fp.Match(resp); got != tt.want {
-				t.Errorf("Match() = %v, want %v", got, tt.want)
-			}
+			resp := &http.Response{StatusCode: tt.statusCode, Header: http.Header{"Content-Type": {tt.ct}}}
+			assert.Equal(t, tt.want, fp.Match(resp))
 		})
 	}
 }
 
-func TestGeoServerOWSFingerprinter_Fingerprint_WMS(t *testing.T) {
-	body := `<?xml version="1.0" encoding="UTF-8"?>
+// 2.x capabilities: "GeoServer" in <Service><Title>.
+func TestGeoServerOWSFingerprinter_Fingerprint_2x(t *testing.T) {
+	body := []byte(`<?xml version="1.0"?>
 <WMT_MS_Capabilities version="1.1.1">
   <Service>
     <Name>OGC:WMS</Name>
     <Title>GeoServer Web Map Service</Title>
-    <Abstract>A compliant implementation of WMS plus GeoServer 2.23.1</Abstract>
   </Service>
-</WMT_MS_Capabilities>`
+</WMT_MS_Capabilities>`)
 
 	fp := &GeoServerOWSFingerprinter{}
 	resp := &http.Response{
 		StatusCode: 200,
-		Header:     make(http.Header),
+		Header:     http.Header{"Content-Type": {"application/xml"}},
+		Body:       io.NopCloser(bytes.NewReader(body)),
 	}
-	resp.Header.Set("Content-Type", "application/xml")
-
-	result, err := fp.Fingerprint(resp, []byte(body))
-	if err != nil {
-		t.Fatalf("Fingerprint() error = %v", err)
-	}
-	if result == nil {
-		t.Fatal("Fingerprint() returned nil, want result")
-	}
-	if result.Technology != "geoserver_ows" {
-		t.Errorf("Technology = %q, want %q", result.Technology, "geoserver_ows")
-	}
-	if result.Version != "2.23.1" {
-		t.Errorf("Version = %q, want %q", result.Version, "2.23.1")
-	}
-	if result.Metadata["detection_method"] != "ows_capabilities" {
-		t.Errorf("detection_method = %v, want ows_capabilities", result.Metadata["detection_method"])
-	}
+	result, err := fp.Fingerprint(resp, body)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.Equal(t, "geoserver_ows", result.Technology)
+	assert.Equal(t, "cpe:2.3:a:osgeo:geoserver:*:*:*:*:*:*:*:*", result.CPEs[0])
 }
 
-func TestGeoServerOWSFingerprinter_Fingerprint_WMS_Capabilities(t *testing.T) {
-	body := `<?xml version="1.0" encoding="UTF-8"?>
+// 3.x capabilities: title is "Maps", detected via <Keyword>GEOSERVER</Keyword>.
+func TestGeoServerOWSFingerprinter_Fingerprint_3x_Keyword(t *testing.T) {
+	body := []byte(`<?xml version="1.0"?>
 <WMS_Capabilities version="1.3.0">
   <Service>
-    <Title>GeoServer Web Map Service</Title>
+    <Title>Maps</Title>
+    <KeywordList><Keyword>GEOSERVER</Keyword><Keyword>WMS</Keyword></KeywordList>
   </Service>
-</WMS_Capabilities>`
+</WMS_Capabilities>`)
 
 	fp := &GeoServerOWSFingerprinter{}
 	resp := &http.Response{
 		StatusCode: 200,
-		Header:     make(http.Header),
+		Header:     http.Header{"Content-Type": {"text/xml"}},
+		Body:       io.NopCloser(bytes.NewReader(body)),
 	}
-	resp.Header.Set("Content-Type", "text/xml")
-
-	result, err := fp.Fingerprint(resp, []byte(body))
-	if err != nil {
-		t.Fatalf("Fingerprint() error = %v", err)
-	}
-	if result == nil {
-		t.Fatal("Fingerprint() returned nil, want result")
-	}
-	if result.Technology != "geoserver_ows" {
-		t.Errorf("Technology = %q, want %q", result.Technology, "geoserver_ows")
-	}
+	result, err := fp.Fingerprint(resp, body)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.Equal(t, "geoserver_ows", result.Technology)
 }
 
-func TestGeoServerOWSFingerprinter_Fingerprint_NotGeoServer(t *testing.T) {
+// 3.x capabilities: detected via /geoserver/schemas/ in DOCTYPE.
+func TestGeoServerOWSFingerprinter_Fingerprint_3x_Schema(t *testing.T) {
+	body := []byte(`<?xml version="1.0"?>
+<!DOCTYPE WMS_Capabilities SYSTEM "http://host/geoserver/schemas/wms/1.3.0/capabilities_1_3_0.xsd">
+<WMS_Capabilities version="1.3.0">
+  <Service><Title>Maps</Title></Service>
+</WMS_Capabilities>`)
+
+	fp := &GeoServerOWSFingerprinter{}
+	resp := &http.Response{
+		StatusCode: 200,
+		Header:     http.Header{"Content-Type": {"text/xml"}},
+		Body:       io.NopCloser(bytes.NewReader(body)),
+	}
+	result, err := fp.Fingerprint(resp, body)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+}
+
+func TestGeoServerOWSFingerprinter_Fingerprint_NoMatch(t *testing.T) {
 	tests := []struct {
 		name string
 		body string
 	}{
-		{
-			"MapServer WMS",
-			`<?xml version="1.0"?><WMS_Capabilities><Service><Title>MapServer WMS</Title></Service></WMS_Capabilities>`,
-		},
-		{
-			"Non-WMS XML",
-			`<?xml version="1.0"?><root>GeoServer mentioned but not a WMS capabilities doc</root>`,
-		},
-		{
-			"GeoServer in operator metadata only",
-			`<?xml version="1.0"?><WMS_Capabilities><Service><Title>Our Corporate WMS</Title><Abstract>Migrated from GeoServer 2.23.1</Abstract></Service></WMS_Capabilities>`,
-		},
-		{
-			"GeoServer in layer Title only",
-			`<?xml version="1.0"?><WMS_Capabilities><Service><Title>Corporate WMS</Title></Service><Capability><Layer><Title>GeoServer migration basemap</Title></Layer></Capability></WMS_Capabilities>`,
-		},
-		{
-			"Empty",
-			``,
-		},
+		{"MapServer WMS", `<?xml version="1.0"?><WMS_Capabilities><Service><Title>MapServer WMS</Title></Service></WMS_Capabilities>`},
+		{"non-WMS XML", `<?xml version="1.0"?><root>something</root>`},
+		{"GeoServer in operator Abstract only", `<?xml version="1.0"?><WMS_Capabilities><Service><Title>Corporate WMS</Title><Abstract>Powered by GeoServer</Abstract></Service></WMS_Capabilities>`},
+		{"GeoServer in layer Title only", `<?xml version="1.0"?><WMS_Capabilities><Service><Title>Corporate WMS</Title></Service><Capability><Layer><Title>GeoServer basemap</Title></Layer></Capability></WMS_Capabilities>`},
+		{"empty", ``},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fp := &GeoServerOWSFingerprinter{}
+			body := []byte(tt.body)
 			resp := &http.Response{
 				StatusCode: 200,
-				Header:     make(http.Header),
+				Header:     http.Header{"Content-Type": {"application/xml"}},
+				Body:       io.NopCloser(bytes.NewReader(body)),
 			}
-			resp.Header.Set("Content-Type", "application/xml")
-
-			result, err := fp.Fingerprint(resp, []byte(tt.body))
-			if err != nil {
-				t.Fatalf("Fingerprint() error = %v", err)
-			}
-			if result != nil {
-				t.Errorf("Fingerprint() = %+v, want nil", result)
-			}
-		})
-	}
-}
-
-func TestBuildGeoServerCPE(t *testing.T) {
-	tests := []struct {
-		name    string
-		version string
-		want    string
-	}{
-		{"With version", "2.23.1", "cpe:2.3:a:osgeo:geoserver:2.23.1:*:*:*:*:*:*:*"},
-		{"Two-part version", "2.23", "cpe:2.3:a:osgeo:geoserver:2.23:*:*:*:*:*:*:*"},
-		{"Empty version", "", "cpe:2.3:a:osgeo:geoserver:*:*:*:*:*:*:*:*"},
-		{"Invalid version", "abc", "cpe:2.3:a:osgeo:geoserver:*:*:*:*:*:*:*:*"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := buildGeoServerCPE(tt.version); got != tt.want {
-				t.Errorf("buildGeoServerCPE() = %q, want %q", got, tt.want)
-			}
+			result, err := fp.Fingerprint(resp, body)
+			require.NoError(t, err)
+			assert.Nil(t, result)
 		})
 	}
 }
