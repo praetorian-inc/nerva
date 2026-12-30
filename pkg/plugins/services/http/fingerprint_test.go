@@ -18,11 +18,13 @@ import (
 	"bytes"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	wappalyzer "github.com/projectdiscovery/wappalyzergo"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/praetorian-inc/nerva/pkg/plugins/fingerprinters"
 )
@@ -175,7 +177,7 @@ func TestFingerprint_PHPTechnologyCPE(t *testing.T) {
 				Header:     header,
 				Body:       io.NopCloser(bytes.NewBuffer(nil)),
 			}
-			technologies, cpes, _, _, _, _, _, ferr := fingerprint(resp, wappalyzerClient, nil, "", "", false)
+			technologies, cpes, _, _, _, _, _, ferr := fingerprint(resp, wappalyzerClient, nil, "", "", false, nil)
 			assert.NoError(t, ferr)
 			if tt.forbidPHP {
 				for _, tech := range technologies {
@@ -189,6 +191,44 @@ func TestFingerprint_PHPTechnologyCPE(t *testing.T) {
 			assert.Contains(t, technologies, tt.wantTech)
 			assert.Contains(t, cpes, tt.wantCPE)
 		})
+	}
+}
+
+func TestFingerprint_Drupal(t *testing.T) {
+	wappalyzerClient, err := wappalyzer.New()
+	require.NoError(t, err)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=UTF-8")
+		if r.URL.Path != "/core/install.php" {
+			w.Header().Set("Location", "/core/install.php")
+			w.WriteHeader(http.StatusFound)
+			_, _ = io.WriteString(w, `<title>Redirecting to /core/install.php</title>`)
+			return
+		}
+		_, _ = io.WriteString(w, `<meta name="Generator" content="Drupal 11 (https://www.drupal.org)" />
+<script src="/core/misc/drupal.js?v=11.5.1"></script>
+<input type="hidden" name="form_id" value="install_select_language_form"/>`)
+	}))
+	defer server.Close()
+
+	client := server.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Get(server.URL)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	technologies, cpes, metadata, fingerprintedTechs, findings, _, _, err := fingerprint(resp, wappalyzerClient, client, server.URL, "", true, nil)
+	require.NoError(t, err)
+	assert.Contains(t, technologies, "drupal")
+	assert.Contains(t, technologies, "drupal:11.5.1")
+	assert.Contains(t, cpes, "cpe:2.3:a:drupal:drupal:11.5.1:*:*:*:*:*:*:*")
+	assert.Equal(t, map[string]any{"installer_exposed": true}, metadata["drupal"])
+	for _, tech := range fingerprintedTechs {
+		assert.NotContains(t, tech.name, "drupal")
+	}
+	for _, finding := range findings {
+		assert.NotContains(t, strings.ToLower(finding.ID+finding.Description), "drupal")
 	}
 }
 
@@ -328,7 +368,7 @@ func TestFingerprint_TitleExtraction(t *testing.T) {
 				Header:     http.Header{"Content-Type": []string{tt.contentType}},
 				Body:       io.NopCloser(bytes.NewBufferString(tt.body)),
 			}
-			_, _, _, _, _, title, _, err := fingerprint(resp, wappalyzerClient, nil, "", "", false)
+			_, _, _, _, _, title, _, err := fingerprint(resp, wappalyzerClient, nil, "", "", false, nil)
 			assert.NoError(t, err)
 			assert.Equal(t, tt.expectedTitle, title)
 		})
@@ -428,7 +468,7 @@ func TestFingerprint_TitleEdgeCases(t *testing.T) {
 				Header:     http.Header{"Content-Type": []string{tt.contentType}},
 				Body:       io.NopCloser(bytes.NewBufferString(tt.body)),
 			}
-			_, _, _, _, _, title, _, err := fingerprint(resp, wappalyzerClient, nil, "", "", false)
+			_, _, _, _, _, title, _, err := fingerprint(resp, wappalyzerClient, nil, "", "", false, nil)
 			assert.NoError(t, err)
 			assert.Equal(t, tt.expectedTitle, title)
 		})
@@ -511,4 +551,27 @@ func TestProcessFingerprintResult_EmptyTechWithMetadata(t *testing.T) {
 	assert.Nil(t, cpes)
 	assert.NotNil(t, metadata, "metadata must be accessible even with empty Technology")
 	assert.Equal(t, "-1787112514", metadata["favicon_hash"])
+}
+
+// Runs the real registry and probe phase, so it also covers registration and the probe request.
+func TestFingerprint_IvantiSentryProbe(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/mics/login.jsp" || r.Header.Get("Accept") != "text/html" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html;charset=UTF-8")
+		_, _ = io.WriteString(w, `<title>Ivanti System Manager: Sign In</title><link href="css/login.css?10.5.1"><img src="sentry-ivanti-logo.png">`)
+	}))
+	defer server.Close()
+
+	wappalyzerClient, err := wappalyzer.New()
+	require.NoError(t, err)
+	resp, err := server.Client().Get(server.URL)
+	require.NoError(t, err)
+
+	technologies, cpes, _, _, _, _, _, err := fingerprint(resp, wappalyzerClient, server.Client(), server.URL, "", false, nil)
+	require.NoError(t, err)
+	assert.Contains(t, technologies, "ivanti-sentry:10.5.1")
+	assert.Contains(t, cpes, "cpe:2.3:a:ivanti:standalone_sentry:10.5.1:*:*:*:*:*:*:*")
 }
