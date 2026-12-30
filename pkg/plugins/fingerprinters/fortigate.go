@@ -153,10 +153,8 @@ func parseFortiGateETagTimestamp(etag string) (string, bool) {
 	return buildDate, true
 }
 
-var fortinetOtherProductRegex = regexp.MustCompile(`(?i)(?:<title[^>]*>[^<]*(?:FortiWeb|FortiProxy)[^<]*</title>|/fwb/|fortiweb-login|fortiproxy-login|/fprx/)`)
-
 func isFortinetOtherProduct(body string) bool {
-	return fortinetOtherProductRegex.MatchString(body)
+	return IsFortiWeb(body)
 }
 
 // buildFortiGateCPE constructs a CPE string for FortiGate/FortiOS.
