@@ -15,6 +15,7 @@
 package plugins
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -1086,12 +1087,13 @@ func CreateHTTPServiceFrom(target Target, m Metadata, tls bool, version string, 
 }
 
 type Target struct {
-	Address    netip.AddrPort
-	Host       string
-	Misconfigs bool
-	Deep       bool
-	DialTCP    func(address string, timeout time.Duration) (net.Conn, error)
-	DialUDP    func(address string, timeout time.Duration) (net.Conn, error)
+	Address      netip.AddrPort
+	Host         string
+	Misconfigs   bool
+	Deep         bool
+	DialTCP      func(address string, timeout time.Duration) (net.Conn, error)
+	DialUDP      func(address string, timeout time.Duration) (net.Conn, error)
+	DialFollowup func(context.Context) (net.Conn, error) `json:"-"`
 }
 
 // FollowupTCP opens a fresh TCP connection through DialTCP when the scan
