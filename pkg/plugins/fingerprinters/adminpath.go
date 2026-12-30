@@ -23,9 +23,9 @@ import (
 	"github.com/praetorian-inc/nerva/pkg/plugins"
 )
 
-// adminPathUserAgent is the User-Agent sent for admin path probe requests.
+// probeUserAgent is the User-Agent of the admin path and BeyondTrust RS probes.
 // Kept in sync with the value used by the HTTP service plugin.
-const adminPathUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36"
+const probeUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36"
 
 // AdminPathFingerprinter probes common admin and login paths when --deep is
 // enabled. It implements DeepHTTPFingerprinter but never matches on the root
@@ -105,7 +105,7 @@ func probeAdminPath(client *http.Client, baseURL, host string, entry adminPathEn
 		return nil, err
 	}
 
-	req.Header.Set("User-Agent", adminPathUserAgent)
+	req.Header.Set("User-Agent", probeUserAgent)
 	if host != "" && !strings.ContainsAny(host, "\r\n") {
 		req.Host = host
 	}

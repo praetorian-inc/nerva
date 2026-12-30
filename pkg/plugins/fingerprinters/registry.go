@@ -88,14 +88,13 @@ type DeepHTTPFingerprinter interface {
 	DeepProbe(client *http.Client, baseURL, host string) []plugins.SecurityFinding
 }
 
-// FollowupHTTPFingerprinter extends ActiveHTTPFingerprinter with one more
-// exchange that cannot run on the shared probe connection (e.g., a WebSocket
-// upgrade). Followup is called by the HTTP service layer during standard
-// detection, only after Fingerprint has returned a result. It is never called for
-// fingerprinters that use the root page, so ProbeEndpoint must return a path
-// other than "" or "/".
+// FollowupHTTPFingerprinter extends HTTPFingerprinter with one more exchange on a
+// separate connection (e.g., a WebSocket upgrade or a version file). Followup is
+// called by the HTTP service layer during standard detection, only after
+// Fingerprint has returned a result, for fingerprinters that use the root page and
+// for those that use a probe endpoint alike.
 type FollowupHTTPFingerprinter interface {
-	ActiveHTTPFingerprinter
+	HTTPFingerprinter
 
 	// Followup may update result in place, for example to add a version. It must
 	// leave result unchanged on failure. client opens a new connection to the

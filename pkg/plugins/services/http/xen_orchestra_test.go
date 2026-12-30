@@ -31,6 +31,16 @@ type httpPayload struct {
 	FingerprintMetadata map[string]map[string]any `json:"fingerprint_metadata"`
 }
 
+func cpesContaining(cpes []string, substr string) []string {
+	var matches []string
+	for _, cpe := range cpes {
+		if strings.Contains(cpe, substr) {
+			matches = append(matches, cpe)
+		}
+	}
+	return matches
+}
+
 func xenOrchestraHandler(t *testing.T, serveAPI http.HandlerFunc) http.Handler {
 	t.Helper()
 	signIn, err := os.ReadFile("../../fingerprinters/testdata/xen_orchestra_signin_local.html")
@@ -83,20 +93,10 @@ func runAgainst(t *testing.T, server *httptest.Server, target plugins.Target) (*
 	return service, payload
 }
 
-func xenOrchestraCPEs(cpes []string) []string {
-	var matches []string
-	for _, cpe := range cpes {
-		if strings.Contains(cpe, "xen-orchestra") {
-			matches = append(matches, cpe)
-		}
-	}
-	return matches
-}
-
 func assertVersionedXenOrchestra(t *testing.T, payload httpPayload) {
 	t.Helper()
 	assert.Contains(t, payload.Technologies, "xen-orchestra:5.217.0")
-	assert.Equal(t, []string{xenOrchestraServerCPE}, xenOrchestraCPEs(payload.CPEs))
+	assert.Equal(t, []string{xenOrchestraServerCPE}, cpesContaining(payload.CPEs, "xen-orchestra"))
 	assert.Equal(t, "signin_page", payload.FingerprintMetadata["xen-orchestra"]["detection_method"])
 }
 

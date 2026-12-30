@@ -272,7 +272,7 @@ nerva -l huge-target-list.txt -W 50 -v
 
 **170+ service detection plugins** across TCP, UDP, and SCTP:
 
-### HTTP Fingerprint Modules (74)
+### HTTP Fingerprint Modules (76)
 
 Technology detection for web services, organized by category:
 
@@ -362,11 +362,12 @@ Technology detection for web services, organized by category:
 | WordPress | CMS platform |
 | UPnP | Universal Plug and Play |
 
-#### Enterprise & Business (8)
+#### Enterprise & Business (9)
 
 | Module | Description |
 |--------|-------------|
 | AEM | Adobe Experience Manager |
+| BeyondTrust Remote Support | Remote support appliance (formerly Bomgar) |
 | Dynamics 365 | Microsoft Dynamics 365 / Power Apps |
 | Oracle Service Cloud | Oracle CRM platform |
 | SAP NetWeaver | SAP enterprise platform |

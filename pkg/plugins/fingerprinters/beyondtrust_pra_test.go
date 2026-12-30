@@ -108,7 +108,7 @@ func TestBeyondtrustPRAFingerprinter_Fingerprint(t *testing.T) {
 		body       string
 		wantResult bool
 	}{
-		// Signal 1 standalone: exact product phrase
+		// Exact product phrase alone
 		{
 			name:       "standalone: exact product name in body",
 			statusCode: 200,
@@ -116,7 +116,7 @@ func TestBeyondtrustPRAFingerprinter_Fingerprint(t *testing.T) {
 			body:       `<html><body><h1>BeyondTrust Privileged Remote Access</h1></body></html>`,
 			wantResult: true,
 		},
-		// Signal 2 corroborated: BeyondTrust brand + /appliance path
+		// BeyondTrust brand + /appliance path
 		{
 			name:       "corroborated: BeyondTrust brand + /appliance path",
 			statusCode: 200,
@@ -124,23 +124,23 @@ func TestBeyondtrustPRAFingerprinter_Fingerprint(t *testing.T) {
 			body:       `<html><body><a href="/appliance">Settings</a><span>BeyondTrust</span></body></html>`,
 			wantResult: true,
 		},
-		// Signal 2 corroborated: BeyondTrust brand + /api/client_script path
+		// BeyondTrust brand + /api/client_script path
 		{
 			name:       "corroborated: BeyondTrust brand + /api/client_script path",
 			statusCode: 200,
 			headers:    http.Header{"Content-Type": []string{"text/html"}},
-			body:       `<html><body><script src="/api/client_script"></script><p>BeyondTrust Remote Support</p></body></html>`,
+			body:       `<html><body><script src="/api/client_script"></script><p>BeyondTrust</p></body></html>`,
 			wantResult: true,
 		},
-		// Signal 3 corroborated: Bomgar brand + powered_by_text
+		// Bomgar brand + powered_by_text
 		{
 			name:       "corroborated: Bomgar brand + powered_by_text pattern",
 			statusCode: 200,
 			headers:    http.Header{"Content-Type": []string{"text/html"}},
-			body:       `<html><body><span id="powered_by_text">Bomgar Remote Support</span></body></html>`,
+			body:       `<html><body><span id="powered_by_text">Bomgar</span></body></html>`,
 			wantResult: true,
 		},
-		// Signal 3 corroborated: Bomgar brand + %POWERED_BY%
+		// Bomgar brand + %POWERED_BY%
 		{
 			name:       "corroborated: Bomgar brand + %POWERED_BY% template marker",
 			statusCode: 200,
@@ -277,9 +277,9 @@ func TestBeyondtrustPRAFingerprinter_CPE(t *testing.T) {
 		t.Errorf("CPE = %q, want %q", result.CPEs[0], wantCPE)
 	}
 
-	// Version should be empty (not extractable unauthenticated)
+	// Version should be empty (not read for PRA)
 	if result.Version != "" {
-		t.Errorf("Version = %q, want empty string (not extractable unauthenticated)", result.Version)
+		t.Errorf("Version = %q, want empty string (not read for PRA)", result.Version)
 	}
 }
 
