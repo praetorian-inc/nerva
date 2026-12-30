@@ -16,7 +16,11 @@ package epmd
 
 import (
 	"encoding/binary"
+	"encoding/json"
+	"net"
+	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/praetorian-inc/nerva/pkg/plugins"
 )
@@ -144,7 +148,7 @@ func TestCheckEPMDResponse_NoTrailingNewline(t *testing.T) {
 
 func TestBuildErlangOTPCPE(t *testing.T) {
 	cpe := buildErlangOTPCPE()
-	expected := "cpe:2.3:a:erlang:otp:*:*:*:*:*:*:*:*"
+	expected := `cpe:2.3:a:erlang:erlang\/otp:*:*:*:*:*:*:*:*`
 	if cpe != expected {
 		t.Errorf("expected %q, got %q", expected, cpe)
 	}
@@ -202,5 +206,137 @@ func TestParseNodeLines_InvalidNodePort(t *testing.T) {
 	_, err := parseNodeLines("name rabbit at port 99999999")
 	if err == nil {
 		t.Error("expected error for node port > 65535")
+	}
+}
+
+// epmdServer creates a listener that accepts one connection, reads the
+// NAMES_REQ, and writes the response in chunks with optional delays.
+func epmdServer(t *testing.T, chunks [][]byte, delays []time.Duration) net.Listener {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		buf := make([]byte, 16)
+		conn.Read(buf)
+		for i, chunk := range chunks {
+			if i < len(delays) && delays[i] > 0 {
+				time.Sleep(delays[i])
+			}
+			conn.Write(chunk)
+		}
+	}()
+	return ln
+}
+
+func makeTarget(addr string) plugins.Target {
+	ap, _ := netip.ParseAddrPort(addr)
+	return plugins.Target{
+		Address:    ap,
+		Misconfigs: true,
+	}
+}
+
+func unmarshalEPMD(t *testing.T, svc *plugins.Service) plugins.ServiceEPMD {
+	t.Helper()
+	var payload plugins.ServiceEPMD
+	if err := json.Unmarshal(svc.Raw, &payload); err != nil {
+		t.Fatalf("failed to unmarshal EPMD payload: %v", err)
+	}
+	return payload
+}
+
+func TestDetectEPMD_SingleWrite(t *testing.T) {
+	resp := buildEPMDResponse(4369, "name rabbit at port 25672\n")
+	ln := epmdServer(t, [][]byte{resp}, nil)
+	defer ln.Close()
+
+	conn, _ := net.Dial("tcp", ln.Addr().String())
+	defer conn.Close()
+
+	svc, err := DetectEPMD(conn, makeTarget(ln.Addr().String()), 2*time.Second)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if svc == nil {
+		t.Fatal("expected service, got nil")
+	}
+	payload := unmarshalEPMD(t, svc)
+	if len(payload.Nodes) != 1 || payload.Nodes[0].Name != "rabbit" {
+		t.Errorf("unexpected nodes: %+v", payload.Nodes)
+	}
+	if len(payload.CPEs) == 0 || payload.CPEs[0] != buildErlangOTPCPE() {
+		t.Errorf("unexpected CPEs: %v", payload.CPEs)
+	}
+}
+
+func TestDetectEPMD_SplitWrites(t *testing.T) {
+	// EPMD can send header and body in separate writes.
+	header := make([]byte, 4)
+	binary.BigEndian.PutUint32(header, 4369)
+	body := []byte("name rabbit at port 25672\nname couch at port 25673\n")
+	ln := epmdServer(t, [][]byte{header, body}, []time.Duration{0, 50 * time.Millisecond})
+	defer ln.Close()
+
+	conn, _ := net.Dial("tcp", ln.Addr().String())
+	defer conn.Close()
+
+	svc, err := DetectEPMD(conn, makeTarget(ln.Addr().String()), 2*time.Second)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if svc == nil {
+		t.Fatal("expected service, got nil")
+	}
+	p := unmarshalEPMD(t, svc)
+	if len(p.Nodes) != 2 {
+		t.Errorf("expected 2 nodes from split writes, got %d", len(p.Nodes))
+	}
+}
+
+func TestDetectEPMD_SlowReply(t *testing.T) {
+	// A reply that arrives after 300ms but within the 2s timeout should still be detected.
+	resp := buildEPMDResponse(4369, "name rabbit at port 25672\n")
+	ln := epmdServer(t, [][]byte{resp}, []time.Duration{300 * time.Millisecond})
+	defer ln.Close()
+
+	conn, _ := net.Dial("tcp", ln.Addr().String())
+	defer conn.Close()
+
+	svc, err := DetectEPMD(conn, makeTarget(ln.Addr().String()), 2*time.Second)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if svc == nil {
+		t.Fatal("expected service from slow reply, got nil")
+	}
+}
+
+func TestDetectEPMD_SecurityFinding(t *testing.T) {
+	resp := buildEPMDResponse(4369, "name rabbit at port 25672\n")
+	ln := epmdServer(t, [][]byte{resp}, nil)
+	defer ln.Close()
+
+	conn, _ := net.Dial("tcp", ln.Addr().String())
+	defer conn.Close()
+
+	svc, err := DetectEPMD(conn, makeTarget(ln.Addr().String()), 2*time.Second)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if svc == nil {
+		t.Fatal("expected service, got nil")
+	}
+	if len(svc.SecurityFindings) == 0 {
+		t.Fatal("expected epmd-nodes-exposed finding")
+	}
+	if svc.SecurityFindings[0].ID != "epmd-nodes-exposed" {
+		t.Errorf("unexpected finding ID: %s", svc.SecurityFindings[0].ID)
 	}
 }

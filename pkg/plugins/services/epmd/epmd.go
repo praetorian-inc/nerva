@@ -138,7 +138,7 @@ func truncate(s string, maxLen int) string {
 }
 
 func buildErlangOTPCPE() string {
-	return "cpe:2.3:a:erlang:otp:*:*:*:*:*:*:*:*"
+	return `cpe:2.3:a:erlang:erlang\/otp:*:*:*:*:*:*:*:*`
 }
 
 func init() {
@@ -160,18 +160,21 @@ func DetectEPMD(conn net.Conn, target plugins.Target, timeout time.Duration) (*p
 		return nil, err
 	}
 
-	// Read in a loop with a short per-read deadline. EPMD closes the
+	// Read under one overall deadline (the scan timeout). EPMD closes the
 	// connection after sending all node lines, so reads finish at EOF.
-	// Non-EPMD services that keep the connection open hit the per-read
-	// deadline after the first chunk — much faster than the full timeout.
-	readTimeout := 500 * time.Millisecond
-	if readTimeout > timeout {
-		readTimeout = timeout
-	}
+	// A per-read deadline (500ms) catches non-EPMD services that keep the
+	// connection open but stop sending after the first chunk.
+	overallDeadline := time.Now().Add(timeout)
+	perRead := 500 * time.Millisecond
+
 	var response []byte
 	buf := make([]byte, 4096)
 	for len(response) < maxEPMDResponseSize {
-		_ = conn.SetReadDeadline(time.Now().Add(readTimeout))
+		readDeadline := time.Now().Add(perRead)
+		if readDeadline.After(overallDeadline) {
+			readDeadline = overallDeadline
+		}
+		_ = conn.SetReadDeadline(readDeadline)
 		n, err := conn.Read(buf)
 		if n > 0 {
 			response = append(response, buf[:n]...)
