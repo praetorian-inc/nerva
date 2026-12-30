@@ -281,6 +281,8 @@ func TestApacheRollerLoginFingerprinter_Match(t *testing.T) {
 		{"302 SSO redirect with probe path in query", 302, "", "https://sso.example.com/authorize?redirect_uri=https://target.example.com/roller-ui/login.rol", false},
 		{"302 OAuth redirect with return_url", 302, "", "/login?next=/roller-ui/login.rol", false},
 		{"302 relative SSO with scheme in query", 302, "", "/login?return_url=https://target.example.com/roller-ui/login.rol&state=xyz", false},
+		{"302 prefixed path echo", 302, "", "/en-US/roller-ui/login.rol", false},
+		{"302 double-slash host prefix", 302, "", "//www.example.com/roller-ui/login.rol", false},
 		{"404 text/html rejected", 404, "text/html", "", false},
 		{"500 text/html rejected", 500, "text/html", "", false},
 		{"200 application/json rejected", 200, "application/json", "", false},
@@ -402,6 +404,66 @@ func TestApacheRollerLogin_Fingerprint_RollerUIPathOnlyNoForm(t *testing.T) {
 	}
 	if result != nil {
 		t.Errorf("Fingerprint() = %+v, want nil (requires both form and resources)", result)
+	}
+}
+
+func TestApacheRollerLogin_Fingerprint_524_Jsessionid(t *testing.T) {
+	// 5.2.4 appends ;jsessionid=... to the form action.
+	body := `<!DOCTYPE html>
+<html>
+<head><title>Roller - Login</title>
+<link rel="stylesheet" href="/roller-ui/theme/basic/login.css">
+</head>
+<body>
+<form method="POST" action="/roller_j_security_check;jsessionid=A1B2C3D4E5F6">
+  <input type="text" name="j_username">
+  <input type="password" name="j_password">
+</form>
+<div id="footer">
+  <a href="https://roller.apache.org">Apache Roller Weblogger</a> Version 5.2.4
+</div>
+</body></html>`
+
+	fp := &ApacheRollerLoginFingerprinter{}
+	resp := &http.Response{StatusCode: 200, Header: make(http.Header)}
+	resp.Header.Set("Content-Type", "text/html")
+
+	result, err := fp.Fingerprint(resp, []byte(body))
+	if err != nil {
+		t.Fatalf("Fingerprint() error = %v", err)
+	}
+	if result == nil {
+		t.Fatal("Fingerprint() returned nil, want result for 5.2.4 with jsessionid")
+	}
+	if result.Technology != "apache_roller_login" {
+		t.Errorf("Technology = %q, want %q", result.Technology, "apache_roller_login")
+	}
+}
+
+func TestApacheRollerLogin_Fingerprint_NoVersionNoCPE(t *testing.T) {
+	body := `<!DOCTYPE html>
+<html><head><title>Roller - Login</title>
+<link rel="stylesheet" href="/roller-ui/theme/basic/login.css">
+</head>
+<body>
+<form method="POST" action="/roller_j_security_check">
+  <input name="j_username"><input name="j_password">
+</form>
+</body></html>`
+
+	fp := &ApacheRollerLoginFingerprinter{}
+	resp := &http.Response{StatusCode: 200, Header: make(http.Header)}
+	resp.Header.Set("Content-Type", "text/html")
+
+	result, err := fp.Fingerprint(resp, []byte(body))
+	if err != nil {
+		t.Fatalf("Fingerprint() error = %v", err)
+	}
+	if result == nil {
+		t.Fatal("Fingerprint() returned nil, want result")
+	}
+	if len(result.CPEs) != 0 {
+		t.Errorf("CPEs = %v, want empty (no wildcard CPE without version)", result.CPEs)
 	}
 }
 

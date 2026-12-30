@@ -38,9 +38,10 @@ var rollerPoweredByRegex = regexp.MustCompile(`(?i)Powered\s+by\s+(?:<a[^>]*>)?A
 // Matches Atom/RSS feed generator: <generator>Apache Roller 6.1.2</generator>
 var rollerGeneratorRegex = regexp.MustCompile(`(?i)<generator[^>]*>Apache\s+Roller\s*(\d+\.\d+(?:\.\d+)?)?</generator>`)
 
-// Matches the Roller login form: action="...j_security_check" with
-// Roller-specific form fields.
-var rollerLoginFormRegex = regexp.MustCompile(`(?i)<form[^>]*action=["'][^"']*j_security_check["'][^>]*>`)
+// Matches the Roller login form: action contains roller_j_security_check
+// (Roller-specific, not generic container-managed j_security_check).
+// Allow optional ;jsessionid=... between the action and the closing quote (5.2.x appends it).
+var rollerLoginFormRegex = regexp.MustCompile(`(?i)<form[^>]*action=["'][^"']*roller_j_security_check[^"']*["'][^>]*>`)
 
 var rollerCPEVersionRegex = regexp.MustCompile(`^\d+\.\d+(?:\.\d+)?$`)
 
@@ -175,7 +176,13 @@ func isRollerRedirect(loc string) bool {
 	if !strings.Contains(path, "/roller-ui/") {
 		return false
 	}
-	return path != "/roller-ui/login.rol"
+	// Reject any path that ends with the probe path (with or without
+	// trailing slash) — it's the server echoing our probe, not Roller.
+	trimmed := strings.TrimRight(path, "/")
+	if strings.HasSuffix(trimmed, "/roller-ui/login.rol") {
+		return false
+	}
+	return true
 }
 
 func (f *ApacheRollerLoginFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
@@ -203,12 +210,8 @@ func (f *ApacheRollerLoginFingerprinter) Fingerprint(resp *http.Response, body [
 
 	bodyStr := string(body)
 
-	// Require BOTH j_security_check form AND /roller-ui/ resource paths
-	// to avoid false positives from generic Java container-managed auth.
-	hasLoginForm := rollerLoginFormRegex.MatchString(bodyStr)
-	hasRollerResources := strings.Contains(bodyStr, "/roller-ui/")
-
-	if !hasLoginForm || !hasRollerResources {
+	// roller_j_security_check is Roller-specific (generic Java uses j_security_check).
+	if !rollerLoginFormRegex.MatchString(bodyStr) {
 		return nil, nil
 	}
 
@@ -219,17 +222,13 @@ func (f *ApacheRollerLoginFingerprinter) Fingerprint(resp *http.Response, body [
 		}
 	}
 
-	detectionMethod := "login_page"
-	if hasLoginForm {
-		detectionMethod = "login_form"
-	}
-
-	return &FingerprintResult{
+	result := &FingerprintResult{
 		Technology: "apache_roller_login",
 		Version:    version,
-		CPEs:       []string{buildApacheRollerCPE(version)},
-		Metadata: map[string]any{
-			"detection_method": detectionMethod,
-		},
-	}, nil
+		Metadata:   map[string]any{"detection_method": "login_form"},
+	}
+	if version != "" {
+		result.CPEs = []string{buildApacheRollerCPE(version)}
+	}
+	return result, nil
 }
