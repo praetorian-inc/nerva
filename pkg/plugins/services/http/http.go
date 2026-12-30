@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -49,6 +50,9 @@ const HTTP = "http"
 const HTTPS = "https"
 const USERAGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36"
 const maxTitleLength = 512
+
+// maxLinkedPaths caps the requests made for each LinkedPathHTTPFingerprinter.
+const maxLinkedPaths = 2
 
 func init() {
 	wappalyzerClient, err := wappalyzer.New()
@@ -703,23 +707,14 @@ func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *ht
 		}
 	}
 
-	// Passive fingerprinters (work on root response)
-	for _, fp := range fingerprinters.GetFingerprinters() {
-		// Skip active fingerprinters with dedicated endpoints (run in the active phase)
-		if active, ok := fp.(fingerprinters.ActiveHTTPFingerprinter); ok {
-			if endpoint := active.ProbeEndpoint(); endpoint != "" && endpoint != "/" {
-				continue
-			}
-		}
-		if !fp.Match(resp) {
-			continue
-		}
-		result, err := fp.Fingerprint(resp, data)
-		if err != nil || result == nil {
-			continue
-		}
+	reported := make(map[string]bool)
+	record := func(fp fingerprinters.HTTPFingerprinter, result *fingerprinters.FingerprintResult) {
 		tech, resultCPEs, metadata, severity := processFingerprintResult(result)
+		if _, ok := fp.(fingerprinters.LinkedPathHTTPFingerprinter); ok && slices.Contains(technologies, tech) {
+			return
+		}
 		if result.Technology != "" { // Guard against empty technology
+			reported[result.Technology] = true
 			technologies = append(technologies, tech)
 			if result.Severity != "" || len(result.SecurityFindings) > 0 {
 				fingerprintedTechs = append(fingerprintedTechs, fingerprintedTech{
@@ -740,75 +735,55 @@ func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *ht
 		matchedFingerprinters = append(matchedFingerprinters, fp)
 	}
 
-	// Active fingerprinters (probe specific endpoints)
+	// Passive fingerprinters (work on root response)
+	for _, fp := range fingerprinters.GetFingerprinters() {
+		// Skip active fingerprinters with dedicated endpoints (run in the active phase)
+		if active, ok := fp.(fingerprinters.ActiveHTTPFingerprinter); ok {
+			if endpoint := active.ProbeEndpoint(); endpoint != "" && endpoint != "/" {
+				continue
+			}
+		}
+		if !fp.Match(resp) {
+			continue
+		}
+		if result, err := fp.Fingerprint(resp, data); err == nil && result != nil {
+			record(fp, result)
+		}
+	}
+
 	if client != nil && baseURL != "" {
+		// Active fingerprinters (probe specific endpoints)
 		for fpName, endpoint := range fingerprinters.GetProbeEndpoints() {
 			// Don't re-probe "/"
 			if endpoint == "" || endpoint == "/" {
 				continue
 			}
-
-			probeURL := baseURL + endpoint
-			probeReq, err := http.NewRequest("GET", probeURL, nil)
-			if err != nil {
-				continue
-			}
-			// Set Accept header - use fingerprinter's preference if available
-			acceptHeader := "application/json"
 			fp := fingerprinters.GetFingerprinterByName(fpName)
-			if provider, ok := fp.(fingerprinters.AcceptHeaderProvider); ok {
-				if probeAccept := provider.ProbeAccept(); probeAccept != "" {
-					acceptHeader = probeAccept
-				}
-			}
-			probeReq.Header.Set("Accept", acceptHeader)
-			if provider, ok := fp.(fingerprinters.AcceptEncodingHeaderProvider); ok {
-				if probeAcceptEncoding := provider.ProbeAcceptEncoding(); probeAcceptEncoding != "" {
-					probeReq.Header.Set("Accept-Encoding", probeAcceptEncoding)
-				}
-			}
-			probeReq.Header.Set("User-Agent", USERAGENT)
-			if host != "" {
-				probeReq.Host = host
-			}
-
-			probeResp, err := client.Do(probeReq)
-			if err != nil {
+			result := probeFingerprint(fp, client, baseURL+endpoint, host, maxResponseSize)
+			if result == nil {
 				continue
 			}
+			if ff, ok := fp.(fingerprinters.FollowupHTTPFingerprinter); ok && followup != nil {
+				ff.Followup(followup, baseURL, host, result)
+			}
+			record(fp, result)
+		}
 
-			probeBody, err := io.ReadAll(io.LimitReader(probeResp.Body, maxResponseSize))
-			_ = probeResp.Body.Close()
-			if err != nil {
+		// Linked-path fingerprinters (probe paths the root response points to)
+		for _, fp := range fingerprinters.GetFingerprinters() {
+			linked, ok := fp.(fingerprinters.LinkedPathHTTPFingerprinter)
+			if !ok || reported[linked.Technology()] {
 				continue
 			}
-
-			// Run the specific fingerprinter (looked up above for Accept header)
-			if fp != nil && fp.Match(probeResp) {
-				if result, err := fp.Fingerprint(probeResp, probeBody); err == nil && result != nil {
-					if ff, ok := fp.(fingerprinters.FollowupHTTPFingerprinter); ok && followup != nil {
-						ff.Followup(followup, baseURL, host, result)
-					}
-					tech, resultCPEs, metadata, severity := processFingerprintResult(result)
-					if result.Technology != "" { // Guard against empty technology
-						technologies = append(technologies, tech)
-						if result.Severity != "" || len(result.SecurityFindings) > 0 {
-							fingerprintedTechs = append(fingerprintedTechs, fingerprintedTech{
-								name:           tech,
-								severity:       severity,
-								customFindings: result.SecurityFindings,
-							})
-						}
-					}
-					cpes = append(cpes, resultCPEs...)
-					if metadata != nil {
-						key := result.Technology
-						if key == "" {
-							key = fpName
-						}
-						fingerprintMetadata[key] = metadata
-					}
-					matchedFingerprinters = append(matchedFingerprinters, fp)
+			paths := linked.LinkedPaths(resp, data)
+			for _, path := range paths[:min(len(paths), maxLinkedPaths)] {
+				probeURL, err := linkedProbeURL(baseURL, path)
+				if err != nil {
+					break
+				}
+				if result := probeFingerprint(fp, client, probeURL, host, maxResponseSize); result != nil {
+					record(fp, result)
+					break
 				}
 			}
 		}
@@ -826,4 +801,56 @@ func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *ht
 	cpes = dropNodeJSWildcardCPE(cpes)
 
 	return technologies, cpes, fingerprintMetadata, fingerprintedTechs, fpFindings, title, data, nil
+}
+
+// probeFingerprint requests probeURL and runs fp on the response. It returns nil when
+// the request fails or fp does not match.
+func probeFingerprint(fp fingerprinters.HTTPFingerprinter, client *http.Client, probeURL, host string, maxResponseSize int64) *fingerprinters.FingerprintResult {
+	req, err := http.NewRequest("GET", probeURL, nil)
+	if err != nil {
+		return nil
+	}
+	// Set Accept header - use fingerprinter's preference if available
+	acceptHeader := "application/json"
+	if provider, ok := fp.(fingerprinters.AcceptHeaderProvider); ok {
+		if probeAccept := provider.ProbeAccept(); probeAccept != "" {
+			acceptHeader = probeAccept
+		}
+	}
+	req.Header.Set("Accept", acceptHeader)
+	if provider, ok := fp.(fingerprinters.AcceptEncodingHeaderProvider); ok {
+		if probeAcceptEncoding := provider.ProbeAcceptEncoding(); probeAcceptEncoding != "" {
+			req.Header.Set("Accept-Encoding", probeAcceptEncoding)
+		}
+	}
+	req.Header.Set("User-Agent", USERAGENT)
+	if host != "" {
+		req.Host = host
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize))
+	_ = resp.Body.Close()
+	if err != nil || fp == nil || !fp.Match(resp) {
+		return nil
+	}
+	result, err := fp.Fingerprint(resp, body)
+	if err != nil {
+		return nil
+	}
+	return result
+}
+
+// linkedProbeURL puts path on baseURL. Setting it as a URL field escapes it, so it can
+// neither change the host nor add a query.
+func linkedProbeURL(baseURL, path string) (string, error) {
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return "", err
+	}
+	u.Path = path
+	return u.String(), nil
 }

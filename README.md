@@ -272,7 +272,7 @@ nerva -l huge-target-list.txt -W 50 -v
 
 **170+ service detection plugins** across TCP, UDP, and SCTP:
 
-### HTTP Fingerprint Modules (71)
+### HTTP Fingerprint Modules (72)
 
 Technology detection for web services, organized by category:
 
@@ -342,11 +342,12 @@ Technology detection for web services, organized by category:
 | TeamCity | CI/CD server |
 | Vault | HashiCorp secrets management |
 
-#### Web Servers & Frameworks (11)
+#### Web Servers & Frameworks (12)
 
 | Module | Description |
 |--------|-------------|
 | Apache HTTPD | Apache HTTP Server |
+| Apache Tapestry | Java web framework |
 | Drupal | CMS platform |
 | Express.js | Node.js web framework |
 | GoAhead | Embedded web server |

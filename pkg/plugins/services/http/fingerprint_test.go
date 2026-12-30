@@ -16,11 +16,17 @@ package http
 
 import (
 	"bytes"
+	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	wappalyzer "github.com/projectdiscovery/wappalyzergo"
 	"github.com/stretchr/testify/assert"
@@ -574,4 +580,178 @@ func TestFingerprint_IvantiSentryProbe(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, technologies, "ivanti-sentry:10.5.1")
 	assert.Contains(t, cpes, "cpe:2.3:a:ivanti:standalone_sentry:10.5.1:*:*:*:*:*:*:*")
+}
+
+// Runs the real registry and probe phase, so it also covers registration and the /app probe.
+// PaperCut is built on Tapestry and shares /app, so it must still be reported only as PaperCut.
+func TestFingerprint_TapestryProbe(t *testing.T) {
+	const form = `<form method="post" name="Form1" action="/app">
+<input type="hidden" name="service" value="direct/1/Home/loginForm"/>
+<input type="hidden" name="Form1" value="username"/></form>`
+	const tapestryCPE = "cpe:2.3:a:apache:tapestry:3:*:*:*:*:*:*:*"
+
+	tests := []struct {
+		name         string
+		path         string
+		body         string
+		wantTapestry bool
+		wantPaperCut bool
+	}{
+		{"root page", "/", form, true, false},
+		{"default servlet mapping", "/app", form, true, false},
+		{"PaperCut", "/app", "<title>PaperCut Login</title>" + form, false, true},
+	}
+	wappalyzerClient, err := wappalyzer.New()
+	require.NoError(t, err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != tt.path || (tt.path == "/app" && r.Header.Get("Accept") != "text/html") {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "text/html;charset=UTF-8")
+				_, _ = io.WriteString(w, tt.body)
+			}))
+			defer server.Close()
+			resp, err := server.Client().Get(server.URL)
+			require.NoError(t, err)
+
+			technologies, cpes, _, _, _, _, _, err := fingerprint(resp, wappalyzerClient, server.Client(), server.URL, "", false, nil)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantTapestry, slices.Contains(technologies, "apache-tapestry:3"))
+			assert.Equal(t, tt.wantTapestry, slices.Contains(cpes, tapestryCPE))
+			assert.Equal(t, tt.wantPaperCut, slices.Contains(technologies, "papercut"))
+		})
+	}
+}
+
+// page is a canned response; a location makes it a 302.
+type page struct{ location, body string }
+
+// Runs the linked-path phase with the production probe client, which does not follow
+// redirects, and records every request that is not the root page or a fixed probe.
+func TestFingerprint_TapestryLinkedPath(t *testing.T) {
+	const form = `<form method="post" name="Form1" action="app">
+<input type="hidden" name="service" value="direct/1/Home/loginForm"/>
+<input type="hidden" name="Form1" value="username"/></form>`
+	const links = `<a href="/a/app">a</a><a href="/a/app">a</a><a href="/b/app">b</a><a href="/portal/app">c</a>`
+	link := func(href string) string { return `<a href="` + href + `">x</a>` }
+	redirect := func(location string) page { return page{location: location} }
+
+	tests := []struct {
+		name       string
+		pages      map[string]page
+		wantLinked []string
+		wantFound  bool
+	}{
+		{"found through a redirect", map[string]page{"/": redirect("/portal/"), "/portal/app": {body: form}},
+			[]string{"/portal/app"}, true},
+		{"found through a link, without its query", map[string]page{"/": {body: link("/portal/app?service=page/Home&amp;sp=S1")}, "/portal/app": {body: form}},
+			[]string{"/portal/app"}, true},
+		{"at most two linked paths", map[string]page{"/": {body: links}, "/portal/app": {body: form}},
+			[]string{"/a/app", "/b/app"}, false},
+		{"stops at the first match", map[string]page{"/": {location: "/portal/?sp=S1", body: link("/b/app")}, "/portal/app": {body: form}},
+			[]string{"/portal/app"}, true},
+		{"already found at /", map[string]page{"/": {body: form + link("/portal/app")}, "/portal/app": {body: form}},
+			nil, true},
+		{"already found at /app", map[string]page{"/": {body: link("/portal/app")}, "/app": {body: form}, "/portal/app": {body: form}},
+			nil, true},
+		{"found at / and /app, listed once", map[string]page{"/": {body: form}, "/app": {body: form}},
+			nil, true},
+		{"PaperCut under a context path", map[string]page{"/": redirect("/portal/"), "/portal/app": {body: "<title>PaperCut Login</title>" + form}},
+			[]string{"/portal/app"}, false},
+		{"redirect from the linked path not followed", map[string]page{"/": redirect("/portal/"), "/portal/app": redirect("/c/app"), "/c/app": {body: form}},
+			[]string{"/portal/app"}, false},
+	}
+
+	fixed := map[string]bool{"/": true}
+	for _, endpoint := range fingerprinters.GetProbeEndpoints() {
+		fixed["/"+strings.TrimPrefix(endpoint, "/")] = true // soap's is "?wsdl"
+	}
+	wappalyzerClient, err := wappalyzer.New()
+	require.NoError(t, err)
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var linked []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !fixed[r.RequestURI] {
+					mu.Lock()
+					linked = append(linked, r.RequestURI)
+					mu.Unlock()
+				}
+				p, ok := tt.pages[r.URL.Path]
+				if !ok {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "text/html;charset=UTF-8")
+				if p.location != "" {
+					w.Header().Set("Location", p.location)
+					w.WriteHeader(http.StatusFound)
+				}
+				_, _ = io.WriteString(w, p.body)
+			}))
+			defer server.Close()
+
+			dial := func(ctx context.Context) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
+			}
+			conn, err := dial(context.Background())
+			require.NoError(t, err)
+			client := newProbeClient(conn, dial, 5*time.Second, HTTP)
+			defer client.CloseIdleConnections()
+			resp, err := client.Get(server.URL)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+
+			technologies, cpes, _, _, _, _, _, err := fingerprint(resp, wappalyzerClient, client, server.URL, "", false, nil)
+			require.NoError(t, err)
+
+			mu.Lock()
+			defer mu.Unlock()
+			assert.Equal(t, tt.wantLinked, linked)
+			var found, foundCPEs int
+			for _, tech := range technologies {
+				if strings.HasPrefix(tech, "apache-tapestry") {
+					found++
+				}
+			}
+			for _, cpe := range cpes {
+				if strings.HasPrefix(cpe, "cpe:2.3:a:apache:tapestry:") {
+					foundCPEs++
+				}
+			}
+			want := 0
+			if tt.wantFound {
+				want = 1
+			}
+			assert.Equal(t, want, found, technologies)
+			assert.Equal(t, want, foundCPEs, cpes)
+		})
+	}
+}
+
+func TestLinkedProbeURL(t *testing.T) {
+	const base = "http://192.0.2.10:8080"
+	for path, want := range map[string]string{
+		"/portal/app":                   base + "/portal/app",
+		"@other.example.test/app":       base + "/@other.example.test/app",
+		"//other.example.test/app":      base + "//other.example.test/app",
+		".other.example.test/app":       base + "/.other.example.test/app",
+		"/portal/app?sp=S1#fragment":    base + "/portal/app%3Fsp=S1%23fragment",
+		"http://other.example.test/app": base + "/http://other.example.test/app",
+	} {
+		t.Run(path, func(t *testing.T) {
+			got, err := linkedProbeURL(base, path)
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+			parsed, err := url.Parse(got)
+			require.NoError(t, err)
+			assert.Equal(t, "192.0.2.10:8080", parsed.Host)
+			assert.Empty(t, parsed.RawQuery)
+		})
+	}
 }
