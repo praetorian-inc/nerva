@@ -1,3 +1,17 @@
+// Copyright 2026 Praetorian Security, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
 package fingerprinters
 
 import (
@@ -50,6 +64,8 @@ func TestCiscoSecureEmailGateway_Detected(t *testing.T) {
 		{"secure email gateway title", `<title>Cisco Secure Email Gateway C695 (esa.example.com) - Welcome</title>` + asyncOSVersion1604 + asyncOSLoginButton, "16.0.4-302", asyncOS1604Build302, "C695"},
 		{"cloud email gateway title", `<title>Cisco Secure Cloud Email Gateway (esa.example.com) - Welcome</title>` + asyncOSLoginButton, "", asyncOSWildcardCPE, ""},
 		{"title ends after model", `<title>Cisco Email Security Appliance C195</title>` + asyncOSLoginButton, "", asyncOSWildcardCPE, "C195"},
+		{"ironport c-series title", `<title>Cisco IronPort C670 (esa.example.com) - Welcome</title>` + asyncOSVersion1604 + asyncOSLoginButton, "16.0.4-302", asyncOS1604Build302, "C670"},
+		{"ironport x-series title", `<title>Cisco IronPort X1070</title>` + asyncOSLoginButton, "", asyncOSWildcardCPE, "X1070"},
 		{"version from asset path", esaTitle + asyncOSFavicon1604 + asyncOSLoginButton, "16.0.4-302", asyncOS1604Build302, "C680"},
 		{"displayed version preferred over asset path", esaTitle + `<link href="/scfw/1y-10.0.1-103/a.css" />` + asyncOSVersion1604 + asyncOSLoginButton, "16.0.4-302", asyncOS1604Build302, "C680"},
 		{"malformed version", esaTitle + malformedFavicon + malformedVersionText + asyncOSLoginButton, "", asyncOSWildcardCPE, "C680"},
@@ -89,6 +105,8 @@ func TestCiscoSecureEmailGateway_NotDetected(t *testing.T) {
 		{"secure email and web manager", `<title>Cisco Secure Email and Web Manager M695 (sma.example.com) - Welcome</title>` + asyncOSVersion1604 + asyncOSLoginButton},
 		{"wsa", `<title>Cisco Web Security Virtual Appliance S300V (wsa.example.com) - Welcome</title><script>popUp('/help/wsa_help/login.html')</script>` + asyncOSVersion1604 + asyncOSLoginButton},
 		{"ironport m-series", `<title>Cisco IronPort M670 (sma.example.com) - Welcome</title>` + asyncOSVersion1604 + asyncOSLoginButton},
+		{"ironport s-series", `<title>Cisco IronPort S670 (wsa.example.com) - Welcome</title>` + asyncOSVersion1604 + asyncOSLoginButton},
+		{"ironport without model", `<title>Cisco IronPort (appliance.example.com) - Welcome</title>` + asyncOSVersion1604 + asyncOSLoginButton},
 		{"barracuda", `<title>Barracuda Email Security Gateway</title><form><input type="submit" name="login" /></form>`},
 		{"zimbra", `<title>Zimbra Web Client Sign In</title><form name="loginForm"></form>`},
 		{"cisco asa", `<title>SSL VPN Service</title><a href="/+CSCOE+/logon.html">Cisco ASA</a>`},

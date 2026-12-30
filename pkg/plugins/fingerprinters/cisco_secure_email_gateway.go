@@ -1,3 +1,17 @@
+// Copyright 2026 Praetorian Security, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
 package fingerprinters
 
 import (
@@ -14,6 +28,7 @@ const (
 
 var (
 	ciscoSecureEmailGatewayTitleRegex    = regexp.MustCompile(`(?i)<title>\s*Cisco\s+(?:Email\s+Security\s+(?:Virtual\s+)?Appliance|(?:Secure\s+)?(?:Cloud\s+)?Email\s+Gateway)(?:\s+([CX][0-9]{2,4}V?))?[\s<]`)
+	ironPortEmailTitleRegex              = regexp.MustCompile(`(?i)<title>\s*Cisco\s+IronPort\s+([CX][0-9]{2,4}V?)[\s<]`)
 	ciscoSecureEmailGatewayHelpLinkRegex = regexp.MustCompile(`(?i)["']/help/esa_help/`)
 	asyncOSLoginButtonRegex              = regexp.MustCompile(`(?i)\sname=["']action:Login["']`)
 	asyncOSDisplayedVersionRegex         = regexp.MustCompile(`(?i)text_login_version["']>\s*Version:\s*` + asyncOSVersionPattern + `\s*<`)
@@ -63,6 +78,10 @@ func detectCiscoSecureEmailGateway(body []byte) *FingerprintResult {
 		return nil
 	}
 	title := ciscoSecureEmailGatewayTitleRegex.FindSubmatch(body)
+	if title == nil {
+		// IronPort M-series and S-series titles belong to the SMA and WSA, so only C and X models count.
+		title = ironPortEmailTitleRegex.FindSubmatch(body)
+	}
 	if title == nil && !ciscoSecureEmailGatewayHelpLinkRegex.Match(body) {
 		return nil
 	}
