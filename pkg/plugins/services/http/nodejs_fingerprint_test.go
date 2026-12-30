@@ -68,7 +68,7 @@ func TestFingerprint_NodeJSVersionCPE(t *testing.T) {
 		require.NoError(t, err)
 		defer resp.Body.Close()
 
-		_, cpes, _, techs, findings, _, _, err := fingerprint(resp, wappalyzerClient, server.Client(), server.URL, "", true)
+		_, cpes, _, techs, findings, _, _, err := fingerprint(resp, wappalyzerClient, server.Client(), server.URL, "", true, nil)
 		require.NoError(t, err)
 		return cpes, techs, findings
 	}

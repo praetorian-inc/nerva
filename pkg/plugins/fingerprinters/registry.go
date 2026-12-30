@@ -67,6 +67,10 @@ type AcceptHeaderProvider interface {
 	ProbeAccept() string
 }
 
+type AcceptEncodingHeaderProvider interface {
+	ProbeAcceptEncoding() string
+}
+
 // MisconfigHTTPFingerprinter extends HTTPFingerprinter with security
 // misconfiguration checks that require additional HTTP requests.
 // CheckMisconfigs is called by the HTTP service layer when target.Misconfigs
@@ -82,6 +86,21 @@ type MisconfigHTTPFingerprinter interface {
 type DeepHTTPFingerprinter interface {
 	HTTPFingerprinter
 	DeepProbe(client *http.Client, baseURL, host string) []plugins.SecurityFinding
+}
+
+// FollowupHTTPFingerprinter extends ActiveHTTPFingerprinter with one more
+// exchange that cannot run on the shared probe connection (e.g., a WebSocket
+// upgrade). Followup is called by the HTTP service layer during standard
+// detection, only after Fingerprint has returned a result. It is never called for
+// fingerprinters that use the root page, so ProbeEndpoint must return a path
+// other than "" or "/".
+type FollowupHTTPFingerprinter interface {
+	ActiveHTTPFingerprinter
+
+	// Followup may update result in place, for example to add a version. It must
+	// leave result unchanged on failure. client opens a new connection to the
+	// target through the scan engine's dialer, so it honors --proxy.
+	Followup(client *http.Client, baseURL, host string, result *FingerprintResult)
 }
 
 // RunDeepProbes executes DeepHTTPFingerprinter.DeepProbe on all registered
