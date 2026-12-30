@@ -592,7 +592,7 @@ func TestFingerprint_AviatrixController(t *testing.T) {
 	resp, err := server.Client().Get(server.URL)
 	require.NoError(t, err)
 
-	technologies, cpes, metadata, _, _, _, _, err := fingerprint(resp, wappalyzerClient, server.Client(), server.URL, "", false, nil)
+	technologies, cpes, metadata, _, _, _, _, err := fingerprint(resp, wappalyzerClient, nil, "", "", false, nil)
 	require.NoError(t, err)
 	assert.Contains(t, technologies, "aviatrix-controller:7.2.4996")
 	assert.Contains(t, cpes, "cpe:2.3:a:aviatrix:controller:7.2.4996:*:*:*:*:*:*:*")

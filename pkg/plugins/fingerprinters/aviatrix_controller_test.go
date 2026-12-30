@@ -79,6 +79,7 @@ func TestAviatrixController_Rejects(t *testing.T) {
 		resp *http.Response
 		body string
 	}{
+		{"nil response", nil, controllerPage},
 		{"generic page", aviatrixResponse(http.StatusOK, "text/html"), syntheticAviatrixPage("Welcome", "It works!")},
 		{"JSON error sent as HTML", aviatrixResponse(http.StatusOK, "text/html"), `{"return":false,"reason":"valid action required"}`},
 		{"bare vendor title", aviatrixResponse(http.StatusOK, "text/html"), syntheticAviatrixPage("Aviatrix", "")},
