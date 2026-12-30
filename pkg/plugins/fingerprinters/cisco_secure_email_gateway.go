@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strings"
 )
 
 const (
@@ -27,9 +28,9 @@ const (
 )
 
 var (
-	// The "Email Gateway" titles are inferred from the product rename; only "Email Security Appliance"
-	// has been seen on a real page.
-	ciscoSecureEmailGatewayTitleRegex = regexp.MustCompile(`(?i)<title>\s*Cisco\s+(?:Email\s+Security\s+(?:Virtual\s+)?Appliance|(?:Secure\s+)?(?:Cloud\s+)?Email\s+Gateway)(?:\s+([CX][0-9]{2,4}V?))?[\s<]`)
+	// The Gateway titles follow the product names in Cisco's AsyncOS 14 documentation; only "Email Security
+	// Appliance" has been seen on a real page.
+	ciscoSecureEmailGatewayTitleRegex = regexp.MustCompile(`(?i)<title>\s*Cisco\s+(?:(?:Cloud\s+)?Email\s+Security\s+(?:Virtual\s+)?Appliance|(?:Secure\s+)?(?:Cloud\s+)?Email\s+(?:(?:Cloud|Virtual)\s+)?Gateway)(?:\s+([CX][0-9]{2,4}V?))?[\s<]`)
 	// The SMA (M-series) and WSA (S-series) share this login page, so only C and X models identify an ESA.
 	ironPortEmailTitleRegex              = regexp.MustCompile(`(?i)<title>\s*Cisco\s+IronPort\s+([CX][0-9]{2,4}V?)[\s<]`)
 	asyncOSLoginModelRegex               = regexp.MustCompile(`(?i)text_login_model["']>\s*Cisco\s+(?:IronPort\s+)?([CX][0-9]{2,4}V?)\s*<`)
@@ -50,7 +51,7 @@ type CiscoSecureEmailGatewayFingerprinter struct{}
 func (f *CiscoSecureEmailGatewayFingerprinter) Name() string { return "cisco-secure-email-gateway" }
 
 func (f *CiscoSecureEmailGatewayFingerprinter) Match(resp *http.Response) bool {
-	return resp.StatusCode < http.StatusInternalServerError
+	return isPossibleAsyncOSPage(resp)
 }
 
 func (f *CiscoSecureEmailGatewayFingerprinter) Fingerprint(_ *http.Response, body []byte) (*FingerprintResult, error) {
@@ -73,11 +74,17 @@ func (f *CiscoSecureEmailGatewayLoginFingerprinter) ProbeEndpoint() string {
 func (f *CiscoSecureEmailGatewayLoginFingerprinter) ProbeAccept() string { return "text/html" }
 
 func (f *CiscoSecureEmailGatewayLoginFingerprinter) Match(resp *http.Response) bool {
-	return resp.StatusCode < http.StatusInternalServerError
+	return isPossibleAsyncOSPage(resp)
 }
 
 func (f *CiscoSecureEmailGatewayLoginFingerprinter) Fingerprint(_ *http.Response, body []byte) (*FingerprintResult, error) {
 	return detectCiscoSecureEmailGateway(body), nil
+}
+
+func isPossibleAsyncOSPage(resp *http.Response) bool {
+	contentType := strings.ToLower(resp.Header.Get("Content-Type"))
+	isHTML := contentType == "" || strings.Contains(contentType, "text/html") || strings.Contains(contentType, "application/xhtml+xml")
+	return isHTML && resp.StatusCode < http.StatusInternalServerError
 }
 
 func detectCiscoSecureEmailGateway(body []byte) *FingerprintResult {

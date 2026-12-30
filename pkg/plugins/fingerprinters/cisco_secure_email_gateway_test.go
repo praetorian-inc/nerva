@@ -62,7 +62,9 @@ func TestCiscoSecureEmailGateway_Detected(t *testing.T) {
 		{"quarantine without version", esaTitle + `<img alt="Cisco Spam Quarantine" />` + asyncOSLoginButton, "", asyncOSWildcardCPE, "C680"},
 		{"unknown title with esa help link", `<title>Welcome</title><a href="/help/esa_help/login.html">Help</a>` + asyncOSVersion1604 + asyncOSLoginButton, "16.0.4-302", asyncOS1604Build302, ""},
 		{"secure email gateway title", `<title>Cisco Secure Email Gateway C695 (esa.example.com) - Welcome</title>` + asyncOSVersion1604 + asyncOSLoginButton, "16.0.4-302", asyncOS1604Build302, "C695"},
-		{"cloud email gateway title", `<title>Cisco Secure Cloud Email Gateway (esa.example.com) - Welcome</title>` + asyncOSLoginButton, "", asyncOSWildcardCPE, ""},
+		{"cloud gateway title", `<title>Cisco Secure Email Cloud Gateway (esa.example.com) - Welcome</title>` + asyncOSLoginButton, "", asyncOSWildcardCPE, ""},
+		{"virtual gateway title", `<title>Cisco Secure Email Virtual Gateway C600V (esa.example.com) - Welcome</title>` + asyncOSLoginButton, "", asyncOSWildcardCPE, "C600V"},
+		{"cloud email security appliance title", `<title>Cisco Cloud Email Security Appliance (esa.example.com) - Welcome</title>` + asyncOSLoginButton, "", asyncOSWildcardCPE, ""},
 		{"title ends after model", `<title>Cisco Email Security Appliance C195</title>` + asyncOSLoginButton, "", asyncOSWildcardCPE, "C195"},
 		{"ironport c-series title", `<title>Cisco IronPort C670 (esa.example.com) - Welcome</title>` + asyncOSVersion1604 + asyncOSLoginButton, "16.0.4-302", asyncOS1604Build302, "C670"},
 		{"ironport x-series title", `<title>Cisco IronPort X1070</title>` + asyncOSLoginButton, "", asyncOSWildcardCPE, "X1070"},
@@ -134,6 +136,10 @@ func TestCiscoSecureEmailGateway_Match(t *testing.T) {
 	for _, fp := range ciscoSecureEmailGatewayTypes() {
 		for status, want := range map[int]bool{200: true, 302: true, 401: true, 500: false, 503: false} {
 			assert.Equal(t, want, fp.Match(&http.Response{StatusCode: status}), "%s status %d", fp.Name(), status)
+		}
+		for contentType, want := range map[string]bool{"text/html": true, "Text/HTML; charset=utf-8": true, "application/xhtml+xml": true, "application/json": false, "image/png": false} {
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {contentType}}}
+			assert.Equal(t, want, fp.Match(resp), "%s content type %s", fp.Name(), contentType)
 		}
 	}
 }
