@@ -575,3 +575,26 @@ func TestFingerprint_IvantiSentryProbe(t *testing.T) {
 	assert.Contains(t, technologies, "ivanti-sentry:10.5.1")
 	assert.Contains(t, cpes, "cpe:2.3:a:ivanti:standalone_sentry:10.5.1:*:*:*:*:*:*:*")
 }
+
+func TestFingerprint_AviatrixController(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html;charset=UTF-8")
+		_, _ = io.WriteString(w, `<title>Aviatrix Controller</title><p>UserConnect-7.2.4996</p>`)
+	}))
+	defer server.Close()
+
+	wappalyzerClient, err := wappalyzer.New()
+	require.NoError(t, err)
+	resp, err := server.Client().Get(server.URL)
+	require.NoError(t, err)
+
+	technologies, cpes, metadata, _, _, _, _, err := fingerprint(resp, wappalyzerClient, server.Client(), server.URL, "", false, nil)
+	require.NoError(t, err)
+	assert.Contains(t, technologies, "aviatrix-controller:7.2.4996")
+	assert.Contains(t, cpes, "cpe:2.3:a:aviatrix:controller:7.2.4996:*:*:*:*:*:*:*")
+	assert.Contains(t, metadata, "aviatrix-controller")
+}
