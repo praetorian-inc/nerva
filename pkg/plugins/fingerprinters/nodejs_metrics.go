@@ -142,14 +142,13 @@ func (f *NodeJSMetricsFingerprinter) ProbeEndpoint() string {
 	return "/metrics"
 }
 
-// ProbeAccept stays "text/plain" deliberately, even though Match accepts
-// OpenMetrics too. Measured against three prom-client servers probed with
-// Accept: text/plain - a default registry and an Accept-negotiating one both
-// answer text/plain, and only a registry hardcoded to OpenMetrics answers
-// application/openmetrics-text. Widening the Accept header would flip the
-// negotiating server to OpenMetrics, changing a case that already works, and
-// would change what the other /metrics claimant (tgi_metrics) receives on
-// this shared endpoint. Match is the right place to widen; this is not.
+// ProbeAccept stays "text/plain" deliberately. Measured against three
+// prom-client servers probed with Accept: text/plain - a default registry and
+// an Accept-negotiating one both answer text/plain, and only a registry
+// hardcoded to OpenMetrics answers application/openmetrics-text. Widening the
+// Accept header would flip the negotiating server to OpenMetrics, changing a
+// case that already works, for no detection gain now that Match accepts both
+// media types. Match is the right place to widen; this is not.
 func (f *NodeJSMetricsFingerprinter) ProbeAccept() string {
 	return "text/plain"
 }
