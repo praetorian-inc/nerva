@@ -909,6 +909,13 @@ var findingCatalog = map[string]FindingMeta{
 		Recommendation: "Restrict zone transfers (AXFR) to authorized secondary DNS servers only using the allow-transfer directive.",
 		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
 	},
+	"epmd-nodes-exposed": {
+		Title:          "Erlang EPMD Nodes Exposed",
+		Severity:       SeverityLow,
+		Impact:         "An exposed EPMD instance reveals registered Erlang node names and their distribution ports, enabling targeted attacks against Erlang services such as cookie brute-forcing or distribution protocol exploitation (CVE-2025-32433).",
+		Recommendation: "Restrict EPMD access to localhost or trusted networks via firewall rules. Use Erlang distribution over TLS and rotate the Erlang cookie regularly.",
+		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+	},
 
 	// ── LLM and AI services ─────────────────────────────────────────────
 	"ollama-unauthenticated-api": {
