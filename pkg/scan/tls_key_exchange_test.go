@@ -275,7 +275,7 @@ func TestDialTLS_RetriesThroughProxy(t *testing.T) {
 	}
 }
 
-// Listing any group in the first hello would replace Go's P-384 key share, and
+// Listing any group in the first hello can change the key shares Go sends, and
 // a server that refuses ML-KEM-1024 hellos would be reported as tls-no-pqc.
 func TestDialTLS_FirstHelloKeepsGoDefaults(t *testing.T) {
 	for _, group := range []tls.CurveID{tls.CurveP384, tls.X25519MLKEM768} {
@@ -291,12 +291,16 @@ func TestDialTLS_FirstHelloKeepsGoDefaults(t *testing.T) {
 				return nil, nil
 			}
 			target := localTarget(startUnclaimedTCPServer(t, serveTLSHandshake(cfg)))
+			goDefault, err := tls.Dial("tcp", target.Address.String(), &tls.Config{InsecureSkipVerify: true}) //nolint:gosec
+			require.NoError(t, err)
+			defer goDefault.Close()
+			hellos.Store(0)
 			conn, err := (&Config{DefaultTimeout: 2 * time.Second}).DialTLS(target)
 			require.NoError(t, err)
 			defer conn.Close()
 			state := conn.(*tlsProbeConn).Conn.(*tls.Conn).ConnectionState()
 			assert.Equal(t, group, state.CurveID)
-			assert.False(t, state.HelloRetryRequest)
+			assert.Equal(t, goDefault.ConnectionState().HelloRetryRequest, state.HelloRetryRequest)
 			assert.Equal(t, int64(1), hellos.Load())
 		})
 	}
