@@ -32,6 +32,11 @@ writes is used as well. Markers are tried in this order:
     twice when the component belongs to another page.
  5. The generator tag without a usable version.
 
+The markers are looked for on the root page and at /app, the default servlet mapping.
+If neither shows any, up to two paths ending in /app that the root response points to
+are tried, such as /portal/app. A redirect, by header or by meta tag, to a directory
+such as /portal/ also counts as pointing to /portal/app.
+
 Only HTML elements are examined, so scripts, comments and prose cannot match. Every
 status code is accepted because Tapestry's exception page carries the same markup.
 
@@ -45,12 +50,14 @@ calls itself "4.1.6-SNAPSHOT". Forms and links give only the major version.
   - PaperCut, which is built on Tapestry and has its own fingerprinter.
   - Pages with neither a generator tag nor a Tapestry form or 3.x direct link.
   - 5.x applications without the generator tag.
-  - Applications mapped to a path other than / or /app.
+  - Applications at a path other than / or /app that the root response does not point
+    to, or whose servlet is not mapped to "app".
 
 # Active Probe Safety
 
-One GET of /app, the default servlet mapping. The "sp" parameter, which 3.x and 4.x
-deserialize (CVE-2022-46366 and CVE-2020-17531), is never sent.
+One GET of /app and at most two more of linked paths, always on the scanned host and
+port. A link's query is dropped, so the "sp" parameter, which 3.x and 4.x deserialize
+(CVE-2022-46366 and CVE-2020-17531), is never sent. Redirects are not followed.
 
 # CPE
 
@@ -62,13 +69,18 @@ import (
 	"bytes"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 
 	"golang.org/x/net/html"
 )
 
-const tapestryMaxBodySize = 1 << 20
+const (
+	tapestryTechnology  = "apache-tapestry"
+	tapestryAppPath     = "/app"
+	tapestryMaxBodySize = 1 << 20
+)
 
 var (
 	tapestryGeneratorRegex = regexp.MustCompile(`^(?:Tapestry Application Framework, version|Apache Tapestry Framework \(version)(?: ([^)]*)\)?)?$`)
@@ -79,6 +91,12 @@ var (
 	tapestry3ServiceRegex  = regexp.MustCompile(`^(?:direct/[01](?:/[^/]+){2,3}|action/[01](?:/[^/]+){3,4})$`)
 	tapestry3FormNameRegex = regexp.MustCompile(`^Form[0-9a-f]{1,8}$`)
 	tapestry3LinkRegex     = regexp.MustCompile(`\?service=direct/[01](?:/[^/?&#\s]+){2,3}(?:[&#]|$)`)
+
+	tapestryRefreshRegex = regexp.MustCompile(`(?i)^[^;,]*[;,]\s*url\s*=\s*["']?([^"']+)`)
+
+	// tapestryPathRegex allows no escapes or empty segments, so a linked path is
+	// requested exactly as it was checked.
+	tapestryPathRegex = regexp.MustCompile(`^(?:/[A-Za-z0-9._~-]{1,64}){1,8}$`)
 )
 
 // TapestryFingerprinter detects Apache Tapestry on the root page.
@@ -96,9 +114,43 @@ func (f *TapestryFingerprinter) Name() string { return "tapestry" }
 
 func (f *TapestryAppFingerprinter) Name() string { return "tapestry_app" }
 
-func (f *TapestryAppFingerprinter) ProbeEndpoint() string { return "/app" }
+func (f *TapestryAppFingerprinter) ProbeEndpoint() string { return tapestryAppPath }
 
 func (f *TapestryAppFingerprinter) ProbeAccept() string { return "text/html" }
+
+func (f *TapestryAppFingerprinter) Technology() string { return tapestryTechnology }
+
+// LinkedPaths returns the paths ending in /app that the root response points to:
+// redirects first, then meta refreshes, then links.
+func (f *TapestryAppFingerprinter) LinkedPaths(resp *http.Response, body []byte) []string {
+	var redirects, links []string
+	if resp.StatusCode >= 300 && resp.StatusCode <= 399 {
+		redirects = append(redirects, resp.Header.Get("Location"))
+	}
+	if f.Match(resp) {
+		forEachTapestryElement(body, func(element string, attrs map[string]string) {
+			switch element {
+			case "meta":
+				if m := tapestryRefreshRegex.FindStringSubmatch(attrs["content"]); m != nil && strings.EqualFold(attrs["http-equiv"], "refresh") {
+					redirects = append(redirects, m[1])
+				}
+			case "a", "form", "frame", "iframe", "link", "script":
+				links = append(links, attrs["href"], attrs["action"], attrs["src"])
+			}
+		})
+	}
+
+	var paths []string
+	seen := map[string]bool{"": true, tapestryAppPath: true}
+	for i, ref := range append(redirects, links...) {
+		path := tapestryLinkedPath(resp.Request, ref, i < len(redirects))
+		if !seen[path] {
+			seen[path] = true
+			paths = append(paths, path)
+		}
+	}
+	return paths
+}
 
 func (f *TapestryFingerprinter) Match(resp *http.Response) bool {
 	return resp != nil && strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/html")
@@ -109,7 +161,8 @@ func (f *TapestryFingerprinter) Fingerprint(resp *http.Response, body []byte) (*
 		return nil, nil
 	}
 
-	markers := scanTapestryMarkers(body[:min(len(body), tapestryMaxBodySize)])
+	markers := &tapestryMarkers{}
+	forEachTapestryElement(body, markers.addElement)
 	version, marker := markers.identify()
 	if marker == "" {
 		return nil, nil
@@ -120,7 +173,7 @@ func (f *TapestryFingerprinter) Fingerprint(resp *http.Response, body []byte) (*
 		cpeVersion = "*"
 	}
 	return &FingerprintResult{
-		Technology: "apache-tapestry",
+		Technology: tapestryTechnology,
 		Version:    version,
 		CPEs:       []string{fmt.Sprintf("cpe:2.3:a:apache:tapestry:%s:*:*:*:*:*:*:*", cpeVersion)},
 		Metadata: map[string]any{
@@ -159,32 +212,14 @@ func (m *tapestryMarkers) identify() (version, marker string) {
 	return "", ""
 }
 
-func scanTapestryMarkers(body []byte) *tapestryMarkers {
-	markers := &tapestryMarkers{}
-	tokenizer := html.NewTokenizer(bytes.NewReader(body))
-	for {
-		switch tokenizer.Next() {
-		case html.ErrorToken:
-			return markers
-		case html.StartTagToken, html.SelfClosingTagToken:
-			markers.addElement(tokenizer.Token())
-		}
-	}
-}
-
-func (m *tapestryMarkers) addElement(element html.Token) {
-	attrs := make(map[string]string, len(element.Attr))
-	for _, attr := range element.Attr {
-		attrs[attr.Key] = attr.Val
-	}
-
+func (m *tapestryMarkers) addElement(element string, attrs map[string]string) {
 	if tapestry3LinkRegex.MatchString(attrs["href"]) || tapestry3LinkRegex.MatchString(attrs["action"]) {
 		m.v3Link = true
 	}
 	switch {
-	case element.Data == "meta" && strings.EqualFold(attrs["name"], "generator"):
+	case element == "meta" && strings.EqualFold(attrs["name"], "generator"):
 		m.addGenerator(attrs["content"])
-	case element.Data == "input" && strings.EqualFold(attrs["type"], "hidden"):
+	case element == "input" && strings.EqualFold(attrs["type"], "hidden"):
 		m.addHiddenField(attrs["name"], attrs["value"])
 	}
 }
@@ -212,5 +247,65 @@ func (m *tapestryMarkers) addHiddenField(name, value string) {
 		m.v3Service = m.v3Service || tapestry3ServiceRegex.MatchString(value)
 	default:
 		m.v3FormName = m.v3FormName || tapestry3FormNameRegex.MatchString(name)
+	}
+}
+
+// tapestryLinkedPath returns the servlet path that ref points to on the scanned host, or
+// "" if there is none. A redirect to a directory points to the servlet inside it.
+func tapestryLinkedPath(root *http.Request, ref string, isRedirect bool) string {
+	target, err := url.Parse(strings.TrimSpace(ref))
+	if err != nil || strings.Contains(target.Path, "..") {
+		return ""
+	}
+	if target.IsAbs() || target.Host != "" {
+		if root == nil || !isTapestryScanTarget(root, root.URL.ResolveReference(target)) {
+			return ""
+		}
+	}
+
+	path := (&url.URL{Path: "/"}).ResolveReference(&url.URL{Path: target.Path, RawPath: target.RawPath}).EscapedPath()
+	if i := strings.LastIndexByte(path, '/'); strings.Contains(path[i:], ";") {
+		path = path[:i+strings.IndexByte(path[i:], ';')]
+	}
+	if isRedirect && !strings.HasSuffix(path, tapestryAppPath) && !strings.Contains(path[strings.LastIndexByte(path, '/'):], ".") {
+		path = strings.TrimSuffix(path, "/") + tapestryAppPath
+	}
+	if !strings.HasSuffix(path, tapestryAppPath) || !tapestryPathRegex.MatchString(path) {
+		return ""
+	}
+	return path
+}
+
+// isTapestryScanTarget reports whether target has the scheme and port of the root request
+// and either its address or its Host header, which differ when a scan pins an address.
+func isTapestryScanTarget(root *http.Request, target *url.URL) bool {
+	port := func(u *url.URL) string {
+		if u.Port() == "" && u.Scheme == "https" {
+			return "443"
+		}
+		if u.Port() == "" {
+			return "80"
+		}
+		return u.Port()
+	}
+	pinned := &url.URL{Host: root.Host}
+	return target.Scheme == root.URL.Scheme && port(target) == port(root.URL) &&
+		(strings.EqualFold(target.Hostname(), root.URL.Hostname()) || strings.EqualFold(target.Hostname(), pinned.Hostname()))
+}
+
+func forEachTapestryElement(body []byte, visit func(element string, attrs map[string]string)) {
+	tokenizer := html.NewTokenizer(bytes.NewReader(body[:min(len(body), tapestryMaxBodySize)]))
+	for {
+		switch tokenizer.Next() {
+		case html.ErrorToken:
+			return
+		case html.StartTagToken, html.SelfClosingTagToken:
+			token := tokenizer.Token()
+			attrs := make(map[string]string, len(token.Attr))
+			for _, attr := range token.Attr {
+				attrs[attr.Key] = attr.Val
+			}
+			visit(token.Data, attrs)
+		}
 	}
 }

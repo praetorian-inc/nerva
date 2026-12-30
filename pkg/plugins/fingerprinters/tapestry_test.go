@@ -16,6 +16,7 @@ package fingerprinters
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -169,4 +170,71 @@ func TestTapestryFingerprinter_OversizedBody(t *testing.T) {
 	padding := strings.Repeat(" ", tapestryMaxBodySize)
 	assert.NotNil(t, fingerprintTapestry(t, tapestry3Form+padding))
 	assert.Nil(t, fingerprintTapestry(t, padding+tapestry3Form))
+}
+
+func TestTapestryAppFingerprinter_LinkedPaths(t *testing.T) {
+	var _ LinkedPathHTTPFingerprinter = (*TapestryAppFingerprinter)(nil)
+
+	html := func(body string) (int, string, string) { return http.StatusOK, "", body }
+	redirect := func(location string) (int, string, string) { return http.StatusFound, location, "" }
+	link := func(href string) (int, string, string) { return html(`<a href="` + href + `">x</a>`) }
+	portal := []string{"/portal/app"}
+
+	type response struct {
+		status         int
+		location, body string
+	}
+	resp := func(status int, location, body string) response { return response{status, location, body} }
+
+	tests := []struct {
+		name string
+		root response
+		want []string
+	}{
+		{"redirect to a directory", resp(redirect("/portal/")), portal},
+		{"redirect to a directory without a slash", resp(redirect("/portal")), portal},
+		{"redirect to a directory with a session id", resp(redirect("/portal/;jsessionid=A1")), portal},
+		{"session id, query and fragment dropped", resp(redirect("/portal/app;jsessionid=A1?sp=S1#top")), portal},
+		{"relative redirect", resp(redirect("portal/app")), portal},
+		{"absolute redirect to the scanned address", resp(redirect("http://192.0.2.10:8080/portal/")), portal},
+		{"absolute redirect to the Host header", resp(redirect("http://app.example.test:8080/portal/")), portal},
+		{"meta refresh", resp(html(`<meta content="0; URL='/portal/'" http-equiv="Refresh">`)), portal},
+		{"anchor", resp(link("/portal/app")), portal},
+		{"link element", resp(html(`<link href="/portal/app?service=asset/1">`)), portal},
+		{"frame", resp(html(`<frameset><frame src="/portal/app"></frameset>`)), portal},
+		{"form", resp(html(`<form action="/portal/app;jsessionid=A1">`)), portal},
+		{"redirect, then refresh, then links", response{
+			http.StatusFound, "/a/", `<a href="/c/app">x</a><meta http-equiv="refresh" content="5;url=/b/app">`,
+		}, []string{"/a/app", "/b/app", "/c/app"}},
+		{"duplicates and /app excluded", resp(html(`<a href="/app">x</a><a href="app?a=1">x</a><a href="/b/app">x</a><a href="b/app;x">x</a>`)), []string{"/b/app"}},
+
+		{"redirect to /", resp(redirect("/")), nil},
+		{"redirect to a file", resp(redirect("/portal/index.html")), nil},
+		{"link to a directory", resp(link("/portal/")), nil},
+		{"longer name", resp(link("/portal/apps")), nil},
+		{"Location without a redirect status", resp(http.StatusOK, "/portal/", ""), nil},
+		{"other host", resp(redirect("http://other.example.test:8080/portal/")), nil},
+		{"protocol-relative other host", resp(link("//other.example.test:8080/portal/app")), nil},
+		{"other port", resp(redirect("http://192.0.2.10:9090/portal/")), nil},
+		{"default port", resp(redirect("http://192.0.2.10/portal/")), nil},
+		{"other scheme", resp(redirect("https://192.0.2.10:8080/portal/")), nil},
+		{"opaque URL", resp(redirect("http:portal/app")), nil},
+		{"dot-dot", resp(link("/portal/../admin/app")), nil},
+		{"encoded dot-dot", resp(redirect("/portal/%2e%2E/admin/app")), nil},
+		{"encoded slash", resp(link("/x%2Fy/app")), nil},
+		{"encoded CRLF", resp(redirect("/x%0d%0a/app")), nil},
+		{"backslash", resp(redirect(`/\other.example.test/app`)), nil},
+		{"path parameter before the last segment", resp(link("/portal;a=b/app")), nil},
+		{"empty segment", resp(link("/portal//app")), nil},
+		{"oversized segment", resp(link("/" + strings.Repeat("a", 65) + "/app")), nil},
+		{"text, comment and script body only", resp(html(`<p>/portal/app</p><!--<a href="/portal/app">--><script>"/portal/app"</script>`)), nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := tapestryResp(tt.root.status, "text/html")
+			root.Header.Set("Location", tt.root.location)
+			root.Request = &http.Request{URL: &url.URL{Scheme: "http", Host: "192.0.2.10:8080"}, Host: "app.example.test"}
+			assert.Equal(t, tt.want, (&TapestryAppFingerprinter{}).LinkedPaths(root, []byte(tt.root.body)))
+		})
+	}
 }

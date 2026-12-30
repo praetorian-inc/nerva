@@ -103,6 +103,23 @@ type FollowupHTTPFingerprinter interface {
 	Followup(client *http.Client, baseURL, host string, result *FingerprintResult)
 }
 
+// LinkedPathHTTPFingerprinter extends HTTPFingerprinter for applications that have no
+// fixed path but that the root page may point to. The HTTP service layer calls
+// LinkedPaths once, after every other probe, and only when no fingerprinter has
+// reported Technology yet. It requests a small, fixed number of the returned paths, in
+// order, and passes each response to Match and Fingerprint. A result that repeats a
+// technology and version already reported is dropped.
+type LinkedPathHTTPFingerprinter interface {
+	HTTPFingerprinter
+
+	// Technology returns the FingerprintResult.Technology this fingerprinter reports.
+	Technology() string
+
+	// LinkedPaths returns paths on the scanned host, without a query, best first.
+	// resp and body are the root response.
+	LinkedPaths(resp *http.Response, body []byte) []string
+}
+
 // RunDeepProbes executes DeepHTTPFingerprinter.DeepProbe on all registered
 // fingerprinters that implement the interface.
 func RunDeepProbes(client *http.Client, baseURL, host string) []plugins.SecurityFinding {
