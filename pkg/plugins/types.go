@@ -154,6 +154,7 @@ const (
 	ProtoDNS               = "dns"
 	ProtoDocker            = "docker"
 	ProtoEcho              = "echo"
+	ProtoEPMD              = "epmd"
 	ProtoEtherCAT          = "ethercat"
 	ProtoElasticsearch     = "elasticsearch"
 	ProtoEtcd              = "etcd"
@@ -398,6 +399,10 @@ func (e Service) Metadata() Metadata {
 		return p
 	case ProtoCODESYS:
 		var p ServiceCODESYS
+		_ = json.Unmarshal(e.Raw, &p)
+		return p
+	case ProtoEPMD:
+		var p ServiceEPMD
 		_ = json.Unmarshal(e.Raw, &p)
 		return p
 	case ProtoEtcd:
@@ -2496,6 +2501,18 @@ func (e ServiceEtcd) Type() string { return ProtoEtcd }
 type ServiceEcho struct{}
 
 func (e ServiceEcho) Type() string { return ProtoEcho }
+
+type ServiceEPMD struct {
+	CPEs  []string         `json:"cpes,omitempty"`
+	Nodes []EPMDNodeRecord `json:"nodes,omitempty"`
+}
+
+type EPMDNodeRecord struct {
+	Name string `json:"name"`
+	Port int    `json:"port"`
+}
+
+func (e ServiceEPMD) Type() string { return ProtoEPMD }
 
 type ServiceEtherCAT struct {
 	WorkingCounter uint16 `json:"working_counter"` // Number of slaves that processed the request
