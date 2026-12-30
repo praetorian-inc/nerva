@@ -50,3 +50,21 @@ func TestCiscoISE_EndToEnd(t *testing.T) {
 		})
 	}
 }
+
+func TestCiscoISEPortal_EndToEnd(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/portal//js/guest.app.js" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/javascript")
+		_, _ = w.Write([]byte(`require=(function(){})({"cisco/ise/portalSession":[function(){}]});`))
+	}))
+	defer server.Close()
+
+	_, payload := runAgainst(t, server, plugins.Target{})
+
+	assert.Contains(t, payload.Technologies, "cisco-ise")
+	assert.Contains(t, payload.CPEs, "cpe:2.3:a:cisco:identity_services_engine:*:*:*:*:*:*:*:*")
+	assert.Equal(t, "portal_script", payload.FingerprintMetadata["cisco-ise"]["detection_method"])
+}

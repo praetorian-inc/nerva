@@ -290,7 +290,7 @@ Technology detection for web services, organized by category:
 | SonicWall | SonicWall firewalls |
 | AnyConnect | Cisco AnyConnect SSL VPN |
 | Cisco Expressway | Cisco collaboration gateway |
-| Cisco ISE | Cisco Identity Services Engine admin login |
+| Cisco ISE | Cisco Identity Services Engine admin login and end-user portals |
 | BigIP | F5 BIG-IP load balancer |
 | WinRM | Windows Remote Management |
 

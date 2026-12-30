@@ -94,3 +94,38 @@ func TestCiscoISEFingerprinter_Rejects(t *testing.T) {
 		})
 	}
 }
+
+func TestCiscoISEPortalFingerprinter(t *testing.T) {
+	const bundle = `require=(function(){})({"cisco/ise":[function(){}],"cisco/ise/portalSession":[function(){}]});`
+	tests := []struct {
+		name        string
+		status      int
+		contentType string
+		body        string
+		detected    bool
+	}{
+		{"portal script", http.StatusOK, "application/javascript", bundle, true},
+		{"single quotes and no content type", http.StatusOK, "", `define('cisco/ise/portalSession', function(){});`, true},
+		{"unrelated script of the same name", http.StatusOK, "application/javascript", `angular.module("guest.app", []);`, false},
+		{"longer module name", http.StatusOK, "application/javascript", `require("cisco/ise/portalSessionMock");`, false},
+		{"HTML page quoting the module", http.StatusOK, "text/html; charset=utf-8", `<pre>require('cisco/ise/portalSession')</pre>`, false},
+		{"not found", http.StatusNotFound, "application/javascript", bundle, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			header := http.Header{}
+			if tt.contentType != "" {
+				header.Set("Content-Type", tt.contentType)
+			}
+			result, err := (&CiscoISEPortalFingerprinter{}).Fingerprint(&http.Response{StatusCode: tt.status, Header: header}, []byte(tt.body))
+			require.NoError(t, err)
+			if !tt.detected {
+				assert.Nil(t, result)
+				return
+			}
+			want := ciscoISEDetection("", "*")
+			want.Metadata = map[string]any{"detection_method": "portal_script"}
+			assert.Equal(t, want, result)
+		})
+	}
+}
