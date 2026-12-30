@@ -27,8 +27,12 @@ const (
 )
 
 var (
-	ciscoSecureEmailGatewayTitleRegex    = regexp.MustCompile(`(?i)<title>\s*Cisco\s+(?:Email\s+Security\s+(?:Virtual\s+)?Appliance|(?:Secure\s+)?(?:Cloud\s+)?Email\s+Gateway)(?:\s+([CX][0-9]{2,4}V?))?[\s<]`)
+	// The "Email Gateway" titles are inferred from the product rename; only "Email Security Appliance"
+	// has been seen on a real page.
+	ciscoSecureEmailGatewayTitleRegex = regexp.MustCompile(`(?i)<title>\s*Cisco\s+(?:Email\s+Security\s+(?:Virtual\s+)?Appliance|(?:Secure\s+)?(?:Cloud\s+)?Email\s+Gateway)(?:\s+([CX][0-9]{2,4}V?))?[\s<]`)
+	// The SMA (M-series) and WSA (S-series) share this login page, so only C and X models identify an ESA.
 	ironPortEmailTitleRegex              = regexp.MustCompile(`(?i)<title>\s*Cisco\s+IronPort\s+([CX][0-9]{2,4}V?)[\s<]`)
+	asyncOSLoginModelRegex               = regexp.MustCompile(`(?i)text_login_model["']>\s*Cisco\s+(?:IronPort\s+)?([CX][0-9]{2,4}V?)\s*<`)
 	ciscoSecureEmailGatewayHelpLinkRegex = regexp.MustCompile(`(?i)["']/help/esa_help/`)
 	asyncOSLoginButtonRegex              = regexp.MustCompile(`(?i)\sname=["']action:Login["']`)
 	asyncOSDisplayedVersionRegex         = regexp.MustCompile(`(?i)text_login_version["']>\s*Version:\s*` + asyncOSVersionPattern + `\s*<`)
@@ -40,6 +44,7 @@ func init() {
 	Register(&CiscoSecureEmailGatewayLoginFingerprinter{})
 }
 
+// CiscoSecureEmailGatewayFingerprinter detects a Cisco Secure Email Gateway login page served at the root path.
 type CiscoSecureEmailGatewayFingerprinter struct{}
 
 func (f *CiscoSecureEmailGatewayFingerprinter) Name() string { return "cisco-secure-email-gateway" }
@@ -52,12 +57,15 @@ func (f *CiscoSecureEmailGatewayFingerprinter) Fingerprint(_ *http.Response, bod
 	return detectCiscoSecureEmailGateway(body), nil
 }
 
+// CiscoSecureEmailGatewayLoginFingerprinter probes the login page, which the root path usually redirects to.
 type CiscoSecureEmailGatewayLoginFingerprinter struct{}
 
 func (f *CiscoSecureEmailGatewayLoginFingerprinter) Name() string {
 	return "cisco-secure-email-gateway-login"
 }
 
+// ProbeEndpoint includes the redirects query because Nerva does not follow redirects. Other detectors
+// that do not follow them, such as Nessus, request the login page the same way.
 func (f *CiscoSecureEmailGatewayLoginFingerprinter) ProbeEndpoint() string {
 	return "/login?redirects=10"
 }
@@ -77,20 +85,16 @@ func detectCiscoSecureEmailGateway(body []byte) *FingerprintResult {
 	if !asyncOSLoginButtonRegex.Match(body) {
 		return nil
 	}
-	title := ciscoSecureEmailGatewayTitleRegex.FindSubmatch(body)
-	if title == nil {
-		// IronPort M-series and S-series titles belong to the SMA and WSA, so only C and X models count.
-		title = ironPortEmailTitleRegex.FindSubmatch(body)
-	}
-	if title == nil && !ciscoSecureEmailGatewayHelpLinkRegex.Match(body) {
+	model := firstCapture(body, ciscoSecureEmailGatewayTitleRegex, ironPortEmailTitleRegex, asyncOSLoginModelRegex)
+	if model == "" && !ciscoSecureEmailGatewayTitleRegex.Match(body) && !ciscoSecureEmailGatewayHelpLinkRegex.Match(body) {
 		return nil
 	}
 
 	metadata := map[string]any{"vendor": "Cisco", "product": "Secure Email Gateway"}
-	if title != nil && len(title[1]) > 0 {
-		metadata["model"] = string(title[1])
+	if model != "" {
+		metadata["model"] = model
 	}
-	version := extractAsyncOSVersion(body)
+	version := firstCapture(body, asyncOSDisplayedVersionRegex, asyncOSAssetVersionRegex)
 	return &FingerprintResult{
 		Technology: "cisco-secure-email-gateway",
 		Version:    version,
@@ -99,15 +103,18 @@ func detectCiscoSecureEmailGateway(body []byte) *FingerprintResult {
 	}
 }
 
-func extractAsyncOSVersion(body []byte) string {
-	for _, versionRegex := range []*regexp.Regexp{asyncOSDisplayedVersionRegex, asyncOSAssetVersionRegex} {
-		if match := versionRegex.FindSubmatch(body); match != nil {
+// firstCapture returns the first non-empty capture group, trying the patterns in order.
+func firstCapture(body []byte, patterns ...*regexp.Regexp) string {
+	for _, pattern := range patterns {
+		if match := pattern.FindSubmatch(body); match != nil && len(match[1]) > 0 {
 			return string(match[1])
 		}
 	}
 	return ""
 }
 
+// buildAsyncOSCPE uses the asyncos product because NVD lists it as the vulnerable product for
+// CVE-2026-76461. The build suffix is kept because NVD's fixed versions include it.
 func buildAsyncOSCPE(version string) string {
 	if version == "" {
 		version = "*"
