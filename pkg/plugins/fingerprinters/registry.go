@@ -128,8 +128,7 @@ func GetFingerprinters() []HTTPFingerprinter {
 // RunFingerprinters executes all matching passive fingerprinters and returns results.
 // Active fingerprinters with a dedicated probe endpoint (not "/" or "") are skipped
 // here and run separately in the active phase against their specific endpoint response.
-// It does not call Followup, so the results can include candidates (see
-// FollowupHTTPFingerprinter).
+// It does not call Followup, so it leaves out candidates (see FollowupHTTPFingerprinter).
 func RunFingerprinters(resp *http.Response, body []byte) []*FingerprintResult {
 	var results []*FingerprintResult
 	for _, fp := range httpFingerprinters {
@@ -140,6 +139,9 @@ func RunFingerprinters(resp *http.Response, body []byte) []*FingerprintResult {
 		}
 		if fp.Match(resp) {
 			if result, err := fp.Fingerprint(resp, body); err == nil && result != nil {
+				if _, ok := fp.(FollowupHTTPFingerprinter); ok && result.Technology == "" {
+					continue
+				}
 				results = append(results, result)
 			}
 		}

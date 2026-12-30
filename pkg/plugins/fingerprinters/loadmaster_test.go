@@ -199,6 +199,19 @@ func TestLoadMasterFingerprinter_Rejects(t *testing.T) {
 	}
 }
 
+func TestRunFingerprinters_LeavesOutCandidates(t *testing.T) {
+	registered := httpFingerprinters
+	t.Cleanup(func() { httpFingerprinters = registered })
+	httpFingerprinters = []HTTPFingerprinter{&LoadMasterFingerprinter{}}
+	run := func(status int, body string) []*FingerprintResult {
+		resp := &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"text/html"}}}
+		return RunFingerprinters(resp, []byte(body))
+	}
+
+	assert.Empty(t, run(http.StatusNotFound, loadMasterAPI404))
+	assert.Equal(t, []*FingerprintResult{loadMasterWildcard()}, run(http.StatusOK, loadMasterShell))
+}
+
 func TestLoadMasterFingerprinter_Followup_Version(t *testing.T) {
 	const build = ".23e1735.RELEASE"
 	// The other field is chosen so the encoding holds "+", "/" and "=".
