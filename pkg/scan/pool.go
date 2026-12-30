@@ -177,6 +177,12 @@ func (p *ScanPool) processTarget(ctx context.Context, target plugins.Target, fn 
 		}
 	}
 
+	// Targets already buffered in jobCh still reach workers after cancellation.
+	if ctx.Err() != nil {
+		p.failed.Add(1)
+		return
+	}
+
 	p.active.Add(1)
 	defer p.active.Add(-1)
 	services, err := fn(target)

@@ -100,11 +100,10 @@ func ResolveTargets(targets []plugins.Target, config Config) []plugins.Target {
 	return resolved
 }
 
-// TODO: integrate SCTP/UDP scan paths with worker pool. Currently sequential because:
-// 1. Different return types (*Service vs []*Service) need separate scanFunc adapters
-// 2. Different transport semantics (kernel SCTP, connectionless UDP)
-// 3. Rarely used at scale — primary parallelism benefit is TCP fingerprinting
 // SCTPScan performs SCTP scanning on all targets.
+//
+// TODO: run SCTP scans through scanWithPool. They stay sequential for now because
+// they depend on kernel SCTP sockets and are rarely used at scale.
 func SCTPScan(ctx context.Context, targets []plugins.Target, config Config) ([]plugins.Service, error) {
 	var results []plugins.Service
 	for _, target := range targets {
@@ -128,29 +127,17 @@ func SCTPScan(ctx context.Context, targets []plugins.Target, config Config) ([]p
 	return results, nil
 }
 
-// UDPScan performs UDP scanning on all targets.
+// UDPScan performs UDP scanning on all targets, returning services in completion order.
 func UDPScan(ctx context.Context, targets []plugins.Target, config Config) ([]plugins.Service, error) {
-	var results []plugins.Service
-	for _, target := range targets {
-		select {
-		case <-ctx.Done():
-			return results, nil
-		default:
-		}
-		target.Misconfigs = config.Misconfigs
-		target.Deep = config.Deep
-		result, err := safeScanTarget(target, func() (*plugins.Service, error) {
-			return config.UDPScanTarget(target)
-		})
-		if err == nil && result != nil {
-			results = append(results, *result)
-		}
-		if config.Verbose && err != nil {
-			log.Printf("%s\n", err)
-		}
+	if err := config.normalizeDepth(); err != nil {
+		return nil, err
 	}
-
-	return results, nil
+	return scanWithPool(ctx, targets, config, func(c *Config, target plugins.Target) ([]*plugins.Service, error) {
+		target.Misconfigs = c.Misconfigs
+		target.Deep = c.Deep
+		result, err := c.UDPScanTarget(target)
+		return []*plugins.Service{result}, err
+	})
 }
 
 // safeScanTarget wraps a scan call with panic recovery so that a panicking
@@ -181,13 +168,19 @@ func ScanTargets(ctx context.Context, targets []plugins.Target, config Config) (
 		return UDPScan(ctx, targets, config)
 	}
 
-	pool := NewScanPool(config)
+	return scanWithPool(ctx, targets, config, (*Config).SimpleScanTarget)
+}
+
+// scanWithPool runs scanTarget on every target through a ScanPool. Workers
+// share config, so its ScanDepth must already be normalized.
+func scanWithPool(
+	ctx context.Context, targets []plugins.Target, config Config,
+	scanTarget func(*Config, plugins.Target) ([]*plugins.Service, error),
+) ([]plugins.Service, error) {
+	pool := NewScanPool(config).WithProgress(config.OnProgress)
 	config.probeRateLimiter = pool.rateLimiter
-	if config.OnProgress != nil {
-		pool.WithProgress(config.OnProgress)
-	}
-	fn := func(target plugins.Target) ([]plugins.Service, error) {
-		results, err := config.SimpleScanTarget(target)
+	return pool.Run(ctx, targets, func(target plugins.Target) ([]plugins.Service, error) {
+		results, err := scanTarget(&config, target)
 		if err != nil {
 			return nil, err
 		}
@@ -198,6 +191,5 @@ func ScanTargets(ctx context.Context, targets []plugins.Target, config Config) (
 			}
 		}
 		return services, nil
-	}
-	return pool.Run(ctx, targets, fn)
+	})
 }
