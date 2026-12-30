@@ -82,18 +82,7 @@ func (f *PaperCutFingerprinter) Fingerprint(resp *http.Response, body []byte) (*
 		return nil, nil
 	}
 
-	if len(body) > papercutMaxBodySize {
-		body = body[:papercutMaxBodySize]
-	}
-
-	// Signal 1 (standalone): <title> contains "papercut".
-	standalone := papercutTitleRegex.Match(body)
-
-	// Signal 2 (corroborated): "papercut" brand in body AND Tapestry service page pattern.
-	bodyStr := string(body)
-	corroborated := strings.Contains(bodyStr, "?service=page/") && strings.Contains(strings.ToLower(bodyStr), "papercut")
-
-	if !standalone && !corroborated {
+	if !isPaperCutPage(body) {
 		return nil, nil
 	}
 
@@ -109,4 +98,21 @@ func (f *PaperCutFingerprinter) Fingerprint(resp *http.Response, body []byte) (*
 			"product": "PaperCut MF/NG",
 		},
 	}, nil
+}
+
+// isPaperCutPage reports whether body carries either PaperCut signal. The Tapestry
+// fingerprinter also uses it, to leave PaperCut pages to this one.
+func isPaperCutPage(body []byte) bool {
+	if len(body) > papercutMaxBodySize {
+		body = body[:papercutMaxBodySize]
+	}
+
+	// Signal 1 (standalone): <title> contains "papercut".
+	standalone := papercutTitleRegex.Match(body)
+
+	// Signal 2 (corroborated): "papercut" brand in body AND Tapestry service page pattern.
+	bodyStr := string(body)
+	corroborated := strings.Contains(bodyStr, "?service=page/") && strings.Contains(strings.ToLower(bodyStr), "papercut")
+
+	return standalone || corroborated
 }

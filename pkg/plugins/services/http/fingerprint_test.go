@@ -19,6 +19,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -574,4 +575,48 @@ func TestFingerprint_IvantiSentryProbe(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, technologies, "ivanti-sentry:10.5.1")
 	assert.Contains(t, cpes, "cpe:2.3:a:ivanti:standalone_sentry:10.5.1:*:*:*:*:*:*:*")
+}
+
+// Runs the real registry and probe phase, so it also covers registration and the /app probe.
+// PaperCut is built on Tapestry and shares /app, so it must still be reported only as PaperCut.
+func TestFingerprint_TapestryProbe(t *testing.T) {
+	const form = `<form method="post" name="Form1" action="/app">
+<input type="hidden" name="service" value="direct/1/Home/loginForm"/>
+<input type="hidden" name="Form1" value="username"/></form>`
+	const tapestryCPE = "cpe:2.3:a:apache:tapestry:3:*:*:*:*:*:*:*"
+
+	tests := []struct {
+		name         string
+		path         string
+		body         string
+		wantTapestry bool
+		wantPaperCut bool
+	}{
+		{"root page", "/", form, true, false},
+		{"default servlet mapping", "/app", form, true, false},
+		{"PaperCut", "/app", "<title>PaperCut Login</title>" + form, false, true},
+	}
+	wappalyzerClient, err := wappalyzer.New()
+	require.NoError(t, err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != tt.path || (tt.path == "/app" && r.Header.Get("Accept") != "text/html") {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "text/html;charset=UTF-8")
+				_, _ = io.WriteString(w, tt.body)
+			}))
+			defer server.Close()
+			resp, err := server.Client().Get(server.URL)
+			require.NoError(t, err)
+
+			technologies, cpes, _, _, _, _, _, err := fingerprint(resp, wappalyzerClient, server.Client(), server.URL, "", false, nil)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantTapestry, slices.Contains(technologies, "apache-tapestry:3"))
+			assert.Equal(t, tt.wantTapestry, slices.Contains(cpes, tapestryCPE))
+			assert.Equal(t, tt.wantPaperCut, slices.Contains(technologies, "papercut"))
+		})
+	}
 }
