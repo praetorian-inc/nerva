@@ -18,16 +18,14 @@ import (
 	"bytes"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestSplunkFingerprinter_Name(t *testing.T) {
-	fp := &SplunkFingerprinter{}
-	assert.Equal(t, "splunk", fp.Name())
-}
+// --- SplunkFingerprinter (passive, header-based) ---
 
 func TestSplunkFingerprinter_Match(t *testing.T) {
 	tests := []struct {
@@ -35,823 +33,302 @@ func TestSplunkFingerprinter_Match(t *testing.T) {
 		headers  http.Header
 		expected bool
 	}{
-		{
-			name: "matches X-Splunk-Version header",
-			headers: http.Header{
-				"X-Splunk-Version": []string{"9.1.2"},
-			},
-			expected: true,
-		},
-		{
-			name: "matches Server Splunkd header",
-			headers: http.Header{
-				"Server": []string{"Splunkd"},
-			},
-			expected: true,
-		},
-		{
-			name: "matches Server Splunkd with version",
-			headers: http.Header{
-				"Server": []string{"Splunkd/9.1.2"},
-			},
-			expected: true,
-		},
-		{
-			name: "does not match Server nginx",
-			headers: http.Header{
-				"Server": []string{"nginx/1.21.0"},
-			},
-			expected: false,
-		},
-		{
-			name: "does not match no relevant headers",
-			headers: http.Header{
-				"Content-Type": []string{"text/html"},
-			},
-			expected: false,
-		},
-		{
-			name: "does not match X-Powered-By Splunk (wrong header)",
-			headers: http.Header{
-				"X-Powered-By": []string{"Splunk"},
-			},
-			expected: false,
-		},
+		{"X-Splunk-Version header", http.Header{"X-Splunk-Version": {"9.1.2"}}, true},
+		{"Server: Splunkd", http.Header{"Server": {"Splunkd"}}, true},
+		{"Server: Splunkd/9.1.2", http.Header{"Server": {"Splunkd/9.1.2"}}, true},
+		{"Server: nginx", http.Header{"Server": {"nginx/1.21.0"}}, false},
+		{"no relevant headers", http.Header{"Content-Type": {"text/html"}}, false},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fp := &SplunkFingerprinter{}
-			resp := &http.Response{
-				Header: tt.headers,
-			}
+			resp := &http.Response{Header: tt.headers}
 			assert.Equal(t, tt.expected, fp.Match(resp))
 		})
 	}
 }
 
-func TestSplunkFingerprinter_Fingerprint_XSplunkVersion(t *testing.T) {
-	fp := &SplunkFingerprinter{}
-	resp := &http.Response{
-		StatusCode: 200,
-		Header: http.Header{
-			"X-Splunk-Version": []string{"9.1.2"},
-		},
-		Body: io.NopCloser(bytes.NewReader([]byte(""))),
-	}
-
-	result, err := fp.Fingerprint(resp, []byte(""))
-
-	require.NoError(t, err)
-	require.NotNil(t, result)
-
-	assert.Equal(t, "splunk", result.Technology)
-	assert.Equal(t, "9.1.2", result.Version)
-	assert.Contains(t, result.CPEs, "cpe:2.3:a:splunk:splunk:9.1.2:*:*:*:*:*:*:*")
-}
-
-func TestSplunkFingerprinter_Fingerprint_ServerHeader(t *testing.T) {
-	tests := []struct {
-		name            string
-		serverHeader    string
-		expectedVersion string
-		expectedCPE     string
-	}{
-		{
-			name:            "Server: Splunkd/9.1.2",
-			serverHeader:    "Splunkd/9.1.2",
-			expectedVersion: "9.1.2",
-			expectedCPE:     "cpe:2.3:a:splunk:splunk:9.1.2:*:*:*:*:*:*:*",
-		},
-		{
-			name:            "Server: Splunkd/8.2.6",
-			serverHeader:    "Splunkd/8.2.6",
-			expectedVersion: "8.2.6",
-			expectedCPE:     "cpe:2.3:a:splunk:splunk:8.2.6:*:*:*:*:*:*:*",
-		},
-		{
-			name:            "Server: Splunkd (no version)",
-			serverHeader:    "Splunkd",
-			expectedVersion: "",
-			expectedCPE:     "cpe:2.3:a:splunk:splunk:*:*:*:*:*:*:*:*",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			fp := &SplunkFingerprinter{}
-			resp := &http.Response{
-				StatusCode: 200,
-				Header: http.Header{
-					"Server": []string{tt.serverHeader},
-				},
-				Body: io.NopCloser(bytes.NewReader([]byte(""))),
-			}
-
-			result, err := fp.Fingerprint(resp, []byte(""))
-
-			require.NoError(t, err)
-			require.NotNil(t, result)
-
-			assert.Equal(t, "splunk", result.Technology)
-			assert.Equal(t, tt.expectedVersion, result.Version)
-			assert.Contains(t, result.CPEs, tt.expectedCPE)
-
-			if tt.serverHeader != "" {
-				assert.Equal(t, tt.serverHeader, result.Metadata["server"])
-			}
-		})
-	}
-}
-
-func TestSplunkFingerprinter_Fingerprint_NoVersion(t *testing.T) {
-	fp := &SplunkFingerprinter{}
-	resp := &http.Response{
-		StatusCode: 200,
-		Header: http.Header{
-			"Server": []string{"Splunkd"},
-		},
-		Body: io.NopCloser(bytes.NewReader([]byte(""))),
-	}
-
-	result, err := fp.Fingerprint(resp, []byte(""))
-
-	require.NoError(t, err)
-	require.NotNil(t, result)
-
-	assert.Equal(t, "splunk", result.Technology)
-	assert.Equal(t, "", result.Version)
-	assert.Contains(t, result.CPEs, "cpe:2.3:a:splunk:splunk:*:*:*:*:*:*:*:*")
-}
-
-func TestSplunkFingerprinter_Fingerprint_NoMatch(t *testing.T) {
+func TestSplunkFingerprinter_Fingerprint(t *testing.T) {
 	tests := []struct {
 		name    string
 		headers http.Header
-	}{
-		{
-			name: "nginx server",
-			headers: http.Header{
-				"Server": []string{"nginx/1.21.0"},
-			},
-		},
-		{
-			name: "no relevant headers",
-			headers: http.Header{
-				"Content-Type": []string{"text/html"},
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			fp := &SplunkFingerprinter{}
-			resp := &http.Response{
-				StatusCode: 200,
-				Header:     tt.headers,
-				Body:       io.NopCloser(bytes.NewReader([]byte(""))),
-			}
-
-			result, err := fp.Fingerprint(resp, []byte(""))
-
-			assert.Nil(t, result)
-			assert.Nil(t, err)
-		})
-	}
-}
-
-func TestSplunkFingerprinter_Fingerprint_InvalidVersion(t *testing.T) {
-	tests := []struct {
-		name    string
 		version string
+		nilOut  bool
 	}{
-		{
-			name:    "version with colon (CPE injection attempt)",
-			version: "9.1.2:malicious:*",
-		},
-		{
-			name:    "version with asterisk",
-			version: "9.1.*",
-		},
-		{
-			name:    "version without dots",
-			version: "912",
-		},
+		{"X-Splunk-Version", http.Header{"X-Splunk-Version": {"9.1.2"}}, "9.1.2", false},
+		{"Splunkd/8.2.6", http.Header{"Server": {"Splunkd/8.2.6"}}, "8.2.6", false},
+		{"Splunkd no version", http.Header{"Server": {"Splunkd"}}, "", false},
+		{"invalid version", http.Header{"X-Splunk-Version": {"9.1.2:*:*"}}, "", true},
+		{"nginx", http.Header{"Server": {"nginx"}}, "", true},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fp := &SplunkFingerprinter{}
-			resp := &http.Response{
-				StatusCode: 200,
-				Header: http.Header{
-					"X-Splunk-Version": []string{tt.version},
-				},
-				Body: io.NopCloser(bytes.NewReader([]byte(""))),
+			resp := &http.Response{StatusCode: 200, Header: tt.headers, Body: io.NopCloser(bytes.NewReader(nil))}
+			result, err := fp.Fingerprint(resp, nil)
+			require.NoError(t, err)
+			if tt.nilOut {
+				assert.Nil(t, result)
+				return
 			}
-
-			result, err := fp.Fingerprint(resp, []byte(""))
-
-			assert.Nil(t, result)
-			assert.Nil(t, err)
+			require.NotNil(t, result)
+			assert.Equal(t, "splunk", result.Technology)
+			assert.Equal(t, tt.version, result.Version)
 		})
 	}
 }
 
-func TestBuildSplunkCPE(t *testing.T) {
-	tests := []struct {
-		name     string
-		version  string
-		expected string
-	}{
-		{
-			name:     "normal version",
-			version:  "9.1.2",
-			expected: "cpe:2.3:a:splunk:splunk:9.1.2:*:*:*:*:*:*:*",
-		},
-		{
-			name:     "empty version",
-			version:  "",
-			expected: "cpe:2.3:a:splunk:splunk:*:*:*:*:*:*:*:*",
-		},
-		{
-			name:     "version 8.2.6",
-			version:  "8.2.6",
-			expected: "cpe:2.3:a:splunk:splunk:8.2.6:*:*:*:*:*:*:*",
-		},
-	}
+// --- SplunkWebFingerprinter (active, login page) ---
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := buildSplunkCPE(tt.version)
-			assert.Equal(t, tt.expected, result)
-		})
-	}
-}
+// Realistic Splunk 10.9.0.3 login page (verified by Anushka against real instance).
+// Note: modern Splunk uses a build hash in asset URLs, not a version number.
+const splunkLoginPage = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="author" content="Splunk Inc.">
+<title>Login - Splunk</title>
+<link rel="stylesheet" type="text/css" href="/static/@ea9017c935fa/build/css/bootstrap-enterprise.css">
+</head>
+<body>
+<script type="text/json" id="splunkd-partials">
+{"app":"launcher","page":"login","splunkd":{"servicesNS":"/services"},"config":{"MRSPARKLE_PORT_NUMBER":443}}
+</script>
+<div id="loginContent">
+<form action="/en-US/account/login" method="post">
+<input type="text" name="username" autocomplete="username">
+<input type="password" name="password" autocomplete="current-password">
+<button type="submit">Sign In</button>
+</form>
+</div>
+</body>
+</html>`
 
-func TestSplunkFingerprinter_Integration(t *testing.T) {
-	fp := &SplunkFingerprinter{}
-
-	body := []byte("")
-	resp := &http.Response{
-		StatusCode: 200,
-		Header: http.Header{
-			"X-Splunk-Version": []string{"9.1.2"},
-			"Server":           []string{"Splunkd/9.1.2"},
-		},
-		Body: io.NopCloser(bytes.NewReader(body)),
-	}
-
-	require.True(t, fp.Match(resp))
-	result, err := fp.Fingerprint(resp, body)
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	assert.Equal(t, "splunk", result.Technology)
-	assert.Equal(t, "9.1.2", result.Version)
-}
-
-// --- SplunkWebFingerprinter tests ---
-
-func TestSplunkWebFingerprinter_Name(t *testing.T) {
-	fp := &SplunkWebFingerprinter{}
-	assert.Equal(t, "splunk_web", fp.Name())
-}
-
-func TestSplunkWebFingerprinter_ProbeEndpoint(t *testing.T) {
-	fp := &SplunkWebFingerprinter{}
-	assert.Equal(t, "/en-US/account/login", fp.ProbeEndpoint())
-}
-
-func TestSplunkWebFingerprinter_ProbeAccept(t *testing.T) {
-	fp := &SplunkWebFingerprinter{}
-	assert.Equal(t, "text/html", fp.ProbeAccept())
-}
+// Older Splunk 6.2.1 login page with version in splunkd-partials JSON.
+const splunkLoginPageOldVersion = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta name="author" content="Splunk Inc.">
+<title>Login - Splunk</title>
+</head>
+<body>
+<script type="text/json" id="splunkd-partials">
+{"version":"6.2.1","app":"launcher","page":"login"}
+</script>
+<form action="/en-US/account/login" method="post"></form>
+</body>
+</html>`
 
 func TestSplunkWebFingerprinter_Match(t *testing.T) {
 	tests := []struct {
 		name       string
-		headers    map[string]string
 		statusCode int
+		ct         string
 		expected   bool
 	}{
-		{
-			name:       "matches 200 with text/html",
-			headers:    map[string]string{"Content-Type": "text/html; charset=utf-8"},
-			statusCode: 200,
-			expected:   true,
-		},
-		{
-			name:       "does not match 302 redirect",
-			headers:    map[string]string{"Content-Type": "text/html"},
-			statusCode: 302,
-			expected:   false,
-		},
-		{
-			name:       "does not match 200 with application/json",
-			headers:    map[string]string{"Content-Type": "application/json"},
-			statusCode: 200,
-			expected:   false,
-		},
+		{"200 text/html", 200, "text/html; charset=utf-8", true},
+		{"302 redirect", 302, "text/html", false},
+		{"200 application/json", 200, "application/json", false},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fp := &SplunkWebFingerprinter{}
-			header := http.Header{}
-			for k, v := range tt.headers {
-				header.Set(k, v)
-			}
-			resp := &http.Response{
-				StatusCode: tt.statusCode,
-				Header:     header,
-			}
+			resp := &http.Response{StatusCode: tt.statusCode, Header: http.Header{"Content-Type": {tt.ct}}}
 			assert.Equal(t, tt.expected, fp.Match(resp))
 		})
 	}
 }
 
-func TestSplunkWebFingerprinter_Fingerprint_LoginPage(t *testing.T) {
-	body := []byte(`<!DOCTYPE html>
-<html lang="en">
-<head>
-<title>Login - Splunk</title>
-<link rel="stylesheet" href="/static/@9.1.2/css/build/pages/enterprise/login.css" />
-</head>
-<body>
-<div class="splunk-login">
-<form action="/en-US/account/login" method="post">
-<input type="text" name="username" />
-<input type="password" name="password" />
-</form>
-</div>
-</body>
-</html>`)
-
+func TestSplunkWebFingerprinter_Fingerprint_RealLoginPage(t *testing.T) {
+	body := []byte(splunkLoginPage)
 	fp := &SplunkWebFingerprinter{}
-	header := http.Header{}
-	header.Set("Content-Type", "text/html; charset=utf-8")
 	resp := &http.Response{
 		StatusCode: 200,
-		Header:     header,
+		Header:     http.Header{"Content-Type": {"text/html; charset=utf-8"}},
 		Body:       io.NopCloser(bytes.NewReader(body)),
 	}
 
 	result, err := fp.Fingerprint(resp, body)
-
 	require.NoError(t, err)
 	require.NotNil(t, result)
-
 	assert.Equal(t, "splunk_web", result.Technology)
-	assert.Equal(t, "9.1.2", result.Version)
-	assert.Contains(t, result.CPEs[0], "enterprise")
+	assert.Empty(t, result.Version, "10.9.0.3 login page has no version in body")
+	assert.Empty(t, result.CPEs, "no version means no CPE")
 	assert.Equal(t, "login_page", result.Metadata["detection_method"])
 }
 
-func TestSplunkWebFingerprinter_Fingerprint_LoginPageNoVersion(t *testing.T) {
-	body := []byte(`<!DOCTYPE html>
-<html lang="en">
-<head><title>Login - Splunk</title></head>
-<body>
-<div class="splunk-login">
-<form action="/en-US/account/login" method="post"></form>
-</div>
-</body>
-</html>`)
-
+func TestSplunkWebFingerprinter_Fingerprint_OlderVersionInPartials(t *testing.T) {
+	body := []byte(splunkLoginPageOldVersion)
 	fp := &SplunkWebFingerprinter{}
-	header := http.Header{}
-	header.Set("Content-Type", "text/html")
 	resp := &http.Response{
 		StatusCode: 200,
-		Header:     header,
+		Header:     http.Header{"Content-Type": {"text/html"}},
 		Body:       io.NopCloser(bytes.NewReader(body)),
 	}
 
 	result, err := fp.Fingerprint(resp, body)
-
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	assert.Equal(t, "splunk_web", result.Technology)
-	assert.Equal(t, "", result.Version)
-	assert.Empty(t, result.CPEs, "versionless detection should not emit wildcard CPE")
+	assert.Equal(t, "6.2.1", result.Version)
+	assert.Equal(t, "cpe:2.3:a:splunk:splunk:6.2.1:*:*:*:*:*:*:*", result.CPEs[0])
 }
 
 func TestSplunkWebFingerprinter_Fingerprint_VersionFromHeader(t *testing.T) {
-	body := []byte(`<html><head><title>Splunk</title></head>
-<body><div class="splunk-login"><form action="/en-US/account/login"></form></div></body></html>`)
-
+	body := []byte(splunkLoginPage)
 	fp := &SplunkWebFingerprinter{}
-	header := http.Header{}
-	header.Set("Content-Type", "text/html")
-	header.Set("X-Splunk-Version", "8.2.6")
 	resp := &http.Response{
 		StatusCode: 200,
-		Header:     header,
-		Body:       io.NopCloser(bytes.NewReader(body)),
-	}
-
-	result, err := fp.Fingerprint(resp, body)
-
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	assert.Equal(t, "8.2.6", result.Version)
-}
-
-func TestSplunkWebFingerprinter_Fingerprint_FourPartVersion(t *testing.T) {
-	body := []byte(`<html><head><title>Splunk</title></head>
-<body><div class="splunk-login"><form action="/en-US/account/login"></form></div></body></html>`)
-
-	fp := &SplunkWebFingerprinter{}
-	header := http.Header{}
-	header.Set("Content-Type", "text/html")
-	header.Set("X-Splunk-Version", "9.0.4.1")
-	resp := &http.Response{
-		StatusCode: 200,
-		Header:     header,
-		Body:       io.NopCloser(bytes.NewReader(body)),
+		Header: http.Header{
+			"Content-Type":     {"text/html"},
+			"X-Splunk-Version": {"10.9.0.3"},
+		},
+		Body: io.NopCloser(bytes.NewReader(body)),
 	}
 
 	result, err := fp.Fingerprint(resp, body)
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	assert.Equal(t, "9.0.4.1", result.Version)
-	assert.Equal(t, "cpe:2.3:a:splunk:splunk:9.0.4.1:*:*:*:enterprise:*:*:*", result.CPEs[0])
-}
-
-func TestSplunkWebFingerprinter_Fingerprint_FourPartVersionFromAssetURL(t *testing.T) {
-	body := []byte(`<!DOCTYPE html>
-<html><head><title>Login - Splunk</title>
-<link href="/static/@9.2.0.1/build/pages/enterprise/login.css" rel="stylesheet">
-</head><body>
-<div class="splunk-login">
-<form action="/en-US/account/login" method="post">
-<input type="hidden" name="splunkd_port" value="8089">
-</form></div></body></html>`)
-
-	fp := &SplunkWebFingerprinter{}
-	header := http.Header{}
-	header.Set("Content-Type", "text/html")
-	resp := &http.Response{
-		StatusCode: 200,
-		Header:     header,
-		Body:       io.NopCloser(bytes.NewReader(body)),
-	}
-
-	result, err := fp.Fingerprint(resp, body)
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	assert.Equal(t, "9.2.0.1", result.Version)
-	assert.Equal(t, "cpe:2.3:a:splunk:splunk:9.2.0.1:*:*:*:enterprise:*:*:*", result.CPEs[0])
+	assert.Equal(t, "10.9.0.3", result.Version)
 }
 
 func TestSplunkWebFingerprinter_Fingerprint_NoMatch(t *testing.T) {
 	tests := []struct {
 		name string
-		body []byte
+		body string
 	}{
-		{
-			name: "generic login page",
-			body: []byte(`<html><body><form action="/login"><input name="user"/></form></body></html>`),
-		},
-		{
-			name: "empty page",
-			body: []byte(``),
-		},
-		{
-			name: "has Splunk text but no specific markers",
-			body: []byte(`<html><body><h1>Splunk Dashboard</h1></body></html>`),
-		},
-		{
-			name: "reflected probe path with Splunk mention (false positive guard)",
-			body: []byte(`<html><body><p>404 Not Found: /en-US/account/login</p><p>Powered by Splunk</p></body></html>`),
-		},
+		{"generic login page", `<html><body><form action="/login"><input name="user"/></form></body></html>`},
+		{"empty page", ``},
+		{"mentions Splunk but no markers", `<html><body><h1>Splunk Dashboard</h1></body></html>`},
+		{"reflected probe path", `<html><body><p>404 Not Found: /en-US/account/login</p></body></html>`},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fp := &SplunkWebFingerprinter{}
-			header := http.Header{}
-			header.Set("Content-Type", "text/html")
+			body := []byte(tt.body)
 			resp := &http.Response{
 				StatusCode: 200,
-				Header:     header,
-				Body:       io.NopCloser(bytes.NewReader(tt.body)),
+				Header:     http.Header{"Content-Type": {"text/html"}},
+				Body:       io.NopCloser(bytes.NewReader(body)),
 			}
-
-			result, err := fp.Fingerprint(resp, tt.body)
+			result, err := fp.Fingerprint(resp, body)
 			require.NoError(t, err)
 			assert.Nil(t, result)
 		})
 	}
 }
 
-// --- SplunkServerInfoFingerprinter tests ---
-
-func TestSplunkServerInfoFingerprinter_Name(t *testing.T) {
-	fp := &SplunkServerInfoFingerprinter{}
-	assert.Equal(t, "splunk_server_info", fp.Name())
+func TestSplunkWebFingerprinter_Fingerprint_BodySizeCap(t *testing.T) {
+	body := []byte(splunkLoginPage + strings.Repeat(" ", 3*1024*1024))
+	fp := &SplunkWebFingerprinter{}
+	resp := &http.Response{
+		StatusCode: 200,
+		Header:     http.Header{"Content-Type": {"text/html"}},
+		Body:       io.NopCloser(bytes.NewReader(body)),
+	}
+	result, err := fp.Fingerprint(resp, body)
+	require.NoError(t, err)
+	assert.Nil(t, result)
 }
+
+// --- SplunkServerInfoFingerprinter (active, splunkd root Atom feed) ---
+
+// Realistic splunkd root Atom feed (port 8089, unauthenticated).
+const splunkdRootFeed = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:s="http://dev.splunk.com/ns/rest">
+  <title>splunkd</title>
+  <id>https://splunk-prod-01:8089</id>
+  <updated>2026-12-29T00:00:00+00:00</updated>
+  <generator build="ea9017c935fa" version="10.9.0.3"/>
+  <author><name>Splunk</name></author>
+  <entry>
+    <title>alerts</title>
+    <id>https://splunk-prod-01:8089/services/alerts</id>
+    <link href="/services/alerts" rel="alternate"/>
+  </entry>
+</feed>`
 
 func TestSplunkServerInfoFingerprinter_ProbeEndpoint(t *testing.T) {
 	fp := &SplunkServerInfoFingerprinter{}
-	assert.Equal(t, "/services/server/info", fp.ProbeEndpoint())
-}
-
-func TestSplunkServerInfoFingerprinter_ProbeAccept(t *testing.T) {
-	fp := &SplunkServerInfoFingerprinter{}
-	assert.Equal(t, "application/xml, text/xml", fp.ProbeAccept())
+	assert.Equal(t, "/", fp.ProbeEndpoint())
 }
 
 func TestSplunkServerInfoFingerprinter_Match(t *testing.T) {
 	tests := []struct {
 		name       string
-		headers    map[string]string
 		statusCode int
+		ct         string
 		expected   bool
 	}{
-		{
-			name:       "matches 200 text/xml",
-			headers:    map[string]string{"Content-Type": "text/xml; charset=utf-8"},
-			statusCode: 200,
-			expected:   true,
-		},
-		{
-			name:       "matches 200 application/xml",
-			headers:    map[string]string{"Content-Type": "application/xml"},
-			statusCode: 200,
-			expected:   true,
-		},
-		{
-			name:       "does not match text/html",
-			headers:    map[string]string{"Content-Type": "text/html"},
-			statusCode: 200,
-			expected:   false,
-		},
-		{
-			name:       "does not match application/json",
-			headers:    map[string]string{"Content-Type": "application/json"},
-			statusCode: 200,
-			expected:   false,
-		},
-		{
-			name:       "does not match 401 with text/xml",
-			headers:    map[string]string{"Content-Type": "text/xml"},
-			statusCode: 401,
-			expected:   false,
-		},
-		{
-			name:       "does not match 500 with text/xml",
-			headers:    map[string]string{"Content-Type": "text/xml"},
-			statusCode: 500,
-			expected:   false,
-		},
+		{"200 text/xml", 200, "text/xml; charset=utf-8", true},
+		{"200 application/xml", 200, "application/xml", true},
+		{"200 text/html", 200, "text/html", false},
+		{"401 text/xml", 401, "text/xml", false},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fp := &SplunkServerInfoFingerprinter{}
-			header := http.Header{}
-			for k, v := range tt.headers {
-				header.Set(k, v)
-			}
-			resp := &http.Response{
-				StatusCode: tt.statusCode,
-				Header:     header,
-			}
+			resp := &http.Response{StatusCode: tt.statusCode, Header: http.Header{"Content-Type": {tt.ct}}}
 			assert.Equal(t, tt.expected, fp.Match(resp))
 		})
 	}
 }
 
-func TestSplunkServerInfoFingerprinter_Fingerprint_FullResponse(t *testing.T) {
-	// Uses real Splunk XML structure with <s:list><s:item> for server_roles.
-	body := []byte(`<?xml version="1.0" encoding="UTF-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom"
-      xmlns:s="http://dev.splunk.com/ns/rest">
-  <entry>
-    <content>
-      <s:dict>
-        <s:key name="version">9.1.2</s:key>
-        <s:key name="build">12345abc</s:key>
-        <s:key name="serverName">splunk-prod-01</s:key>
-        <s:key name="os_name">Linux</s:key>
-        <s:key name="server_roles">
-          <s:list>
-            <s:item>indexer</s:item>
-            <s:item>search_head</s:item>
-          </s:list>
-        </s:key>
-        <s:key name="product_type">enterprise</s:key>
-      </s:dict>
-    </content>
-  </entry>
-</feed>`)
-
+func TestSplunkServerInfoFingerprinter_Fingerprint_RealAtomFeed(t *testing.T) {
+	body := []byte(splunkdRootFeed)
 	fp := &SplunkServerInfoFingerprinter{}
-	header := http.Header{}
-	header.Set("Content-Type", "text/xml; charset=utf-8")
 	resp := &http.Response{
 		StatusCode: 200,
-		Header:     header,
+		Header:     http.Header{"Content-Type": {"text/xml; charset=utf-8"}},
 		Body:       io.NopCloser(bytes.NewReader(body)),
 	}
 
 	result, err := fp.Fingerprint(resp, body)
-
-	require.NoError(t, err)
-	require.NotNil(t, result)
-
-	assert.Equal(t, "splunk_server_info", result.Technology)
-	assert.Equal(t, "9.1.2", result.Version)
-	assert.Contains(t, result.CPEs[0], "enterprise")
-	assert.Equal(t, "splunk-prod-01", result.Metadata["server_name"])
-	assert.Equal(t, "12345abc", result.Metadata["build"])
-	assert.Equal(t, "Linux", result.Metadata["os_name"])
-	assert.Equal(t, "enterprise", result.Metadata["product_type"])
-	assert.Equal(t, "server_info_api", result.Metadata["detection_method"])
-
-	roles := result.Metadata["server_roles"].([]string)
-	assert.Contains(t, roles, "indexer")
-	assert.Contains(t, roles, "search_head")
-}
-
-func TestSplunkServerInfoFingerprinter_Fingerprint_MinimalResponse(t *testing.T) {
-	body := []byte(`<?xml version="1.0" encoding="UTF-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom"
-      xmlns:s="http://dev.splunk.com/ns/rest">
-  <entry>
-    <content>
-      <s:dict>
-        <s:key name="serverName">splunk-01</s:key>
-      </s:dict>
-    </content>
-  </entry>
-</feed>`)
-
-	fp := &SplunkServerInfoFingerprinter{}
-	header := http.Header{}
-	header.Set("Content-Type", "text/xml")
-	resp := &http.Response{
-		StatusCode: 200,
-		Header:     header,
-		Body:       io.NopCloser(bytes.NewReader(body)),
-	}
-
-	result, err := fp.Fingerprint(resp, body)
-
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.Equal(t, "splunk_server_info", result.Technology)
-	assert.Equal(t, "", result.Version)
+	assert.Equal(t, "10.9.0.3", result.Version)
+	assert.Equal(t, "cpe:2.3:a:splunk:splunk:10.9.0.3:*:*:*:*:*:*:*", result.CPEs[0])
+	assert.Equal(t, "splunkd_root_feed", result.Metadata["detection_method"])
 }
 
 func TestSplunkServerInfoFingerprinter_Fingerprint_NoMatch(t *testing.T) {
 	tests := []struct {
 		name string
-		body []byte
+		body string
 	}{
-		{
-			name: "empty XML",
-			body: []byte(`<?xml version="1.0"?><feed></feed>`),
-		},
-		{
-			name: "non-Splunk XML",
-			body: []byte(`<?xml version="1.0"?><rss><channel><title>News</title></channel></rss>`),
-		},
-		{
-			name: "invalid XML",
-			body: []byte(`not xml at all`),
-		},
-		{
-			name: "dict with no recognized keys",
-			body: []byte(`<?xml version="1.0" encoding="UTF-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom"
-      xmlns:s="http://dev.splunk.com/ns/rest">
-  <entry>
-    <content>
-      <s:dict>
-        <s:key name="something_else">value</s:key>
-      </s:dict>
-    </content>
-  </entry>
-</feed>`),
-		},
-		{
-			name: "invalid version and no serverName (false positive guard)",
-			body: []byte(`<?xml version="1.0" encoding="UTF-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom"
-      xmlns:s="http://dev.splunk.com/ns/rest">
-  <entry>
-    <content>
-      <s:dict>
-        <s:key name="version">invalid</s:key>
-      </s:dict>
-    </content>
-  </entry>
-</feed>`),
-		},
+		{"non-Splunk XML", `<?xml version="1.0"?><rss><channel><title>News</title></channel></rss>`},
+		{"empty feed", `<?xml version="1.0"?><feed></feed>`},
+		{"Splunk namespace but no generator", `<?xml version="1.0"?><feed xmlns:s="http://dev.splunk.com/ns/rest"><title>splunkd</title></feed>`},
+		{"invalid XML", `not xml at all`},
+		{"generator without version attr", `<?xml version="1.0"?><feed xmlns:s="http://dev.splunk.com/ns/rest"><generator build="abc"/></feed>`},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fp := &SplunkServerInfoFingerprinter{}
-			header := http.Header{}
-			header.Set("Content-Type", "text/xml")
+			body := []byte(tt.body)
 			resp := &http.Response{
 				StatusCode: 200,
-				Header:     header,
-				Body:       io.NopCloser(bytes.NewReader(tt.body)),
+				Header:     http.Header{"Content-Type": {"text/xml"}},
+				Body:       io.NopCloser(bytes.NewReader(body)),
 			}
-
-			result, err := fp.Fingerprint(resp, tt.body)
+			result, err := fp.Fingerprint(resp, body)
 			require.NoError(t, err)
 			assert.Nil(t, result)
 		})
 	}
 }
 
-func TestSplunkServerInfoFingerprinter_Fingerprint_InvalidVersion(t *testing.T) {
-	body := []byte(`<?xml version="1.0" encoding="UTF-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom"
-      xmlns:s="http://dev.splunk.com/ns/rest">
-  <entry>
-    <content>
-      <s:dict>
-        <s:key name="version">malicious:*:*</s:key>
-        <s:key name="serverName">splunk-01</s:key>
-      </s:dict>
-    </content>
-  </entry>
-</feed>`)
+// --- Probe registration ---
 
-	fp := &SplunkServerInfoFingerprinter{}
-	header := http.Header{}
-	header.Set("Content-Type", "text/xml")
-	resp := &http.Response{
-		StatusCode: 200,
-		Header:     header,
-		Body:       io.NopCloser(bytes.NewReader(body)),
-	}
-
-	result, err := fp.Fingerprint(resp, body)
-
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	assert.Equal(t, "", result.Version, "invalid version should be dropped")
+func TestSplunk_ProbeRegistration(t *testing.T) {
+	probes := GetProbeEndpoints()
+	assert.Equal(t, "/en-US/account/login", probes["splunk_web"])
+	assert.Equal(t, "/", probes["splunk_server_info"])
 }
 
-func TestSplunkServerInfoFingerprinter_Fingerprint_FourPartVersion(t *testing.T) {
-	body := []byte(`<?xml version="1.0" encoding="UTF-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom"
-      xmlns:s="http://dev.splunk.com/ns/rest">
-  <entry>
-    <content>
-      <s:dict>
-        <s:key name="version">9.0.4.1</s:key>
-        <s:key name="serverName">splunk-01</s:key>
-      </s:dict>
-    </content>
-  </entry>
-</feed>`)
+// --- CPE builder ---
 
-	fp := &SplunkServerInfoFingerprinter{}
-	header := http.Header{}
-	header.Set("Content-Type", "text/xml")
-	resp := &http.Response{
-		StatusCode: 200,
-		Header:     header,
-		Body:       io.NopCloser(bytes.NewReader(body)),
-	}
-
-	result, err := fp.Fingerprint(resp, body)
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	assert.Equal(t, "9.0.4.1", result.Version)
-	assert.Contains(t, result.CPEs[0], "9.0.4.1")
-}
-
-func TestBuildSplunkEnterpriseCPE(t *testing.T) {
-	tests := []struct {
-		name     string
-		version  string
-		expected string
-	}{
-		{
-			name:     "with version",
-			version:  "9.1.2",
-			expected: "cpe:2.3:a:splunk:splunk:9.1.2:*:*:*:enterprise:*:*:*",
-		},
-		{
-			name:     "without version",
-			version:  "",
-			expected: "cpe:2.3:a:splunk:splunk:*:*:*:*:enterprise:*:*:*",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := buildSplunkEnterpriseCPE(tt.version)
-			assert.Equal(t, tt.expected, result)
-		})
-	}
+func TestBuildSplunkCPE(t *testing.T) {
+	assert.Equal(t, "cpe:2.3:a:splunk:splunk:9.1.2:*:*:*:*:*:*:*", buildSplunkCPE("9.1.2"))
+	assert.Equal(t, "cpe:2.3:a:splunk:splunk:*:*:*:*:*:*:*:*", buildSplunkCPE(""))
 }
