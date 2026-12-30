@@ -15,6 +15,7 @@
 package plugins
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -153,6 +154,7 @@ const (
 	ProtoDNS               = "dns"
 	ProtoDocker            = "docker"
 	ProtoEcho              = "echo"
+	ProtoEPMD              = "epmd"
 	ProtoEtherCAT          = "ethercat"
 	ProtoElasticsearch     = "elasticsearch"
 	ProtoEtcd              = "etcd"
@@ -397,6 +399,10 @@ func (e Service) Metadata() Metadata {
 		return p
 	case ProtoCODESYS:
 		var p ServiceCODESYS
+		_ = json.Unmarshal(e.Raw, &p)
+		return p
+	case ProtoEPMD:
+		var p ServiceEPMD
 		_ = json.Unmarshal(e.Raw, &p)
 		return p
 	case ProtoEtcd:
@@ -1081,12 +1087,13 @@ func CreateHTTPServiceFrom(target Target, m Metadata, tls bool, version string, 
 }
 
 type Target struct {
-	Address    netip.AddrPort
-	Host       string
-	Misconfigs bool
-	Deep       bool
-	DialTCP    func(address string, timeout time.Duration) (net.Conn, error)
-	DialUDP    func(address string, timeout time.Duration) (net.Conn, error)
+	Address      netip.AddrPort
+	Host         string
+	Misconfigs   bool
+	Deep         bool
+	DialTCP      func(address string, timeout time.Duration) (net.Conn, error)
+	DialUDP      func(address string, timeout time.Duration) (net.Conn, error)
+	DialFollowup func(context.Context) (net.Conn, error) `json:"-"`
 }
 
 // FollowupTCP opens a fresh TCP connection through DialTCP when the scan
@@ -2494,6 +2501,18 @@ func (e ServiceEtcd) Type() string { return ProtoEtcd }
 type ServiceEcho struct{}
 
 func (e ServiceEcho) Type() string { return ProtoEcho }
+
+type ServiceEPMD struct {
+	CPEs  []string         `json:"cpes,omitempty"`
+	Nodes []EPMDNodeRecord `json:"nodes,omitempty"`
+}
+
+type EPMDNodeRecord struct {
+	Name string `json:"name"`
+	Port int    `json:"port"`
+}
+
+func (e ServiceEPMD) Type() string { return ProtoEPMD }
 
 type ServiceEtherCAT struct {
 	WorkingCounter uint16 `json:"working_counter"` // Number of slaves that processed the request

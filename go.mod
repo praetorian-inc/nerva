@@ -3,6 +3,7 @@ module github.com/praetorian-inc/nerva
 go 1.27.0
 
 require (
+	github.com/coder/websocket v1.8.15
 	github.com/go-asn1-ber/asn1-ber v1.5.8
 	github.com/ishidawataru/sctp v0.0.0-20251114114122-19ddcbc6aae2
 	github.com/ory/dockertest/v3 v3.12.0
