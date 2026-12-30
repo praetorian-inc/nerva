@@ -124,6 +124,7 @@ func TestCiscoISEPortalFingerprinter(t *testing.T) {
 				return
 			}
 			want := ciscoISEDetection("", "*")
+			want.Technology = "cisco-ise-portal"
 			want.Metadata = map[string]any{"detection_method": "portal_script"}
 			assert.Equal(t, want, result)
 		})

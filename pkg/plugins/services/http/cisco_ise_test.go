@@ -51,20 +51,48 @@ func TestCiscoISE_EndToEnd(t *testing.T) {
 	}
 }
 
-func TestCiscoISEPortal_EndToEnd(t *testing.T) {
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func syntheticCiscoISEPortalHandler() http.Handler {
+	// Not a ServeMux, which would redirect the double slash.
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/portal//js/guest.app.js" {
 			http.NotFound(w, r)
 			return
 		}
+		if r.Header.Get("Accept") != "*/*" {
+			w.WriteHeader(http.StatusNotAcceptable)
+			return
+		}
 		w.Header().Set("Content-Type", "application/javascript")
 		_, _ = w.Write([]byte(`require=(function(){})({"cisco/ise/portalSession":[function(){}]});`))
+	})
+}
+
+func TestCiscoISEPortal_EndToEnd(t *testing.T) {
+	server := httptest.NewTLSServer(syntheticCiscoISEPortalHandler())
+	defer server.Close()
+
+	_, payload := runAgainst(t, server, plugins.Target{})
+
+	assert.Contains(t, payload.Technologies, "cisco-ise-portal")
+	assert.Contains(t, payload.CPEs, "cpe:2.3:a:cisco:identity_services_engine:*:*:*:*:*:*:*:*")
+	assert.Equal(t, "portal_script", payload.FingerprintMetadata["cisco-ise-portal"]["detection_method"])
+}
+
+func TestCiscoISEAdminAndPortal_EndToEnd(t *testing.T) {
+	admin, portal := syntheticCiscoISEHandler(), syntheticCiscoISEPortalHandler()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/portal//js/guest.app.js" {
+			portal.ServeHTTP(w, r)
+			return
+		}
+		admin.ServeHTTP(w, r)
 	}))
 	defer server.Close()
 
 	_, payload := runAgainst(t, server, plugins.Target{})
 
-	assert.Contains(t, payload.Technologies, "cisco-ise")
-	assert.Contains(t, payload.CPEs, "cpe:2.3:a:cisco:identity_services_engine:*:*:*:*:*:*:*:*")
-	assert.Equal(t, "portal_script", payload.FingerprintMetadata["cisco-ise"]["detection_method"])
+	assert.Contains(t, payload.Technologies, "cisco-ise:3.2.0.542")
+	assert.Contains(t, payload.Technologies, "cisco-ise-portal")
+	assert.Equal(t, "admin_login_page", payload.FingerprintMetadata["cisco-ise"]["detection_method"])
+	assert.Equal(t, "portal_script", payload.FingerprintMetadata["cisco-ise-portal"]["detection_method"])
 }

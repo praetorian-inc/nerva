@@ -45,7 +45,7 @@ func (f *CiscoISEFingerprinter) Fingerprint(resp *http.Response, body []byte) (*
 		version, cpeVersion = match[0], match[1]
 	}
 
-	return ciscoISEResult(version, cpeVersion, "admin_login_page"), nil
+	return ciscoISEResult("cisco-ise", version, cpeVersion, "admin_login_page"), nil
 }
 
 // CiscoISEPortalFingerprinter detects listeners that serve only end-user portals.
@@ -74,12 +74,14 @@ func (f *CiscoISEPortalFingerprinter) Fingerprint(resp *http.Response, body []by
 	if !f.Match(resp) || !ciscoISEPortalRegex.Match(body) {
 		return nil, nil
 	}
-	return ciscoISEResult("", "*", "portal_script"), nil
+	// http.go keys metadata by Technology, so sharing "cisco-ise" would let one
+	// result overwrite the other's metadata on hosts that serve both paths.
+	return ciscoISEResult("cisco-ise-portal", "", "*", "portal_script"), nil
 }
 
-func ciscoISEResult(version, cpeVersion, detectionMethod string) *FingerprintResult {
+func ciscoISEResult(technology, version, cpeVersion, detectionMethod string) *FingerprintResult {
 	return &FingerprintResult{
-		Technology: "cisco-ise",
+		Technology: technology,
 		Version:    version,
 		CPEs:       []string{"cpe:2.3:a:cisco:identity_services_engine:" + cpeVersion + ":*:*:*:*:*:*:*"},
 		Metadata:   map[string]any{"detection_method": detectionMethod},
