@@ -296,13 +296,14 @@ Technology detection for web services, organized by category:
 | BigIP APM | F5 BIG-IP Access Policy Manager portals |
 | WinRM | Windows Remote Management |
 
-#### AI/LLM & Machine Learning (6)
+#### AI/LLM & Machine Learning (7)
 
 | Module | Description |
 |--------|-------------|
 | Ollama | Self-hosted LLM inference server |
 | LocalAI | Self-hosted LLM inference (OpenAI-compatible) |
 | Open WebUI | LLM web interface (ChatGPT-style) |
+| GPUStack | GPU cluster manager for AI model serving |
 | Triton | NVIDIA Triton Inference Server |
 | Weaviate | Vector database for AI |
 | ChromaDB | Vector database |
