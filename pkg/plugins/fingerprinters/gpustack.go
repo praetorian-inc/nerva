@@ -105,7 +105,9 @@ func buildGPUStackResult(rawVersion, method, path string) *FingerprintResult {
 
 func parseGPUStackVersion(raw string) (version, cpe string) {
 	release, update := "*", "*"
-	if m := gpustackVersionRe.FindStringSubmatch(raw); m != nil && m[1] != "0.0.0" {
+	// 0.0.0 is a development build. 0.1.0 is FastAPI's default, which servers up to
+	// 0.3.0 report because they never set their own version.
+	if m := gpustackVersionRe.FindStringSubmatch(raw); m != nil && m[1] != "0.0.0" && m[1] != "0.1.0" {
 		version, release = m[1]+m[2], m[1]
 		if m[2] != "" {
 			update = m[2]

@@ -197,6 +197,8 @@ func TestParseGPUStackVersion(t *testing.T) {
 		{"2.1.1", "2.1.1", "cpe:2.3:a:gpustack:gpustack:2.1.1:*:*:*:*:*:*:*"},
 		{"v2.2.0rc1", "2.2.0rc1", "cpe:2.3:a:gpustack:gpustack:2.2.0:rc1:*:*:*:*:*:*"},
 		{"v0.0.0", "", unknownVersionCPE},
+		{"0.1.0", "", unknownVersionCPE},
+		{"0.3.1", "0.3.1", "cpe:2.3:a:gpustack:gpustack:0.3.1:*:*:*:*:*:*:*"},
 		{"main", "", unknownVersionCPE},
 		{"2.1.1:*:*", "", unknownVersionCPE},
 		{"2.1", "", unknownVersionCPE},
