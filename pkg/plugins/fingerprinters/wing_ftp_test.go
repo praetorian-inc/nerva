@@ -82,6 +82,7 @@ func TestWingFTPFingerprinter_Fingerprint_Valid(t *testing.T) {
 		{"version in licensee name", "Wing FTP Server(Acme 7.4.3)", "", "", wildcardWingFTPCPE, "server_header"},
 		{"CPE wildcard in header version", "Wing FTP Server/3.6.0:*(x)", "", "", wildcardWingFTPCPE, "server_header"},
 		{"admin login title", "", "<title>Wing FTP Server - Administration</title>", "", wildcardWingFTPCPE, "title"},
+		{"6.1.6 admin login title", "", "<title>Wing FTP Server - Web Administration</title>", "", wildcardWingFTPCPE, "title"},
 		{"logged-in web client title", "", "<title>WingFTP Web Client</title>", "", wildcardWingFTPCPE, "title"},
 		{"title behind a proxy", "nginx", "<TITLE>\n Wing FTP Server \n</TITLE>", "", wildcardWingFTPCPE, "title"},
 		{"header preferred over title", "Wing FTP Server(UNREGISTERED)", "<title>Wing FTP Server</title>", "", wildcardWingFTPCPE, "server_header"},

@@ -23,7 +23,7 @@ import (
 var (
 	wingFTPServerRegex        = regexp.MustCompile(`(?i)^Wing FTP Server(?:[/(\s]|$)`)
 	wingFTPServerVersionRegex = regexp.MustCompile(`(?i)^Wing FTP Server/([0-9]+(?:\.[0-9]+){1,3})(?:[(\s]|$)`)
-	wingFTPTitleRegex         = regexp.MustCompile(`(?i)<title[^>]*>\s*(?:Wing FTP Server(?: - (?:Web Client|Administration))?|WingFTP Web Client)\s*</title>`)
+	wingFTPTitleRegex         = regexp.MustCompile(`(?i)<title[^>]*>\s*(?:Wing FTP Server(?: - (?:Web Client|(?:Web )?Administration))?|WingFTP Web Client)\s*</title>`)
 	wingFTPFooterVersionRegex = regexp.MustCompile(`(?i)>\s*Wing FTP Server\s+v([0-9]+(?:\.[0-9]+){1,3})\s*<`)
 )
 
