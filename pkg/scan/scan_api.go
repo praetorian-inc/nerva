@@ -111,6 +111,10 @@ func ResolveTargets(targets []plugins.Target, config Config) []plugins.Target {
 // 3. Rarely used at scale — primary parallelism benefit is TCP fingerprinting
 // SCTPScan performs SCTP scanning on all targets.
 func SCTPScan(ctx context.Context, targets []plugins.Target, config Config) ([]plugins.Service, error) {
+	if config.Proxy != "" {
+		return nil, ErrSCTPProxy
+	}
+
 	var results []plugins.Service
 	for _, target := range targets {
 		select {

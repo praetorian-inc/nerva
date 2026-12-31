@@ -43,6 +43,9 @@ func TestSCTPScanTarget(t *testing.T) {
 
 			_, err = ScanTargets(context.Background(), []plugins.Target{tt.target}, tt.config)
 			assert.ErrorIs(t, err, tt.wantErr, "ScanTargets")
+
+			_, err = SCTPScan(context.Background(), []plugins.Target{tt.target}, tt.config)
+			assert.ErrorIs(t, err, tt.wantErr, "SCTPScan")
 		})
 	}
 }

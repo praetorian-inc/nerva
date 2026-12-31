@@ -600,7 +600,12 @@ func (c *Config) handshakeTLS(ctx context.Context, raw net.Conn, target plugins.
 }
 
 func resolveLocalFallback(ctx context.Context, host string, port uint16, network string, d *net.Dialer) (net.Conn, error) {
-	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	lookupCtx, cancel := ctx, func() {}
+	if d.Timeout > 0 { // zero means no limit, as in net.Dialer
+		lookupCtx, cancel = context.WithTimeout(ctx, d.Timeout)
+	}
+	addrs, err := net.DefaultResolver.LookupIPAddr(lookupCtx, host)
+	cancel()
 	if err != nil {
 		return nil, fmt.Errorf("fallback dns resolution failed for %s: %w", host, err)
 	}

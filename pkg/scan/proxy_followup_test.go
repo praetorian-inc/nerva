@@ -170,7 +170,8 @@ func TestProxyDialerPLFallbackByContextState(t *testing.T) {
 }
 
 // fakeLookup makes every name resolve to ips, in that order, until the test
-// ends. It swaps a global, so its callers must not run in parallel.
+// ends; with no ips it never answers. It swaps a global, so its callers must not
+// run in parallel.
 func fakeLookup(t *testing.T, ips ...[4]byte) {
 	t.Helper()
 	answer := func(conn net.Conn) {
@@ -183,6 +184,10 @@ func fakeLookup(t *testing.T, ips ...[4]byte) {
 		query := make([]byte, size)
 		var message dnsmessage.Message
 		if _, err := io.ReadFull(conn, query); err != nil || message.Unpack(query) != nil {
+			return
+		}
+		if len(ips) == 0 {
+			_, _ = io.Copy(io.Discard, conn) // until the resolver gives up
 			return
 		}
 		message.Response = true
@@ -229,6 +234,28 @@ func TestProxyDialerPLFallbackTriesEveryAddress(t *testing.T) {
 	require.NoError(t, err)
 	defer conn.Close()
 	assert.True(t, stalled.Load(), "the stalled address was not tried first")
+}
+
+// The fallback's lookup has its own limit: the caller's deadline is gone by then.
+func TestProxyDialerPLFallbackBoundsLookup(t *testing.T) {
+	fakeLookup(t)
+	pd, err := NewProxyDialer(Config{Proxy: "http://127.0.0.1:1", DNSOrder: "pl", DefaultTimeout: 100 * time.Millisecond})
+	require.NoError(t, err)
+
+	done := make(chan error, 1)
+	go func() {
+		conn, err := pd.dialTCP(context.Background(), "stalled.test", 80)
+		if err == nil {
+			conn.Close()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		require.ErrorContains(t, err, "fallback dns resolution failed")
+	case <-time.After(2 * time.Second):
+		t.Fatal("the fallback lookup ignored the 100ms dial timeout")
+	}
 }
 
 // The fallback must happen before the gRPC timeout starts, which a stalled proxy

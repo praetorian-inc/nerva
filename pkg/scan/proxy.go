@@ -219,7 +219,7 @@ func (pd *ProxyDialer) dialTCP(ctx context.Context, host string, port uint16) (n
 		if pd.verbose {
 			log.Printf("proxy dial failed, falling back to local DNS resolution for %s\n", addr)
 		}
-		// A stalled proxy uses up ctx's deadline; baseDialer.Timeout bounds each address instead.
+		// A stalled proxy uses up ctx's deadline; baseDialer.Timeout bounds the lookup and each address instead.
 		return resolveLocalFallback(context.WithoutCancel(ctx), host, port, "tcp", pd.baseDialer)
 	}
 
