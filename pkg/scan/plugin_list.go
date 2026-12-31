@@ -48,6 +48,7 @@ import (
 	_ "github.com/praetorian-inc/nerva/pkg/plugins/services/epmd"
 	_ "github.com/praetorian-inc/nerva/pkg/plugins/services/ethercat"
 	_ "github.com/praetorian-inc/nerva/pkg/plugins/services/ethernetip"
+	_ "github.com/praetorian-inc/nerva/pkg/plugins/services/fgfm"
 	_ "github.com/praetorian-inc/nerva/pkg/plugins/services/firebird"
 	_ "github.com/praetorian-inc/nerva/pkg/plugins/services/fox"
 	_ "github.com/praetorian-inc/nerva/pkg/plugins/services/ftp"
