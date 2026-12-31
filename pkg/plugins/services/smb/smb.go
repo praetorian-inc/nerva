@@ -629,7 +629,7 @@ func checkNullSession(conn net.Conn, sessionID uint64, timeout time.Duration, ho
 // is enabled by sending an SMBv1 Negotiate request and checking the response for
 // a valid SMBv1 protocol signature with STATUS_SUCCESS.
 func checkSMBv1(target plugins.Target, timeout time.Duration) bool {
-	conn, err := net.DialTimeout("tcp", target.Address.String(), timeout)
+	conn, err := target.FollowupTCP(target.Address.String(), timeout)
 	if err != nil {
 		return false
 	}

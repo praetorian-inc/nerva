@@ -19,11 +19,9 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -108,17 +106,6 @@ func (p *HTTPPlugin) PortPriority(port uint16) bool {
 	return ok
 }
 
-func probeBaseURL(scheme string, conn net.Conn, target plugins.Target) string {
-	address := conn.RemoteAddr().String()
-	if target.Address.IsValid() && target.Address.Port() != 0 {
-		address = target.Address.String()
-		if target.Address.Addr().IsUnspecified() && target.Host != "" {
-			address = net.JoinHostPort(target.Host, fmt.Sprint(target.Address.Port()))
-		}
-	}
-	return (&url.URL{Scheme: scheme, Host: address}).String()
-}
-
 type managedProbeConn struct {
 	net.Conn
 	closeOnce sync.Once
@@ -181,7 +168,7 @@ func newProbeClient(conn net.Conn, followup func(context.Context) (net.Conn, err
 }
 
 func (p *HTTPPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Target) (*plugins.Service, error) {
-	baseURL := probeBaseURL(HTTP, conn, target)
+	baseURL := utils.ProbeBaseURL(HTTP, conn, target)
 	req, err := http.NewRequest("GET", baseURL, nil)
 	if err != nil {
 		if errors.Is(err, syscall.ECONNREFUSED) {
@@ -283,7 +270,7 @@ func (p *HTTPSPlugin) Run(
 	timeout time.Duration,
 	target plugins.Target,
 ) (*plugins.Service, error) {
-	baseURL := probeBaseURL(HTTPS, conn, target)
+	baseURL := utils.ProbeBaseURL(HTTPS, conn, target)
 	req, err := http.NewRequest("GET", baseURL, nil)
 	if err != nil {
 		if errors.Is(err, syscall.ECONNREFUSED) {

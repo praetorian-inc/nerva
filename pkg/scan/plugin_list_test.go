@@ -5,7 +5,9 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -32,41 +34,143 @@ func TestAllServicePluginsRegistered(t *testing.T) {
 		t.Fatalf("read plugin_list.go: %v", err)
 	}
 
-	walkErr := filepath.WalkDir(servicesDir, func(path string, d os.DirEntry, err error) error {
+	walkServiceSources(t, func(path string, src []byte) {
+		calls, err := sourceCallsRegisterPlugin(path, src)
+		require.NoError(t, err)
+		if !calls {
+			return
+		}
+		rel, err := filepath.Rel(servicesDir, filepath.Dir(path))
+		require.NoError(t, err)
+		importPath := importPrefix + filepath.ToSlash(rel)
+		blank, err := hasBlankImport("plugin_list.go", listBytes, importPath)
+		require.NoError(t, err)
+		if !blank {
+			t.Errorf("service package %q calls plugins.RegisterPlugin but is not blank-imported in pkg/scan/plugin_list.go; add:\n\t_ %q", rel, importPath)
+		}
+	})
+}
+
+// walkServiceSources calls visit for every non-test Go file under
+// pkg/plugins/services, skipping testdata.
+func walkServiceSources(t *testing.T, visit func(path string, src []byte)) {
+	t.Helper()
+	servicesDir := filepath.Join("..", "plugins", "services")
+	err := filepath.WalkDir(servicesDir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+		if d.IsDir() {
+			if d.Name() == "testdata" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
 		src, err := os.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		calls, err := sourceCallsRegisterPlugin(path, src)
-		if err != nil {
-			return err
-		}
-		if !calls {
-			return nil
-		}
-		rel, err := filepath.Rel(servicesDir, filepath.Dir(path))
-		if err != nil {
-			return err
-		}
-		importPath := importPrefix + filepath.ToSlash(rel)
-		blank, err := hasBlankImport("plugin_list.go", listBytes, importPath)
-		if err != nil {
-			return err
-		}
-		if !blank {
-			t.Errorf("service package %q calls plugins.RegisterPlugin but is not blank-imported in pkg/scan/plugin_list.go; add:\n\t_ %q", rel, importPath)
-		}
+		visit(path, src)
 		return nil
 	})
-	if walkErr != nil {
-		t.Fatalf("walk %s: %v", servicesDir, walkErr)
+	require.NoError(t, err, "walk %s", servicesDir)
+}
+
+// A plugin that opens its own socket bypasses --proxy and the engine's dialer.
+func TestServicePluginsDoNotDialDirectly(t *testing.T) {
+	walkServiceSources(t, func(path string, src []byte) {
+		refs, err := directDialRefs(path, src)
+		require.NoError(t, err)
+		for _, ref := range refs {
+			t.Errorf("%s opens its own socket, bypassing --proxy; use the conn it was given, Target.FollowupTCP, FollowupService, FollowupUDP or DialFollowup", ref)
+		}
+	})
+}
+
+func TestDirectDialRefs(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+		want bool
+	}{
+		{name: "plain", src: `import "net"; func f() { net.DialTimeout("tcp", "", 0) }`, want: true},
+		{name: "aliased", src: `import t "crypto/tls"; func f() { t.DialWithDialer(nil, "tcp", "", nil) }`, want: true},
+		{name: "dot import", src: `import . "net"; func f() { Dial("tcp", "") }`, want: true},
+		{name: "tls.Dialer literal", src: `import "crypto/tls"; var d = &tls.Dialer{}`, want: true},
+		{name: "unconnected socket", src: `import "net"; func f() { net.ListenPacket("udp", ":0") }`, want: true},
+		{name: "http helper", src: `import "net/http"; func f() { http.Get("http://x") }`, want: true},
+		{name: "http default client", src: `import "net/http"; var c = http.DefaultClient`, want: true},
+		{name: "ssh dial", src: `import "golang.org/x/crypto/ssh"; func f() { ssh.Dial("tcp", "", nil) }`, want: true},
+		{name: "grpc client", src: `import "google.golang.org/grpc"; func f() { grpc.NewClient("x") }`, want: true},
+		{name: "grpc dial", src: `import "google.golang.org/grpc"; func f() { grpc.DialContext(nil, "x") }`, want: true},
+		{name: "ssh over a given conn", src: `import "golang.org/x/crypto/ssh"; func f() { ssh.NewClientConn(nil, "", nil); ssh.NewClient(nil, nil, nil) }`},
+		{name: "http over a given transport", src: `import "net/http"; func f(rt http.RoundTripper) { http.NewRequest("GET", "", nil); _ = http.Client{Transport: rt} }`},
+		{name: "grpc dial option", src: `import "google.golang.org/grpc"; var o []grpc.DialOption`},
+		{name: "comment only", src: `import "net"; var _ net.Conn // net.Dial("tcp", "")`},
+		{name: "target.DialTCP", src: `import "net"; var _ net.Conn; func f(target T) { target.DialTCP("", 0) }`},
 	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			refs, err := directDialRefs("svc.go", []byte("package svc; "+test.src))
+			require.NoError(t, err)
+			assert.Equal(t, test.want, len(refs) > 0, "refs: %v", refs)
+		})
+	}
+}
+
+// dialers maps a package to its members that open a socket of their own.
+var dialers = map[string]*regexp.Regexp{
+	"net":                     regexp.MustCompile(`^(Dial|Listen)`),
+	"crypto/tls":              regexp.MustCompile(`^(Dial|Listen)`),
+	"net/http":                regexp.MustCompile(`^(Get|Head|Post|PostForm|DefaultClient|DefaultTransport)$`),
+	"golang.org/x/crypto/ssh": regexp.MustCompile(`^Dial`),
+	// Not ^Dial: grpc.DialOption is only a type.
+	"google.golang.org/grpc": regexp.MustCompile(`^(Dial|DialContext|NewClient)$`),
+}
+
+// directDialRefs returns the position of every reference in src to a member
+// listed in dialers, and of every dot import of such a package.
+func directDialRefs(filename string, src []byte) ([]string, error) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, filename, src, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+	var refs []string
+	names := map[string]*regexp.Regexp{} // by local package name
+	for _, imp := range f.Imports {
+		importPath, err := strconv.Unquote(imp.Path.Value)
+		if err != nil {
+			return nil, err
+		}
+		members, ok := dialers[importPath]
+		if !ok {
+			continue
+		}
+		name := path.Base(importPath)
+		if imp.Name != nil {
+			name = imp.Name.Name
+		}
+		if name == "." {
+			refs = append(refs, fset.Position(imp.Pos()).String()+" dot import of "+importPath)
+		}
+		names[name] = members
+	}
+
+	ast.Inspect(f, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		if pkg, ok := sel.X.(*ast.Ident); ok && names[pkg.Name] != nil && names[pkg.Name].MatchString(sel.Sel.Name) {
+			refs = append(refs, fset.Position(sel.Pos()).String()+" "+sel.Sel.Name)
+		}
+		return true
+	})
+	return refs, nil
 }
 
 // The fast lane runs claimants of a port in Priority() order and stops at the

@@ -63,8 +63,9 @@ Security invariants (all four plugins):
   - Requests are capped: TimesTen 1, Coherence 1, NoSQL-RMI <=2, NoSQL-HTTP 1. Every
     read loop is bounded by ONE absolute deadline (time.Now().Add(timeout), NOT a fresh
     per-read timeout, so a drip-feeding peer cannot amplify the wall-clock) plus a
-    read/iteration cap; the round-2 list() loop additionally has a total-byte cap. There
-    are no self-dialed sockets; the framework owns and closes the conn.
+    read/iteration cap; the round-2 list() loop additionally has a total-byte cap. The
+    framework owns and closes the conn; only the Coherence HTTP management probe opens
+    follow-up connections, which it closes itself.
   - Attacker-controlled response bytes are NEVER Java-deserialized. The RMI
     registry list() reply's TC_STRING records are walked with hard length-bounded
     index math to extract the individual binding NAMES (no type is ever
@@ -82,7 +83,6 @@ package oracleprotocoldb
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
 	"io"
@@ -800,7 +800,7 @@ func isOracleNoSQLProxy(resp *http.Response, body string) bool {
 
 func (p *NoSQLHTTPPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Target) (*plugins.Service, error) {
 	client := createHTTPClient(conn, timeout)
-	baseURL := "http://" + conn.RemoteAddr().String()
+	baseURL := utils.ProbeBaseURL("http", conn, target)
 
 	// PRIMARY: the /V2/health beacon. This is the only product-specific signal the real
 	// Oracle NoSQL Database Proxy (KVPROXY) exposes — GET / returns 400 with an empty
@@ -982,7 +982,7 @@ type coherenceMgmtResponse struct {
 // then the /management/coherence fallback) over the one conn — mirrors the sibling
 // oracleidentity / oraclegoldengate HTTP clients. It is used both for the metrics
 // probe (over the framework-injected conn) and for the management probe (over a
-// freshly self-dialed conn); the two probes never share a connection (see
+// fresh follow-up conn); the two probes never share a connection (see
 // detectCoherenceHTTP).
 func createCoherenceHTTPClient(conn net.Conn, timeout time.Duration) *http.Client {
 	return &http.Client{
@@ -1167,14 +1167,14 @@ func parseCoherenceManagement(body []byte) (coherenceHTTPResult, bool) {
 // Coherence management node (Helidon) the /metrics probe returns 404 and the
 // server closes the TCP connection immediately after that response, so a
 // follow-up management GET reusing the same conn would land on a dead connection
-// and read an empty reply. The management probe therefore self-dials a fresh
+// and read an empty reply. The management probe therefore opens a follow-up
 // connection to the target PER path (mirroring the weblogic console corroborator),
 // keeping each attempt independent of whatever state the metrics probe left the
 // injected conn in and of an earlier management path that answered `Connection:
 // close` (see detectCoherenceManagementFresh).
 func detectCoherenceHTTP(conn net.Conn, timeout time.Duration, target plugins.Target, useTLS bool) (coherenceHTTPResult, bool) {
 	metricsClient := createCoherenceHTTPClient(conn, timeout)
-	baseURL := "http://" + conn.RemoteAddr().String()
+	baseURL := utils.ProbeBaseURL("http", conn, target)
 	if res, ok := detectCoherenceMetrics(metricsClient, baseURL, target.Host); ok {
 		return res, true
 	}
@@ -1182,22 +1182,16 @@ func detectCoherenceHTTP(conn net.Conn, timeout time.Duration, target plugins.Ta
 }
 
 // detectCoherenceManagementFresh runs the Management-over-REST vector on short-lived
-// connections self-dialed to the target, re-dialing a FRESH connection PER path
+// follow-up connections to the target, dialing a FRESH connection PER path
 // (canonical /management/coherence/cluster first, then the /management/coherence
 // fallback). A single shared connection is not safe here: besides a preceding
 // /metrics probe that closed the framework conn, a Coherence management node
 // (Helidon) answers a non-2xx on the cluster path with `Connection: close`, so a
 // fallback GET reusing that same conn would land on a dead connection and never
 // reach the server. Dialing fresh per path (and draining/closing between attempts)
-// keeps each attempt independent. It returns on the first positive path. It is a
-// no-op (…, false) when the target has no concrete routable address (e.g. an
-// unspecified 0.0.0.0 from a proxied or unresolved scan), matching the weblogic
-// self-dial gate rather than misdialing. FN-safe: any dial/transport/JSON error or
-// missing marker yields (…, false).
+// keeps each attempt independent. It returns on the first positive path. FN-safe:
+// any dial/transport/JSON error or missing marker yields (…, false).
 func detectCoherenceManagementFresh(target plugins.Target, timeout time.Duration, useTLS bool) (coherenceHTTPResult, bool) {
-	if !canSelfDialCoherence(target) {
-		return coherenceHTTPResult{}, false
-	}
 	for _, path := range coherenceMgmtPaths {
 		if res, ok := probeCoherenceManagementPath(target, timeout, useTLS, path); ok {
 			return res, true
@@ -1206,47 +1200,22 @@ func detectCoherenceManagementFresh(target plugins.Target, timeout time.Duration
 	return coherenceHTTPResult{}, false
 }
 
-// probeCoherenceManagementPath self-dials ONE fresh short-lived connection and
+// probeCoherenceManagementPath opens ONE short-lived follow-up connection and
 // issues a single Management-over-REST GET on path, closing that connection before
 // returning (its deferred Close runs before the next path is dialed). Each path
 // getting its own connection is what makes the cluster-path `Connection: close`
 // (Helidon) unable to poison the fallback attempt. TLS vs plaintext follows useTLS
-// via dialCoherenceConn. FN-safe: any dial/transport/JSON error, non-2xx status, or
+// via FollowupService. FN-safe: any dial/transport/JSON error, non-2xx status, or
 // missing marker yields (…, false).
 func probeCoherenceManagementPath(target plugins.Target, timeout time.Duration, useTLS bool, path string) (coherenceHTTPResult, bool) {
-	conn, err := dialCoherenceConn(target, timeout, useTLS)
+	conn, err := target.FollowupService(timeout, useTLS)
 	if err != nil {
 		return coherenceHTTPResult{}, false
 	}
 	defer func() { _ = conn.Close() }()
 	client := createCoherenceHTTPClient(conn, timeout)
-	baseURL := "http://" + conn.RemoteAddr().String()
+	baseURL := utils.ProbeBaseURL("http", conn, target)
 	return tryCoherenceManagementGET(client, baseURL, target.Host, path)
-}
-
-// canSelfDialCoherence reports whether the target has a concrete, routable address
-// for the management self-dial. When the address is unspecified we skip the
-// management vector rather than misdial a wrong local address or leak scan traffic
-// (mirrors weblogic's canSelfDialConsole).
-func canSelfDialCoherence(target plugins.Target) bool {
-	a := target.Address.Addr()
-	return a.IsValid() && !a.IsUnspecified()
-}
-
-// dialCoherenceConn opens a fresh short-lived connection to the target for the
-// management probe. The TLS variant mirrors the scanner's read-only cert posture
-// (skip-verify) since the certificate is only used for fingerprinting (mirrors
-// weblogic's dialConsoleConn).
-func dialCoherenceConn(target plugins.Target, timeout time.Duration, useTLS bool) (net.Conn, error) {
-	addr := target.Address.String()
-	if useTLS {
-		d := &net.Dialer{Timeout: timeout}
-		return tls.DialWithDialer(d, "tcp", addr, &tls.Config{
-			InsecureSkipVerify: true, // #nosec G402 -- fingerprinting; certificate is not trusted
-			ServerName:         target.Host,
-		})
-	}
-	return net.DialTimeout("tcp", addr, timeout)
 }
 
 // buildCoherenceHTTPService assembles the Service for a positive HTTP detection,

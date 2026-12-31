@@ -455,26 +455,6 @@ func loginIndicatesAuthRequired(response []byte) bool {
 	return false
 }
 
-// canSelfDialOracle skips unspecified addresses (0.0.0.0 / ::) so a
-// hostname/proxy scan does not misdial localhost when no engine dialer is
-// attached. Mirrors weblogic canSelfDialConsole.
-func canSelfDialOracle(target plugins.Target) bool {
-	a := target.Address.Addr()
-	return a.IsValid() && !a.IsUnspecified()
-}
-
-func oracleDialTCP(target plugins.Target) func(string, time.Duration) (net.Conn, error) {
-	if target.DialTCP != nil {
-		return target.DialTCP
-	}
-	if !canSelfDialOracle(target) {
-		return nil
-	}
-	return func(address string, timeout time.Duration) (net.Conn, error) {
-		return net.DialTimeout("tcp", address, timeout)
-	}
-}
-
 func tnsDataPacket(payload []byte) []byte {
 	body := make([]byte, 2+len(payload))
 	copy(body[2:], payload)
@@ -607,30 +587,21 @@ func sendTNS(conn net.Conn, pkt []byte, timeout time.Duration) ([]byte, bool) {
 // empty-user PreAuth, then empty-password OAUTH, and requires AUTH_SESSION_ID
 // without an authentication-required error.
 func tryEmptyCredentialSession(timeout time.Duration, target plugins.Target) bool {
-	dial := oracleDialTCP(target)
-	if dial == nil {
-		return false
-	}
 	host := target.Host
 	if host == "" {
 		host = target.Address.Addr().String()
 	}
 	port := fmt.Sprintf("%d", target.Address.Port())
-	addr := target.Address.String()
 	for _, service := range emptyCredentialServiceNames {
-		if probeEmptyCredentialService(dial, addr, host, port, service, timeout) {
+		if probeEmptyCredentialService(target, host, port, service, timeout) {
 			return true
 		}
 	}
 	return false
 }
 
-func probeEmptyCredentialService(
-	dial func(string, time.Duration) (net.Conn, error),
-	addr, host, port, service string,
-	timeout time.Duration,
-) bool {
-	conn, err := dial(addr, timeout)
+func probeEmptyCredentialService(target plugins.Target, host, port, service string, timeout time.Duration) bool {
+	conn, err := target.FollowupTCP(target.Address.String(), timeout)
 	if err != nil {
 		return false
 	}

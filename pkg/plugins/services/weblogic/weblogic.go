@@ -31,7 +31,7 @@ This package detects Oracle WebLogic Server via two independent surfaces:
 Because a single Name() ("oracle_weblogic") admits at most two plugins keyed by
 transport, and because a T3 handshake leaves the scanner-provided connection in
 T3 state (unusable for HTTP), each Run probes T3 on the scanner-provided conn
-and probes the HTTP console on a short-lived, self-dialed second connection,
+and probes the HTTP console on a short-lived follow-up connection,
 then merges the results into one ServiceWebLogic.
 
 Security posture (detection-only, read-only): the plugin writes exactly ONE
@@ -50,7 +50,6 @@ package weblogic
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"io"
 	"net"
@@ -254,38 +253,11 @@ func probeT3(conn net.Conn, timeout time.Duration) (version string, detected boo
 	return version, detected, nil
 }
 
-// canSelfDialConsole reports whether the target has a concrete, routable address
-// for the self-dialed HTTP console probe. When the address is unspecified
-// (e.g. 0.0.0.0 in socks5h/proxy or unresolved scans) we skip the console
-// corroborator rather than misdial a wrong local address or leak scan traffic
-// outside the configured proxy; T3 detection still runs on the scanner-provided
-// (proxy-aware) connection. Full proxy routing for the self-dial requires an
-// engine-level dialer that is not exposed to plugins.
-func canSelfDialConsole(target plugins.Target) bool {
-	a := target.Address.Addr()
-	return a.IsValid() && !a.IsUnspecified()
-}
-
-// dialConsoleConn opens a short-lived connection to the target for the HTTP
-// console corroborator. The TLS variant mirrors the scanner's read-only cert
-// posture (skip-verify) since the certificate is used only for fingerprinting.
-func dialConsoleConn(target plugins.Target, timeout time.Duration, useTLS bool) (net.Conn, error) {
-	addr := target.Address.String()
-	if useTLS {
-		d := &net.Dialer{Timeout: timeout}
-		return tls.DialWithDialer(d, "tcp", addr, &tls.Config{
-			InsecureSkipVerify: true, // #nosec G402 -- fingerprinting; certificate is not trusted
-			ServerName:         target.Host,
-		})
-	}
-	return net.DialTimeout("tcp", addr, timeout)
-}
-
 // probeConsole is a best-effort, non-fatal HTTP probe of the console login page
-// on a self-dialed connection. Any dial/GET error yields (false, "", 0). The
+// on a follow-up connection. Any dial/GET error yields (false, "", 0). The
 // body is bounded and redirects are not followed (G5).
 func probeConsole(target plugins.Target, timeout time.Duration, useTLS bool) (detected bool, title string, statusCode int) {
-	conn, err := dialConsoleConn(target, timeout, useTLS)
+	conn, err := target.FollowupService(timeout, useTLS)
 	if err != nil {
 		return false, "", 0
 	}
@@ -295,7 +267,7 @@ func probeConsole(target plugins.Target, timeout time.Duration, useTLS bool) (de
 	// The conn is already TLS for the TLS variant, so speak plaintext HTTP over
 	// it (the transport returns the dialed conn verbatim) — same idiom glassfish
 	// uses for its TLS variant.
-	url := "http://" + conn.RemoteAddr().String() + consolePath
+	url := utils.ProbeBaseURL("http", conn, target) + consolePath
 	resp, err := doGet(client, url, target.Host)
 	if err != nil {
 		return false, "", 0
@@ -348,7 +320,7 @@ func applyMisconfigs(service *plugins.Service, adminConsole bool, consoleStatus 
 }
 
 // runWebLogic is the shared probe+merge+emit path for both transport variants.
-// It probes T3 on the scanner-provided conn and the HTTP console on a self-dialed
+// It probes T3 on the scanner-provided conn and the HTTP console on a follow-up
 // conn, merges into one ServiceWebLogic, and applies the gated findings. The T3
 // version is canonical; HTTP-only detection emits version "" and a wildcard CPE.
 func runWebLogic(conn net.Conn, timeout time.Duration, target plugins.Target, useTLS bool) (*plugins.Service, error) {
@@ -358,13 +330,7 @@ func runWebLogic(conn net.Conn, timeout time.Duration, target plugins.Target, us
 	// keeps the full timeout (its dial may legitimately need the full budget).
 	t3Version, t3Detected, _ := probeT3(conn, t3ReadTimeout(timeout))
 
-	// Only run the self-dialed console corroborator when the target has a
-	// concrete, routable address; otherwise skip it and rely on the T3 probe
-	// (see canSelfDialConsole).
-	consoleDetected, consoleTitle, consoleStatus := false, "", 0
-	if canSelfDialConsole(target) {
-		consoleDetected, consoleTitle, consoleStatus = probeConsole(target, timeout, useTLS)
-	}
+	consoleDetected, consoleTitle, consoleStatus := probeConsole(target, timeout, useTLS)
 
 	// No WebLogic surface answered. A dropped/closed connection on a
 	// non-WebLogic host is an expected negative for a fingerprinter, so we

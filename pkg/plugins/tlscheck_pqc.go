@@ -163,6 +163,18 @@ func AllCipherSuiteIDs() []uint16 {
 	return suites
 }
 
+// ScanTLSConfig returns the permissive client config used to connect to scanned
+// services, so that legacy TLS servers can still be fingerprinted.
+func ScanTLSConfig(host string) *tls.Config {
+	return &tls.Config{
+		InsecureSkipVerify: true, // #nosec G402 -- scanner must probe targets regardless of cert validity
+		ServerName:         host,
+		MinVersion:         tls.VersionTLS10,
+		CipherSuites:       AllCipherSuiteIDs(),
+		Renegotiation:      tls.RenegotiateFreelyAsClient,
+	}
+}
+
 func classicalControlConfig(sni string) *tls.Config {
 	return &tls.Config{
 		InsecureSkipVerify: true, //nolint:gosec

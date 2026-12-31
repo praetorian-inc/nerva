@@ -17,30 +17,58 @@ package pluginutils
 import (
 	"context"
 	"fmt"
+	"net"
 	"time"
 
+	"github.com/praetorian-inc/nerva/pkg/plugins"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
 
-// GRPCDialWithTimeout establishes a plaintext gRPC connection to the specified target
+// GRPCDialWithTimeout establishes a plaintext gRPC connection to the scanned address
 // with a timeout. This is the foundational function for gRPC-based fingerprinting.
+// It dials target.Address, not target.Host: the name may be empty or resolve elsewhere.
 //
 // Parameters:
-//   - target: Address to connect to (e.g., "localhost:19530")
-//   - timeout: Connection timeout duration
+//   - target: Scan target to connect to
+//   - timeout: Timeout for the TCP dial, and then for the gRPC handshake
 //
 // Returns:
 //   - *grpc.ClientConn: Established connection
 //   - error: Connection error if failed
-func GRPCDialWithTimeout(target string, timeout time.Duration) (*grpc.ClientConn, error) {
+func GRPCDialWithTimeout(target plugins.Target, timeout time.Duration) (*grpc.ClientConn, error) {
+	// Dial before starting the gRPC timeout, which a stalled proxy would use up
+	// before the engine's direct fallback connects.
+	first, err := target.FollowupTCP(target.Address.String(), timeout)
+	if err != nil {
+		return nil, fmt.Errorf("grpc dial failed: %w", err)
+	}
+	handover := make(chan net.Conn, 1)
+	handover <- first
+	defer func() {
+		select {
+		case unused := <-handover:
+			_ = unused.Close()
+		default:
+		}
+	}()
+
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	// Use insecure credentials for fingerprinting (we're not authenticating)
 	//nolint:staticcheck // grpc.DialContext deprecated but NewClient not yet stable
-	conn, err := grpc.DialContext(ctx, target,
+	conn, err := grpc.DialContext(ctx, target.Address.String(),
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		// gRPC's own dialer would bypass the scan's proxy.
+		grpc.WithContextDialer(func(_ context.Context, addr string) (net.Conn, error) {
+			select {
+			case conn := <-handover:
+				return conn, nil
+			default:
+				return target.FollowupTCP(addr, timeout)
+			}
+		}),
 		grpc.WithBlock(), // Block until connection established or timeout
 	)
 	if err != nil {
@@ -62,12 +90,12 @@ func GRPCDialWithTimeout(target string, timeout time.Duration) (*grpc.ClientConn
 // Returns:
 //   - []byte: Marshaled response bytes
 //   - error: RPC error if failed
-func GRPCInvokeUnary(conn *grpc.ClientConn, method string, request []byte, timeout time.Duration, opts ...grpc.CallOption) ([]byte, error) {
+func GRPCInvokeUnary(conn *grpc.ClientConn, method string, request []byte, timeout time.Duration) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	var response []byte
-	err := conn.Invoke(ctx, method, request, &response, opts...)
+	err := conn.Invoke(ctx, method, request, &response, grpc.ForceCodec(RawBytesCodec{}))
 	if err != nil {
 		return nil, fmt.Errorf("grpc invoke failed: %w", err)
 	}

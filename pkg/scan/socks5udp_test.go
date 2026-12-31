@@ -15,11 +15,11 @@
 package scan
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -35,7 +35,8 @@ import (
 // the SOCKS5 UDP header. This is deliberately more than a handshake stub
 // (unlike startMockSOCKS5Server, which only completes the negotiation) so
 // tests here can prove real data relay, not just a successful handshake.
-func startMockSOCKS5UDPServer(t *testing.T) (string, func()) {
+// Each relayed datagram's source address is sent on sources.
+func startMockSOCKS5UDPServer(t *testing.T, sources ...chan<- string) (string, func()) {
 	t.Helper()
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -52,7 +53,7 @@ func startMockSOCKS5UDPServer(t *testing.T) (string, func()) {
 				select {
 				case <-done:
 				default:
-					handleMockSOCKS5UDPAssociate(conn)
+					handleMockSOCKS5UDPAssociate(conn, sources)
 				}
 			}()
 		}
@@ -65,7 +66,7 @@ func startMockSOCKS5UDPServer(t *testing.T) (string, func()) {
 	return ln.Addr().String(), cleanup
 }
 
-func handleMockSOCKS5UDPAssociate(ctrl net.Conn) {
+func handleMockSOCKS5UDPAssociate(ctrl net.Conn, sources []chan<- string) {
 	defer ctrl.Close()
 
 	buf := make([]byte, 256)
@@ -105,24 +106,33 @@ func handleMockSOCKS5UDPAssociate(ctrl net.Conn) {
 		return
 	}
 
-	targetConn, err := net.DialUDP("udp", nil, targetAddr)
+	// A domain target has no IP here; this proxy resolves every name to loopback.
+	if targetAddr.IP == nil {
+		targetAddr.IP = net.IPv4(127, 0, 0, 1)
+	}
+
+	// Unconnected, because a server may reply from another port.
+	targetConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		return
 	}
 	defer targetConn.Close()
+	for _, ch := range sources {
+		ch <- targetConn.LocalAddr().String()
+	}
 
-	if _, err := targetConn.Write(payload); err != nil {
+	if _, err := targetConn.WriteToUDP(payload, targetAddr); err != nil {
 		return
 	}
 
 	_ = targetConn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	respBuf := make([]byte, 2048)
-	n, err = targetConn.Read(respBuf)
+	n, from, err := targetConn.ReadFromUDP(respBuf)
 	if err != nil {
 		return
 	}
 
-	header, err := buildSOCKS5UDPHeader(targetAddr.IP.String(), uint16(targetAddr.Port))
+	header, err := buildSOCKS5UDPHeader(from.IP.String(), uint16(from.Port))
 	if err != nil {
 		return
 	}
@@ -264,29 +274,6 @@ func TestResolveUnspecifiedRelayIP(t *testing.T) {
 	}
 }
 
-// TestDialSOCKS5UDP_RemoteAddrResolvesDomainTarget is a regression test:
-// RemoteAddr() used to return net.ParseIP(targetHost), which is nil whenever
-// the target was specified as a domain name rather than an IP literal - a
-// real, supported path via socks5h:// (see ResolveTargets /
-// TestIntegration_ResolveTargets_Socks5h). At least one plugin (tftp.go)
-// uses conn.RemoteAddr() as an actual destination address for a follow-up
-// packet, so a nil IP there breaks that plugin against domain-named targets.
-func TestDialSOCKS5UDP_RemoteAddrResolvesDomainTarget(t *testing.T) {
-	t.Helper()
-
-	proxyAddr, cleanup := startMockSOCKS5UDPServer(t)
-	defer cleanup()
-
-	conn, err := dialSOCKS5UDP(context.Background(), &net.Dialer{Timeout: 2 * time.Second}, proxyAddr, "", "", 2*time.Second, "localhost:9")
-	require.NoError(t, err)
-	defer conn.Close()
-
-	remote, ok := conn.RemoteAddr().(*net.UDPAddr)
-	require.True(t, ok)
-	require.NotNil(t, remote.IP,
-		"RemoteAddr() must resolve a domain target to a real IP, not nil - tftp.go uses it as an actual destination address")
-}
-
 type followupUDPPlugin struct {
 	osEvidencePlugin
 	conn net.Conn
@@ -315,5 +302,81 @@ func TestPluginRunner_FollowupUDPUsesEngineDial(t *testing.T) {
 	relayed, ok := plugin.conn.(*socks5UDPConn)
 	require.True(t, ok, "follow-up UDP connection is %T, want *socks5UDPConn", plugin.conn)
 	require.Equal(t, "localhost", relayed.targetHost)
+	// localhost resolves here, so only skipping the local lookup leaves it nil.
+	require.Nil(t, relayed.RemoteAddr().(*net.UDPAddr).IP, "the proxy resolves the name, not the scanner")
 	require.Equal(t, uint16(443), relayed.targetPort)
+}
+
+// startMockTFTPServer answers a read request with an ERROR packet from a new
+// port, as RFC 1350 servers do, and sends each request's source on sources.
+func startMockTFTPServer(t *testing.T, sources chan<- string) uint16 {
+	t.Helper()
+	listen := func() *net.UDPConn {
+		conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		require.NoError(t, err)
+		t.Cleanup(func() { conn.Close() })
+		return conn
+	}
+	server, transfer := listen(), listen()
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, from, err := server.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			sources <- from.String()
+			if n >= 2 && buf[0] == 0 && buf[1] == 1 {
+				_, _ = transfer.WriteToUDP([]byte("\x00\x05\x00\x01File not found\x00"), from)
+			}
+		}
+	}()
+	return uint16(server.LocalAddr().(*net.UDPAddr).Port)
+}
+
+// TFTP replies from another port, which the plugin must accept without opening
+// a socket that bypasses the proxy.
+func TestTFTPUsesEngineDial(t *testing.T) {
+	candidates := plugins.Plugins[plugins.UDP]
+	index := slices.IndexFunc(candidates, func(p plugins.Plugin) bool { return p.Name() == "tftp" })
+	require.NotEqual(t, -1, index)
+
+	// run returns the result without the fields that name the target.
+	run := func(t *testing.T, proxy string, target plugins.Target) plugins.Service {
+		t.Helper()
+		config := &Config{Proxy: proxy, DefaultTimeout: time.Second}
+		conn, err := config.DialUDP(target)
+		require.NoError(t, err)
+		service, err := simplePluginRunner(conn, target, config, candidates[index])
+		require.NoError(t, err)
+		require.NotNil(t, service)
+		result := *service
+		result.Host, result.IP, result.Port = "", "", 0
+		return result
+	}
+
+	modes := []struct{ name, ip, host string }{
+		{name: "by IP", ip: "127.0.0.1"},
+		{name: "by proxy-resolved hostname", ip: "0.0.0.0", host: "fixture.invalid"},
+	}
+	for _, mode := range modes {
+		t.Run(mode.name, func(t *testing.T) {
+			seen, relayed := make(chan string, 10), make(chan string, 10)
+			port := startMockTFTPServer(t, seen)
+			address := netip.MustParseAddrPort(fmt.Sprintf("127.0.0.1:%d", port))
+
+			want := run(t, "", plugins.Target{Address: address})
+			require.Equal(t, "tftp", want.Protocol)
+			<-seen
+
+			proxy, cleanup := startMockSOCKS5UDPServer(t, relayed)
+			defer cleanup()
+			target := plugins.Target{Address: netip.MustParseAddrPort(fmt.Sprintf("%s:%d", mode.ip, port)), Host: mode.host}
+
+			require.Equal(t, want, run(t, "socks5://"+proxy, target))
+			require.Len(t, relayed, 1)
+			require.Len(t, seen, 1)
+			require.Equal(t, <-relayed, <-seen, "the server must only hear from the proxy")
+		})
+	}
 }

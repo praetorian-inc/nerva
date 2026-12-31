@@ -16,9 +16,15 @@ package plugins
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
+	"net"
 	"net/netip"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSecurityFinding_JSONRoundTrip(t *testing.T) {
@@ -397,4 +403,82 @@ func TestService_BaseProtocolOmitempty(t *testing.T) {
 			t.Errorf("base_protocol = %v, want \"https\" (json: %s)", got, data)
 		}
 	})
+}
+
+func TestFollowupTCP_UnspecifiedAddress(t *testing.T) {
+	// The OS connects an unspecified address to this host, so without the
+	// refusal these dials would reach this listener.
+	listener, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer listener.Close()
+	port := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
+
+	for _, host := range []string{"0.0.0.0", "::"} {
+		addr := net.JoinHostPort(host, port)
+		if conn, err := (Target{}).FollowupTCP(addr, time.Second); err == nil {
+			conn.Close()
+			t.Errorf("FollowupTCP(%s) without an engine dialer connected, want an error", addr)
+		}
+
+		var dialed string
+		engine := Target{DialTCP: func(address string, _ time.Duration) (net.Conn, error) {
+			dialed = address
+			return nil, nil
+		}}
+		if _, err := engine.FollowupTCP(addr, time.Second); err != nil || dialed != addr {
+			t.Errorf("FollowupTCP(%s): engine dialer got %q, err %v", addr, dialed, err)
+		}
+	}
+}
+
+func TestFollowupService_TLSHandshakeFailure(t *testing.T) {
+	tests := []struct {
+		name  string
+		reply string
+	}{
+		// HandshakeContext closes the connection itself when it times out, so
+		// only the non-TLS reply shows that FollowupService closes it.
+		{name: "silent server"},
+		{name: "non-TLS reply", reply: "220 not TLS\r\n"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("listen: %v", err)
+			}
+			defer listener.Close()
+
+			serverRead := make(chan error, 1)
+			go func() {
+				conn, err := listener.Accept()
+				if err != nil {
+					serverRead <- err
+					return
+				}
+				defer conn.Close()
+				_, _ = io.WriteString(conn, test.reply)
+				_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+				_, err = io.Copy(io.Discard, conn)
+				serverRead <- err
+			}()
+
+			target := Target{Address: netip.MustParseAddrPort(listener.Addr().String())}
+			start := time.Now()
+			if conn, err := target.FollowupService(200*time.Millisecond, true); err == nil {
+				conn.Close()
+				t.Fatal("handshake succeeded")
+			}
+			if elapsed := time.Since(start); elapsed > 2*time.Second {
+				t.Errorf("handshake gave up after %v, want at most 200ms", elapsed)
+			}
+			// A reset also means closed; only the deadline means left open.
+			if err := <-serverRead; errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Errorf("the raw connection was not closed: %v", err)
+			}
+		})
+	}
 }

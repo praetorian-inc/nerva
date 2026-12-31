@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -175,7 +176,8 @@ func (pd *ProxyDialer) dialHTTPConnect(ctx context.Context, network, addr string
 		conn.Close()
 		return nil, err
 	}
-	return conn, nil
+	// The reader may already hold target bytes that arrived with the CONNECT reply.
+	return &prefixConn{Conn: conn, reader: reader}, nil
 }
 
 // DialContext performs context-aware dialing through the proxy.
@@ -213,11 +215,12 @@ func (pd *ProxyDialer) dialTCP(ctx context.Context, host string, port uint16) (n
 	addr := net.JoinHostPort(host, fmt.Sprintf("%d", port))
 
 	conn, err := pd.DialContext(ctx, "tcp", addr)
-	if err != nil && pd.dnsOrder == "pl" && host != "" && ctx.Err() == nil {
+	if err != nil && pd.dnsOrder == "pl" && host != "" && !errors.Is(ctx.Err(), context.Canceled) {
 		if pd.verbose {
 			log.Printf("proxy dial failed, falling back to local DNS resolution for %s\n", addr)
 		}
-		return resolveLocalFallback(ctx, host, port, "tcp", pd.baseDialer)
+		// A stalled proxy uses up ctx's deadline; baseDialer.Timeout bounds each address instead.
+		return resolveLocalFallback(context.WithoutCancel(ctx), host, port, "tcp", pd.baseDialer)
 	}
 
 	return conn, err

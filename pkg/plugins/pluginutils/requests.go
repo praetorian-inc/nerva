@@ -19,9 +19,24 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/url"
 	"syscall"
 	"time"
+
+	"github.com/praetorian-inc/nerva/pkg/plugins"
 )
+
+// ProbeBaseURL builds the URL from target because behind a proxy conn.RemoteAddr() is the proxy.
+func ProbeBaseURL(scheme string, conn net.Conn, target plugins.Target) string {
+	address := conn.RemoteAddr().String()
+	if target.Address.IsValid() && target.Address.Port() != 0 {
+		address = target.Address.String()
+		if target.Address.Addr().IsUnspecified() && target.Host != "" {
+			address = net.JoinHostPort(target.Host, fmt.Sprint(target.Address.Port()))
+		}
+	}
+	return (&url.URL{Scheme: scheme, Host: address}).String()
+}
 
 func Send(conn net.Conn, data []byte, timeout time.Duration) error {
 	// Try to set write deadline. On Linux, the kernel's SCTP implementation
@@ -137,15 +152,27 @@ func SendTo(conn net.PacketConn, data []byte, addr net.Addr, timeout time.Durati
 	return nil
 }
 
-// SendRecvFrom sends data to a specific address via PacketConn and receives
-// the response from any source. This is needed for protocols like TFTP where
-// the server responds from a different port than the one the request was sent to.
-func SendRecvFrom(conn net.PacketConn, data []byte, addr net.Addr, timeout time.Duration) ([]byte, net.Addr, error) {
-	err := SendTo(conn, data, addr, timeout)
-	if err != nil {
-		return []byte{}, nil, err
+// SendRecvFrom sends data to conn's peer and receives the response from any
+// source port, for protocols like TFTP where the server replies from a new port.
+// A connected UDP socket drops such replies, so a direct *net.UDPConn is replaced
+// by an unconnected socket. Any other conn may be proxied and is used as is.
+func SendRecvFrom(conn net.Conn, data []byte, timeout time.Duration) ([]byte, error) {
+	udpConn, ok := conn.(*net.UDPConn)
+	if !ok {
+		return SendRecv(conn, data, timeout)
 	}
-	return RecvFrom(conn, timeout)
+
+	pconn, err := net.ListenPacket("udp", ":0")
+	if err != nil {
+		return []byte{}, err
+	}
+	defer pconn.Close()
+
+	if err := SendTo(pconn, data, udpConn.RemoteAddr(), timeout); err != nil {
+		return []byte{}, err
+	}
+	response, _, err := RecvFrom(pconn, timeout)
+	return response, err
 }
 
 func SendRecv(conn net.Conn, data []byte, timeout time.Duration) ([]byte, error) {

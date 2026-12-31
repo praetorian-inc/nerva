@@ -232,10 +232,10 @@ nerva -t example.com:80 --proxy socks5://127.0.0.1:1080 --proxy-auth username:pa
 
 | Option | Strategy | Use Case |
 |--------|----------|----------|
-| `l` | Local only | Standard local DNS (default) |
+| `l` | Local only | Standard local DNS |
 | `p` | Proxy only | Force proxy-side DNS resolution |
-| `lp` | Local, fallback to proxy | Try local first, use proxy on failure |
-| `pl` | Proxy, fallback to local | Try proxy first, use local on failure |
+| `lp` | Local, fallback to proxy | Try local first, use proxy on failure (default) |
+| `pl` | Proxy, fallback to local | Try proxy first; on failure, connect **directly**, which exposes the scanner's IP |
 
 **Note:** `socks5h://` scheme automatically forces proxy-side DNS (equivalent to `--dns-order p`)
 
@@ -253,7 +253,9 @@ nerva -t http://example.onion:80 --proxy socks5h://127.0.0.1:9050
 nerva -t target.com:161 --proxy socks5://127.0.0.1:1080 --udp
 ```
 
-⚠️ **UDP Limitations:** UDP through SOCKS5 has limited support. Not all SOCKS5 servers support UDP association. Local UDP fallback may occur.
+⚠️ **UDP Limitations:** UDP through SOCKS5 has limited support. Not all SOCKS5 servers support UDP association. With `--dns-order pl`, a failed association falls back to direct UDP.
+
+**SCTP:** `--sctp` cannot be combined with `--proxy`, because no supported proxy carries SCTP. Nerva exits with an error instead of connecting directly.
 
 **Parallel scanning with rate limiting:**
 

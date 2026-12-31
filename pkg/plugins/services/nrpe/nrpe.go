@@ -38,7 +38,6 @@ Detection Strategy:
 package nrpe
 
 import (
-	"crypto/tls"
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
@@ -154,22 +153,8 @@ func generateCPE(version string) []string {
 }
 
 // detectCommandArgs detects if command arguments are enabled on the NRPE server
-func detectCommandArgs(addr string, timeout time.Duration, useTLS bool) *bool {
-	var conn net.Conn
-	var err error
-
-	// Create appropriate connection type
-	if useTLS {
-		dialer := &net.Dialer{Timeout: timeout}
-		// InsecureSkipVerify is intentionally true for this scanner because:
-		// 1. We're probing unknown hosts that often have self-signed certificates
-		// 2. We're only detecting the NRPE service, not transmitting sensitive data
-		// 3. Certificate validation would cause false negatives on valid NRPE services
-		tlsConfig := &tls.Config{InsecureSkipVerify: true}
-		conn, err = tls.DialWithDialer(dialer, "tcp", addr, tlsConfig)
-	} else {
-		conn, err = net.DialTimeout("tcp", addr, timeout)
-	}
+func detectCommandArgs(target plugins.Target, timeout time.Duration, useTLS bool) *bool {
+	conn, err := target.FollowupService(timeout, useTLS)
 	if err != nil {
 		return nil
 	}
@@ -218,7 +203,7 @@ func detectNRPE(conn net.Conn, timeout time.Duration, target plugins.Target, use
 	version = parseNRPEVersion(response)
 
 	// Detect command argument support (separate connection)
-	commandArgsEnabled = detectCommandArgs(conn.RemoteAddr().String(), timeout, useTLS)
+	commandArgsEnabled = detectCommandArgs(target, timeout, useTLS)
 
 	return version, commandArgsEnabled, true, nil
 }

@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/praetorian-inc/nerva/pkg/plugins"
+	utils "github.com/praetorian-inc/nerva/pkg/plugins/pluginutils"
 )
 
 /*
@@ -83,8 +84,7 @@ func init() {
 //   - bool: true if Milvus metrics detected
 //   - error: Error details if detection failed
 func DetectMilvusMetrics(conn net.Conn, target plugins.Target, timeout time.Duration) (string, bool, error) {
-	// Build metrics URL using remote address from connection (gives "IP:port")
-	metricsURL := fmt.Sprintf("http://%s/metrics", conn.RemoteAddr().String())
+	metricsURL := utils.ProbeBaseURL("http", conn, target) + "/metrics"
 
 	// Create HTTP request manually to specify path
 	req, err := http.NewRequest("GET", metricsURL, nil)

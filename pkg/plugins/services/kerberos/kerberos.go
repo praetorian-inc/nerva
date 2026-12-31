@@ -599,7 +599,7 @@ func (p *KerberosPlugin) Run(conn net.Conn, timeout time.Duration, target plugin
 		} else if realm != "" {
 			// KDCs (including MIT KDC) close the TCP connection after the first
 			// request. Dial a fresh connection for each misconfig probe.
-			if preauthConn, dialErr := net.DialTimeout("tcp", target.Address.String(), timeout); dialErr == nil {
+			if preauthConn, dialErr := target.FollowupTCP(target.Address.String(), timeout); dialErr == nil {
 				if checkPreauthNotRequired(preauthConn, timeout, realm) {
 					findings = append(findings, kerberosPreauthNotRequiredFinding(realm, preauthPrincipal))
 				}
@@ -607,7 +607,7 @@ func (p *KerberosPlugin) Run(conn net.Conn, timeout time.Duration, target plugin
 			}
 		}
 
-		if weakConn, dialErr := net.DialTimeout("tcp", target.Address.String(), timeout); dialErr == nil {
+		if weakConn, dialErr := target.FollowupTCP(target.Address.String(), timeout); dialErr == nil {
 			if checkWeakEtypes(weakConn, timeout, realm) {
 				findings = append(findings, kerberosWeakEtypesFinding(realm))
 			}
