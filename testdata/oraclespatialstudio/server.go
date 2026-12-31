@@ -40,9 +40,10 @@ func main() {
 
 	if mode == "api" || mode == "full" {
 		mux.HandleFunc("/spatialstudio/api/v1/", func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Server", "Jetty(9.4.51.v20230217)")
-			fmt.Fprint(w, `{"application":"spatialstudio","version":"23.3.0","status":"running"}`)
+			// Captured from release 25.2.2; the redirect parameter is shortened.
+			w.Header().Set("Server", "Jetty(12.0.27)")
+			w.Header().Set("Location", "/spatialstudio/login.jsp?redirect=L3NwYXRpYWxzdHVkaW8v")
+			w.WriteHeader(http.StatusFound)
 		})
 	}
 
