@@ -200,6 +200,67 @@ func TestFingerprint_PHPTechnologyCPE(t *testing.T) {
 	}
 }
 
+func TestFingerprint_WingFTP(t *testing.T) {
+	wappalyzerClient, err := wappalyzer.New()
+	require.NoError(t, err)
+
+	tests := []struct {
+		name            string
+		statusCode      int
+		serverHeader    string
+		body            string
+		wantTechnology  string
+		wantCPE         string
+		detectionMethod string
+	}{
+		{
+			name:            "versionless header on 404",
+			statusCode:      404,
+			serverHeader:    "Wing FTP Server(UNREGISTERED)",
+			wantTechnology:  "wing-ftp",
+			wantCPE:         "cpe:2.3:a:wftpserver:wing_ftp_server:*:*:*:*:*:*:*:*",
+			detectionMethod: "server_header",
+		},
+		{
+			name:            "Free Edition login page behind a proxy",
+			statusCode:      200,
+			serverHeader:    "nginx",
+			body:            `<title>Wing FTP Server - Web Client</title><a href="https://www.wftpserver.com/">Wing FTP Server v7.4.3</a>`,
+			wantTechnology:  "wing-ftp:7.4.3",
+			wantCPE:         "cpe:2.3:a:wftpserver:wing_ftp_server:7.4.3:*:*:*:*:*:*:*",
+			detectionMethod: "title",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := &http.Response{
+				StatusCode: tt.statusCode,
+				Header:     http.Header{"Server": {tt.serverHeader}},
+				Body:       io.NopCloser(strings.NewReader(tt.body)),
+			}
+			technologies, cpes, metadata, _, _, _, _, err := fingerprint(resp, wappalyzerClient, nil, "", "", false, nil)
+			require.NoError(t, err)
+
+			var wingTechnologies, wingCPEs []string
+			for _, technology := range technologies {
+				if strings.HasPrefix(technology, "wing-ftp") {
+					wingTechnologies = append(wingTechnologies, technology)
+				}
+			}
+			for _, cpe := range cpes {
+				if strings.Contains(cpe, "wing_ftp_server") {
+					wingCPEs = append(wingCPEs, cpe)
+				}
+			}
+			assert.Equal(t, []string{tt.wantTechnology}, wingTechnologies)
+			assert.Equal(t, []string{tt.wantCPE}, wingCPEs)
+			require.Contains(t, metadata, "wing-ftp")
+			assert.Equal(t, tt.detectionMethod, metadata["wing-ftp"]["detection_method"])
+		})
+	}
+}
+
 func TestFingerprint_Drupal(t *testing.T) {
 	wappalyzerClient, err := wappalyzer.New()
 	require.NoError(t, err)
@@ -691,6 +752,158 @@ func TestGPUStackEndToEnd(t *testing.T) {
 			assert.Equal(t, tt.wantCPEs, entriesNamingGPUStack(payload.CPEs))
 			require.Contains(t, payload.FingerprintMetadata, "gpustack")
 			assert.Equal(t, tt.wantMethod, payload.FingerprintMetadata["gpustack"]["detection_method"])
+		})
+	}
+}
+
+func TestMagento_HTTPPluginRun(t *testing.T) {
+	analyzer, err := wappalyzer.New()
+	require.NoError(t, err)
+
+	tests := []struct {
+		name             string
+		rootHeader       bool
+		versionBody      string
+		setupBody        string
+		wantTechnologies []string
+		wantCPEs         []string
+		wantMetadata     map[string]map[string]any
+	}{
+		{
+			name:             "community",
+			rootHeader:       true,
+			versionBody:      "Magento/2.4 (Community)",
+			wantTechnologies: []string{"magento", "magento:2.4"},
+			wantCPEs:         []string{"cpe:2.3:a:adobe:magento:2.4:*:*:*:*:*:*:*"},
+			wantMetadata: map[string]map[string]any{
+				"magento": {"vendor": "Adobe", "detection_method": "version_endpoint", "edition": "Community"},
+			},
+		},
+		{
+			name:             "enterprise",
+			rootHeader:       true,
+			versionBody:      "Magento/2.4 (Enterprise)",
+			wantTechnologies: []string{"magento", "adobe-commerce:2.4"},
+			wantCPEs:         []string{"cpe:2.3:a:adobe:commerce:2.4:*:*:*:*:*:*:*"},
+			wantMetadata: map[string]map[string]any{
+				"magento":        {"vendor": "Adobe", "detection_method": "response_header"},
+				"adobe-commerce": {"vendor": "Adobe", "detection_method": "version_endpoint", "edition": "Enterprise"},
+			},
+		},
+		{
+			name:             "version endpoint blocked",
+			rootHeader:       true,
+			wantTechnologies: []string{"magento"},
+			wantCPEs:         []string{"cpe:2.3:a:adobe:magento:*:*:*:*:*:*:*:*"},
+			wantMetadata: map[string]map[string]any{
+				"magento": {"vendor": "Adobe", "detection_method": "response_header"},
+			},
+		},
+		{
+			name:             "setup page exposed",
+			rootHeader:       true,
+			versionBody:      "Magento/2.4 (Community)",
+			setupBody:        `<img src="/setup/pub/images/magento-logo.svg"/><p class="text-version">Version 2.4.8-p3</p>`,
+			wantTechnologies: []string{"magento", "magento:2.4", "magento:2.4.8-p3"},
+			wantCPEs:         []string{"cpe:2.3:a:adobe:magento:2.4.8:p3:*:*:*:*:*:*"},
+			wantMetadata: map[string]map[string]any{
+				"magento": {"vendor": "Adobe", "detection_method": "version_endpoint", "edition": "Community"},
+			},
+		},
+		{
+			name:             "enterprise with setup page exposed",
+			rootHeader:       true,
+			versionBody:      "Magento/2.4 (Enterprise)",
+			setupBody:        `<img src="/setup/pub/images/magento-logo.svg"/><p class="text-version">Version 2.4.8-p3</p>`,
+			wantTechnologies: []string{"magento", "adobe-commerce:2.4", "magento:2.4.8-p3"},
+			wantCPEs:         []string{"cpe:2.3:a:adobe:commerce:2.4.8:p3:*:*:*:*:*:*"},
+			wantMetadata: map[string]map[string]any{
+				"adobe-commerce": {"vendor": "Adobe", "detection_method": "version_endpoint", "edition": "Enterprise"},
+			},
+		},
+		{name: "unrelated site"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/":
+					if tt.rootHeader {
+						w.Header().Set("X-Magento-Tags", "store")
+					}
+					w.Header().Set("Content-Type", "text/html")
+					_, _ = io.WriteString(w, "<html><title>Store</title></html>")
+				case r.URL.Path == "/magento_version" && tt.versionBody != "":
+					_, _ = io.WriteString(w, tt.versionBody)
+				case r.URL.Path == "/setup/" && tt.setupBody != "":
+					_, _ = io.WriteString(w, tt.setupBody)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			conn, err := net.Dial("tcp", server.Listener.Addr().String())
+			require.NoError(t, err)
+			defer conn.Close()
+			address, err := netip.ParseAddrPort(conn.RemoteAddr().String())
+			require.NoError(t, err)
+
+			service, err := (&HTTPPlugin{analyzer: analyzer}).Run(conn, 5*time.Second, plugins.Target{Address: address, Misconfigs: true})
+			require.NoError(t, err)
+			require.NotNil(t, service)
+
+			var output plugins.ServiceHTTP
+			require.NoError(t, json.Unmarshal(service.Raw, &output))
+
+			if len(tt.wantTechnologies) == 0 {
+				for _, value := range append(output.Technologies, output.CPEs...) {
+					assert.NotContains(t, strings.ToLower(value), "magento")
+					assert.NotContains(t, value, "adobe")
+				}
+			}
+			assert.Subset(t, output.Technologies, tt.wantTechnologies)
+			var adobeCPEs []string
+			for _, cpe := range output.CPEs {
+				if strings.HasPrefix(cpe, "cpe:2.3:a:adobe:") {
+					adobeCPEs = append(adobeCPEs, cpe)
+				}
+			}
+			assert.Equal(t, tt.wantCPEs, adobeCPEs)
+			for technology, metadata := range tt.wantMetadata {
+				assert.Equal(t, metadata, output.FingerprintMetadata[technology])
+			}
+			assert.False(t, service.AnonymousAccess)
+		})
+	}
+}
+
+func TestMergeMagentoCPEs(t *testing.T) {
+	const (
+		magentoAny    = "cpe:2.3:a:adobe:magento:*:*:*:*:*:*:*:*"
+		magentoMinor  = "cpe:2.3:a:adobe:magento:2.4:*:*:*:*:*:*:*"
+		magentoExact  = "cpe:2.3:a:adobe:magento:2.4.8:p3:*:*:*:*:*:*"
+		commerceMinor = "cpe:2.3:a:adobe:commerce:2.4:*:*:*:*:*:*:*"
+		commerceExact = "cpe:2.3:a:adobe:commerce:2.4.8:p3:*:*:*:*:*:*"
+		otherMinor    = "cpe:2.3:a:adobe:magento:2.40.1:-:*:*:*:*:*:*"
+		coldfusion    = "cpe:2.3:a:adobe:coldfusion:*:*:*:*:*:*:*:*"
+		nginxAny      = "cpe:2.3:a:f5:nginx:*:*:*:*:*:*:*:*"
+	)
+	tests := []struct {
+		name string
+		in   []string
+		want []string
+	}{
+		{"wildcard alone is kept", []string{magentoAny}, []string{magentoAny}},
+		{"exact release wins in any order", []string{magentoExact, magentoAny, magentoMinor}, []string{magentoExact}},
+		{"commerce edition applies to the exact release", []string{magentoAny, magentoExact, commerceMinor}, []string{commerceExact}},
+		{"commerce without an exact release", []string{magentoAny, commerceMinor}, []string{commerceMinor}},
+		{"disagreeing versions both survive", []string{magentoMinor, otherMinor}, []string{magentoMinor, otherMinor}},
+		{"other products are untouched", []string{nginxAny, coldfusion, magentoAny, magentoMinor, nginxAny}, []string{nginxAny, coldfusion, magentoMinor, nginxAny}},
+		{"no cpes", nil, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, mergeMagentoCPEs(tt.in))
 		})
 	}
 }
