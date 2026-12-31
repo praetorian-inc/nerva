@@ -272,16 +272,17 @@ nerva -l huge-target-list.txt -W 50 -v
 
 **170+ service detection plugins** across TCP, UDP, and SCTP:
 
-### HTTP Fingerprint Modules (73)
+### HTTP Fingerprint Modules (74)
 
 Technology detection for web services, organized by category:
 
-#### Firewalls & Network Security (16)
+#### Firewalls & Network Security (17)
 
 | Module | Description |
 |--------|-------------|
 | Checkpoint | Check Point Security Gateway |
 | Cisco ASA/FTD | Cisco firewall/VPN appliances |
+| Cisco FMC | Cisco Secure Firewall Management Center (formerly Firepower) |
 | FortiGate | Fortinet firewall/VPN |
 | FortiManager | Fortinet centralized device management |
 | GlobalProtect | Palo Alto Networks VPN |
