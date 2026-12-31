@@ -22,7 +22,7 @@ import (
 const fortiManagerCPE = "cpe:2.3:a:fortinet:fortimanager:*:*:*:*:*:*:*:*"
 
 var (
-	fortiManagerTitlePattern    = regexp.MustCompile(`(?i)<title[^>]*>\s*FortiManager(?:-[a-z0-9-]{1,64})?\s*</title>`)
+	fortiManagerTitlePattern    = regexp.MustCompile(`(?i)<title[^>]*>\s*FortiManager(?:-[a-z0-9-]{1,64}(?::[^<]{0,128})?)?\s*</title>`)
 	fortiManagerPlatformPattern = regexp.MustCompile(`(?i)<span\s+class="platform"\s*>\s*((?:FortiManager|FMG)-[a-z0-9-]{1,64})\s*</span>`)
 )
 
