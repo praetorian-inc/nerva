@@ -65,6 +65,9 @@ func TestFingerprintSSHProductBanner(t *testing.T) {
 		{"netscreen", "SSH-2.0-NetScreen", "juniper-screenos", "", "cpe:2.3:o:juniper:screenos:*:*:*:*:*:*:*:*", "Juniper", "ScreenOS", "2.0", "SSH-2.0-NetScreen"},
 		{"routeros_lowercase", "SSH-2.0-rosssh", "mikrotik-routeros", "", "cpe:2.3:o:mikrotik:routeros:*:*:*:*:*:*:*:*", "MikroTik", "RouterOS", "2.0", "SSH-2.0-rosssh"},
 		{"netscreen_uppercase_compat_protocol", "SSH-1.99-NETSCREEN", "juniper-screenos", "", "cpe:2.3:o:juniper:screenos:*:*:*:*:*:*:*:*", "Juniper", "ScreenOS", "1.99", "SSH-1.99-NETSCREEN"},
+		{"wing_ftp", "SSH-2.0-WingFTPServer", "wing-ftp", "", "cpe:2.3:a:wftpserver:wing_ftp_server:*:*:*:*:*:*:*:*", "Wing FTP Software", "Wing FTP Server", "2.0", "SSH-2.0-WingFTPServer"},
+		{"wing_ftp_lowercase_server", "SSH-2.0-WingFTPserver", "wing-ftp", "", "cpe:2.3:a:wftpserver:wing_ftp_server:*:*:*:*:*:*:*:*", "Wing FTP Software", "Wing FTP Server", "2.0", "SSH-2.0-WingFTPserver"},
+		{"wing_ftp_weonlydo", "SSH-2.0-WeOnlyDo-WingFTP", "wing-ftp", "", "cpe:2.3:a:wftpserver:wing_ftp_server:*:*:*:*:*:*:*:*", "Wing FTP Software", "Wing FTP Server", "2.0", "SSH-2.0-WeOnlyDo-WingFTP"},
 	}
 
 	for _, tt := range matches {
@@ -143,6 +146,7 @@ func TestFingerprintSSHProductBanner(t *testing.T) {
 		{"netscreen_ssh1_prefix", "SSH-1.5-NetScreen"},
 		{"netscreen_without_prefix", "NetScreen"},
 		{"netscreen_with_suffix", "SSH-2.0-NetScreen-5"},
+		{"weonlydo_without_wing_ftp", "SSH-2.0-WeOnlyDo 2.1.3"},
 		{"erlang_trailing_slash", "SSH-2.0-Erlang/"},
 		{"erlang_single_number", "SSH-2.0-Erlang/5"},
 		{"erlang_trailing_dot", "SSH-2.0-Erlang/5.2."},
