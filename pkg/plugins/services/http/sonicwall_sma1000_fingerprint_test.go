@@ -124,7 +124,7 @@ func scanSMA1000TestServer(t *testing.T, analyzer *wappalyzer.Wappalyze, handler
 	require.NoError(t, err)
 	defer resp.Body.Close()
 
-	technologies, cpes, metadata, techs, _, _, _, err := fingerprint(resp, analyzer, client, server.URL, "", true, nil)
+	technologies, cpes, metadata, techs, _, _, _, err := fingerprint(resp, analyzer, client, server.URL, "", true, nil, nil)
 	require.NoError(t, err)
 	return technologies, cpes, metadata, techs
 }

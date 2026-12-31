@@ -183,7 +183,7 @@ func TestFingerprint_PHPTechnologyCPE(t *testing.T) {
 				Header:     header,
 				Body:       io.NopCloser(bytes.NewBuffer(nil)),
 			}
-			technologies, cpes, _, _, _, _, _, ferr := fingerprint(resp, wappalyzerClient, nil, "", "", false, nil)
+			technologies, cpes, _, _, _, _, _, ferr := fingerprint(resp, wappalyzerClient, nil, "", "", false, nil, nil)
 			assert.NoError(t, ferr)
 			if tt.forbidPHP {
 				for _, tech := range technologies {
@@ -239,7 +239,7 @@ func TestFingerprint_WingFTP(t *testing.T) {
 				Header:     http.Header{"Server": {tt.serverHeader}},
 				Body:       io.NopCloser(strings.NewReader(tt.body)),
 			}
-			technologies, cpes, metadata, _, _, _, _, err := fingerprint(resp, wappalyzerClient, nil, "", "", false, nil)
+			technologies, cpes, metadata, _, _, _, _, err := fingerprint(resp, wappalyzerClient, nil, "", "", false, nil, nil)
 			require.NoError(t, err)
 
 			var wingTechnologies, wingCPEs []string
@@ -285,7 +285,7 @@ func TestFingerprint_Drupal(t *testing.T) {
 	require.NoError(t, err)
 	defer resp.Body.Close()
 
-	technologies, cpes, metadata, fingerprintedTechs, findings, _, _, err := fingerprint(resp, wappalyzerClient, client, server.URL, "", true, nil)
+	technologies, cpes, metadata, fingerprintedTechs, findings, _, _, err := fingerprint(resp, wappalyzerClient, client, server.URL, "", true, nil, nil)
 	require.NoError(t, err)
 	assert.Contains(t, technologies, "drupal")
 	assert.Contains(t, technologies, "drupal:11.5.1")
@@ -435,7 +435,7 @@ func TestFingerprint_TitleExtraction(t *testing.T) {
 				Header:     http.Header{"Content-Type": []string{tt.contentType}},
 				Body:       io.NopCloser(bytes.NewBufferString(tt.body)),
 			}
-			_, _, _, _, _, title, _, err := fingerprint(resp, wappalyzerClient, nil, "", "", false, nil)
+			_, _, _, _, _, title, _, err := fingerprint(resp, wappalyzerClient, nil, "", "", false, nil, nil)
 			assert.NoError(t, err)
 			assert.Equal(t, tt.expectedTitle, title)
 		})
@@ -535,7 +535,7 @@ func TestFingerprint_TitleEdgeCases(t *testing.T) {
 				Header:     http.Header{"Content-Type": []string{tt.contentType}},
 				Body:       io.NopCloser(bytes.NewBufferString(tt.body)),
 			}
-			_, _, _, _, _, title, _, err := fingerprint(resp, wappalyzerClient, nil, "", "", false, nil)
+			_, _, _, _, _, title, _, err := fingerprint(resp, wappalyzerClient, nil, "", "", false, nil, nil)
 			assert.NoError(t, err)
 			assert.Equal(t, tt.expectedTitle, title)
 		})
@@ -699,6 +699,7 @@ func TestGPUStackEndToEnd(t *testing.T) {
 		wantTechnologies []string
 		wantCPEs         []string
 		wantMethod       string
+		wantNoVersion    bool
 	}{
 		{
 			name:             "2.1.1 over HTTP",
@@ -730,7 +731,7 @@ func TestGPUStackEndToEnd(t *testing.T) {
 			scan:             scanHTTP,
 			page:             page232,
 			schema:           schema232,
-			wantTechnologies: []string{"gpustack:2.3.2", "gpustack:2.3.2"},
+			wantTechnologies: []string{"gpustack:2.3.2"},
 			wantCPEs:         []string{"cpe:2.3:a:gpustack:gpustack:2.3.2:*:*:*:*:*:*:*"},
 			wantMethod:       "openapi_spec",
 		},
@@ -743,6 +744,16 @@ func TestGPUStackEndToEnd(t *testing.T) {
 			wantCPEs:         []string{"cpe:2.3:a:gpustack:gpustack:2.3.2:*:*:*:*:*:*:*"},
 			wantMethod:       "openapi_spec",
 		},
+		{
+			name:             "unusable schema version does not inherit the page version",
+			scan:             scanHTTP,
+			page:             page232,
+			schema:           `{"openapi":"3.1.0","info":{"title":"GPUStack","version":"0.1.0"},"paths":{}}`,
+			wantTechnologies: []string{"gpustack:2.3.2", "gpustack"},
+			wantCPEs:         []string{"cpe:2.3:a:gpustack:gpustack:*:*:*:*:*:*:*:*"},
+			wantMethod:       "openapi_spec",
+			wantNoVersion:    true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -752,6 +763,9 @@ func TestGPUStackEndToEnd(t *testing.T) {
 			assert.Equal(t, tt.wantCPEs, entriesNamingGPUStack(payload.CPEs))
 			require.Contains(t, payload.FingerprintMetadata, "gpustack")
 			assert.Equal(t, tt.wantMethod, payload.FingerprintMetadata["gpustack"]["detection_method"])
+			if tt.wantNoVersion {
+				assert.NotContains(t, payload.FingerprintMetadata["gpustack"], "version")
+			}
 		})
 	}
 }
@@ -925,7 +939,7 @@ func TestFingerprint_IvantiSentryProbe(t *testing.T) {
 	resp, err := server.Client().Get(server.URL)
 	require.NoError(t, err)
 
-	technologies, cpes, _, _, _, _, _, err := fingerprint(resp, wappalyzerClient, server.Client(), server.URL, "", false, nil)
+	technologies, cpes, _, _, _, _, _, err := fingerprint(resp, wappalyzerClient, server.Client(), server.URL, "", false, nil, nil)
 	require.NoError(t, err)
 	assert.Contains(t, technologies, "ivanti-sentry:10.5.1")
 	assert.Contains(t, cpes, "cpe:2.3:a:ivanti:standalone_sentry:10.5.1:*:*:*:*:*:*:*")
