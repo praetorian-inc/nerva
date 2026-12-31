@@ -153,6 +153,7 @@ const (
 	ProtoDNP3              = "dnp3"
 	ProtoDNS               = "dns"
 	ProtoDocker            = "docker"
+	ProtoDTLS              = "dtls"
 	ProtoEcho              = "echo"
 	ProtoEPMD              = "epmd"
 	ProtoEtherCAT          = "ethercat"
@@ -519,6 +520,10 @@ func (e Service) Metadata() Metadata {
 		return p
 	case ProtoHTTP2:
 		var p ServiceHTTP
+		_ = json.Unmarshal(e.Raw, &p)
+		return p
+	case ProtoDTLS:
+		var p ServiceDTLS
 		_ = json.Unmarshal(e.Raw, &p)
 		return p
 	case ProtoQUIC:
@@ -1244,6 +1249,14 @@ type ServiceQUIC struct {
 }
 
 func (e ServiceQUIC) Type() string { return ProtoQUIC }
+
+// ServiceDTLS is empty for a server that refuses every offer.
+type ServiceDTLS struct {
+	Version     string `json:"version,omitempty"`
+	CipherSuite string `json:"cipher_suite,omitempty"`
+}
+
+func (e ServiceDTLS) Type() string { return ProtoDTLS }
 
 type ServiceMySQL struct {
 	PacketType   string   `json:"packet_type"`    // the type of packet returned by the server (i.e. handshake or error)

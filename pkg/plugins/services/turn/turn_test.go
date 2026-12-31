@@ -466,7 +466,7 @@ func TestPluginMethods(t *testing.T) {
 			expected bool
 		}{
 			{3478, true},  // Standard TURN port
-			{5349, true},  // TURN over TLS
+			{5349, false}, // TURN over TLS or DTLS
 			{3479, false}, // Not a TURN port
 			{80, false},   // HTTP port
 			{0, false},    // Invalid port

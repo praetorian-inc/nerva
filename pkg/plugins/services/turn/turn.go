@@ -200,7 +200,7 @@ func parseResponse(response []byte) (*plugins.ServiceTURN, bool) {
 }
 
 func (p *Plugin) PortPriority(i uint16) bool {
-	return i == 3478 || i == 5349
+	return i == 3478 // Port 5349 is TURN over TLS or DTLS, which the DTLS plugin reports.
 }
 
 func (p *Plugin) Name() string {
