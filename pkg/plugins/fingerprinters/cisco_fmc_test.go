@@ -149,3 +149,37 @@ func TestCiscoFMCFingerprinter_ContentType(t *testing.T) {
 		})
 	}
 }
+
+func ciscoFMCLegacyPage(assetQuery, content string) []byte {
+	return []byte(`<html><head><title>Login</title><script src="/js/login.js` + assetQuery + `"></script></head><body>` + content + `</body></html>`)
+}
+
+func TestCiscoFMCLegacyFingerprinter(t *testing.T) {
+	const content = `Cisco <script>askToClearSession();</script>`
+	versioned := ciscoFMCDetection("6.4.0", "6.4.0")
+	wildcard := ciscoFMCDetection("", "*")
+	tests := []struct {
+		name   string
+		status int
+		body   []byte
+		want   *FingerprintResult
+	}{
+		{"askToClearSession with version", 200, ciscoFMCLegacyPage("?v=6.4.0-102", content), versioned},
+		{"SF.Modal only", 200, ciscoFMCLegacyPage("?v=6.4.0-102", `Cisco <script>new SF.Modal();</script>`), versioned},
+		{"four part version", 200, ciscoFMCLegacyPage("?v=6.4.0.9-62", content), ciscoFMCDetection("6.4.0.9", "6.4.0.9")},
+		{"no asset version", 200, ciscoFMCLegacyPage("", content), wildcard},
+		{"CPE field injection", 200, ciscoFMCLegacyPage("?v=6.4.0:*-1", content), wildcard},
+		{"generic login page", 200, ciscoFMCLegacyPage("", `<form></form>`), nil},
+		{"no script marker", 200, ciscoFMCLegacyPage("?v=6.4.0-102", `Cisco`), nil},
+		{"no Cisco", 200, ciscoFMCLegacyPage("?v=6.4.0-102", `<script>askToClearSession(); new SF.Modal();</script>`), nil},
+		{"not found", 404, ciscoFMCLegacyPage("?v=6.4.0-102", content), nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := (&CiscoFMCLegacyFingerprinter{}).Fingerprint(ciscoFMCResponse(tt.status), tt.body)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, result)
+		})
+	}
+}

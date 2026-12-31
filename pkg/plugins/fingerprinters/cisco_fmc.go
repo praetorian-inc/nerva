@@ -16,22 +16,34 @@ package fingerprinters
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"regexp"
 	"strings"
 )
+
+const ciscoFMCMaxBodySize = 1 << 20
 
 var (
 	// FMC 10.x may show only the deviceLabel, not the full product name.
 	ciscoFMCBrand         = regexp.MustCompile(`(?i)(?:Firepower|Secure Firewall) Management Center|"deviceLabel"\s*:\s*"Management Center"`)
 	ciscoFMCIcon          = []byte("/img/cisco-icon.svg")
 	ciscoFMCDottedVersion = regexp.MustCompile(`['"]version['"]\s*:\s*['"]([0-9]{1,3}(?:\.[0-9]{1,3}){2,3})['"]`)
+
+	ciscoFMCLegacyTitle   = []byte("<title>Login</title>")
+	ciscoFMCLegacyVersion = regexp.MustCompile(`\?v=([0-9]{1,3}(?:\.[0-9]{1,3}){2,3})-[0-9]`)
 )
 
 type CiscoFMCFingerprinter struct{}
 
+// CiscoFMCLegacyFingerprinter covers older releases whose /ui/login page is missing
+// or shows no version. Their /login.cgi page carries it in asset links such as
+// "?v=6.4.0-102".
+type CiscoFMCLegacyFingerprinter struct{}
+
 func init() {
 	Register(&CiscoFMCFingerprinter{})
+	Register(&CiscoFMCLegacyFingerprinter{})
 }
 
 func (f *CiscoFMCFingerprinter) Name() string {
@@ -58,9 +70,80 @@ func (f *CiscoFMCFingerprinter) Fingerprint(resp *http.Response, body []byte) (*
 	if !f.Match(resp) || !bytes.Contains(body, ciscoFMCIcon) || !ciscoFMCBrand.Match(body) {
 		return nil, nil
 	}
+	return ciscoFMCResult(ciscoFMCDottedVersion.FindSubmatch(body)), nil
+}
+
+func (f *CiscoFMCLegacyFingerprinter) Name() string {
+	return "cisco-fmc-legacy"
+}
+
+func (f *CiscoFMCLegacyFingerprinter) ProbeEndpoint() string {
+	return "/login.cgi"
+}
+
+func (f *CiscoFMCLegacyFingerprinter) ProbeAccept() string {
+	return "text/html"
+}
+
+func (f *CiscoFMCLegacyFingerprinter) Match(resp *http.Response) bool {
+	return (&CiscoFMCFingerprinter{}).Match(resp)
+}
+
+func (f *CiscoFMCLegacyFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
+	if !f.Match(resp) || !bytes.Contains(body, ciscoFMCLegacyTitle) || !bytes.Contains(body, []byte("Cisco")) ||
+		(!bytes.Contains(body, []byte("askToClearSession")) && !bytes.Contains(body, []byte("SF.Modal"))) {
+		return nil, nil
+	}
+	return ciscoFMCResult(ciscoFMCLegacyVersion.FindSubmatch(body)), nil
+}
+
+// Followup takes the version from /login.cgi when /ui/login shows none.
+func (f *CiscoFMCFingerprinter) Followup(client *http.Client, baseURL, host string, result *FingerprintResult) {
+	if result.Version != "" {
+		return
+	}
+	if legacy := probeCiscoFMC(client, baseURL, host, &CiscoFMCLegacyFingerprinter{}); legacy != nil {
+		*result = *legacy
+	}
+}
+
+// Followup clears the result when /ui/login also identifies the host. Releases can
+// serve both pages, and the HTTP engine does not deduplicate their results.
+func (f *CiscoFMCLegacyFingerprinter) Followup(client *http.Client, baseURL, host string, result *FingerprintResult) {
+	if probeCiscoFMC(client, baseURL, host, &CiscoFMCFingerprinter{}) != nil {
+		*result = FingerprintResult{}
+	}
+}
+
+func probeCiscoFMC(client *http.Client, baseURL, host string, fp ActiveHTTPFingerprinter) *FingerprintResult {
+	req, err := http.NewRequest(http.MethodGet, baseURL+fp.ProbeEndpoint(), nil)
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("Accept", "text/html")
+	if host != "" {
+		req.Host = host
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, ciscoFMCMaxBodySize))
+	if err != nil {
+		return nil
+	}
+	result, err := fp.Fingerprint(resp, body)
+	if err != nil {
+		return nil
+	}
+	return result
+}
+
+func ciscoFMCResult(versionMatch [][]byte) *FingerprintResult {
 	version, cpeVersion := "", "*"
-	if m := ciscoFMCDottedVersion.FindSubmatch(body); m != nil {
-		version = string(m[1])
+	if versionMatch != nil {
+		version = string(versionMatch[1])
 		cpeVersion = version
 	}
 	return &FingerprintResult{
@@ -71,5 +154,5 @@ func (f *CiscoFMCFingerprinter) Fingerprint(resp *http.Response, body []byte) (*
 			"vendor":  "Cisco",
 			"product": "Secure Firewall Management Center",
 		},
-	}, nil
+	}
 }
