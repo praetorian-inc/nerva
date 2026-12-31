@@ -594,30 +594,35 @@ func runHTTPPlugin(t *testing.T, response string) *plugins.Service {
 	ln := startHTTPServer(t, response)
 	defer ln.Close()
 
-	addrPort := netip.MustParseAddrPort(ln.Addr().String())
+	return runHTTPPluginAgainst(t, ln.Addr().String())
+}
+
+func runHTTPPluginAgainst(t *testing.T, address string) *plugins.Service {
+	t.Helper()
+
 	target := plugins.Target{
-		Address:    addrPort,
+		Address:    netip.MustParseAddrPort(address),
 		Misconfigs: true,
 	}
 
-	conn, err := net.DialTimeout("tcp", ln.Addr().String(), 5*time.Second)
+	conn, err := net.DialTimeout("tcp", address, 5*time.Second)
 	if err != nil {
-		t.Fatalf("runHTTPPlugin: net.DialTimeout: %v", err)
+		t.Fatalf("runHTTPPluginAgainst: net.DialTimeout: %v", err)
 	}
 	defer conn.Close()
 
 	wappalyzerClient, err := wappalyzer.New()
 	if err != nil {
-		t.Fatalf("runHTTPPlugin: wappalyzer.New: %v", err)
+		t.Fatalf("runHTTPPluginAgainst: wappalyzer.New: %v", err)
 	}
 	p := &HTTPPlugin{analyzer: wappalyzerClient}
 
 	service, err := p.Run(conn, 5*time.Second, target)
 	if err != nil {
-		t.Fatalf("runHTTPPlugin: HTTPPlugin.Run(): %v", err)
+		t.Fatalf("runHTTPPluginAgainst: HTTPPlugin.Run(): %v", err)
 	}
 	if service == nil {
-		t.Fatal("runHTTPPlugin: HTTPPlugin.Run() returned nil service")
+		t.Fatal("runHTTPPluginAgainst: HTTPPlugin.Run() returned nil service")
 	}
 	return service
 }
