@@ -567,6 +567,10 @@ func TestRun_DTLS12Flight(t *testing.T) {
 	misplaced[3] += 10
 	misplaced[11] += 10
 	rsaHello := handshakeRecord(t, helloMessage(rsa, ""))
+	rsaBody := helloMessage(rsa, "")[handshake.HeaderLength:]
+	rsaFragment := func(from, to int) []byte {
+		return fragmentRecord(t, handshake.TypeServerHello, 1, len(rsaBody), from, rsaBody[from:to])
+	}
 	done := handshakeRecord(t, doneMessage)
 	fatal := alertRecord(t, alert.Fatal, alert.HandshakeFailure)
 	const unrecognizedName = alert.Description(112) // pion does not name it.
@@ -600,6 +604,11 @@ func TestRun_DTLS12Flight(t *testing.T) {
 		{"downgraded below DTLS 1.2", ecdhe, downgraded("DOWNGRD\x00"), nil, testTimeout},
 		{"fatal alert behind the ServerHello", ecdhe, [][]byte{slices.Concat(hello, fatal)}, none, testTimeout},
 		{"warning before the ServerHello", rsa, [][]byte{slices.Concat(warning, rsaHello), done}, none, testTimeout},
+		{"ServerHello in fragments", rsa, [][]byte{rsaFragment(0, 20), rsaFragment(20, 30), rsaFragment(30, len(rsaBody)), done}, none, testTimeout},
+		{
+			"ServerHello fragments sent again after a loss", rsa,
+			[][]byte{rsaFragment(0, 30), rsaFragment(0, 20), rsaFragment(20, len(rsaBody)), done}, none, testTimeout,
+		},
 		{"suite without ECDHE", rsa, [][]byte{rsaHello, done}, none, testTimeout},
 		{
 			"endless ServerKeyExchange", ecdhe,
@@ -661,6 +670,7 @@ func TestRun_NoService(t *testing.T) {
 		{"UDP echo", func(r received) [][]byte { return [][]byte{r.datagram} }},
 		{"HTTP text", always([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))},
 		{"warning alert", always(alertRecord(t, alert.Warning, alert.HandshakeFailure))},
+		{"encrypted alert", always(record(t, protocol.ContentTypeAlert, 1, []byte{2, 40}))},
 		{"alert without a description", always(record(t, protocol.ContentTypeAlert, 0, []byte{2}))},
 		{"fatal alert in a TLS record", always([]byte{21, 3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 40})},
 		{"truncated message", always(handshakeRecord(t, hello[:len(hello)-1]))},
@@ -868,6 +878,7 @@ func TestRun_NoSelection(t *testing.T) {
 	}{
 		{"alert", fatal, nil},
 		{"alert from a Cisco ASA", []byte{21, 0xfe, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 2, 40, 0, 0, 0, 0, 0}, nil},
+		{"alert before a ServerHello", slices.Concat(fatal, handshakeRecord(t, encode(t, 0, serverHello(t, protocol.Version1_2)))), nil},
 		{"cookie request, then alert", verify, fatal},
 		{"cookie request, then silence", verify, nil},
 	}
@@ -886,6 +897,28 @@ func TestRun_NoSelection(t *testing.T) {
 				t.Errorf("dials = %d and %d, want 2 for the PSK offer", detection, dials)
 			}
 		})
+	}
+}
+
+// TestKeyExchangeGroup_EmptyFragments sends fragments that never reach
+// maxKeyExchangePrefix, so decoding for each of them would have no limit. The
+// message so far ends behind the identity hint, which every decoding copies.
+func TestKeyExchangeGroup_EmptyFragments(t *testing.T) {
+	client, server := net.Pipe()
+	client.Close()
+	server.Close()
+	first := message{header: handshake.Header{Type: handshake.TypeServerKeyExchange}, body: append([]byte{0, 98}, make([]byte, 98)...)}
+	empty := message{header: handshake.Header{Type: handshake.TypeServerKeyExchange, FragmentOffset: 100}}
+	pending := append([]message{first}, slices.Repeat([]message{empty}, 5000)...)
+	allocs := testing.AllocsPerRun(1, func() {
+		e := exchange{conn: client, pending: pending}
+		e.selected.cipherSuite = ciphersuite.TLS_ECDHE_PSK_WITH_AES_128_CBC_SHA256
+		if group := e.keyExchangeGroup(); group != 0 {
+			t.Errorf("group = %v, want none", group)
+		}
+	})
+	if allocs > 1000 {
+		t.Errorf("%v allocations for 5000 empty fragments", allocs)
 	}
 }
 

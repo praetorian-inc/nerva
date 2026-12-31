@@ -221,10 +221,6 @@ type message struct {
 	body   []byte
 }
 
-func (m message) isWhole() bool {
-	return m.header.FragmentOffset == 0 && m.header.FragmentLength == m.header.Length
-}
-
 // exchange is one ClientHello and the plaintext messages that answer it. All of
 // its reads share a single deadline.
 type exchange struct {
@@ -269,13 +265,11 @@ func (e *exchange) negotiate() error {
 	if err := e.sendHello(); err != nil {
 		return err
 	}
+	var body []byte // Of a ServerHello. Mbed TLS fragments it on links with a small MTU.
 	for {
 		msg, err := e.next()
 		if err != nil {
 			return err
-		}
-		if !msg.isWhole() {
-			continue
 		}
 		switch msg.header.Type {
 		case handshake.TypeHelloVerifyRequest:
@@ -288,7 +282,17 @@ func (e *exchange) negotiate() error {
 				return err
 			}
 		case handshake.TypeServerHello:
-			if selected, ok := parseServerHello(msg.body); ok && e.offer.allows(selected) {
+			if msg.header.FragmentOffset == 0 {
+				body = nil
+			}
+			if int(msg.header.FragmentOffset) != len(body) {
+				continue
+			}
+			body = append(body, msg.body...)
+			if len(body) != int(msg.header.Length) {
+				continue
+			}
+			if selected, ok := parseServerHello(body); ok && e.offer.allows(selected) {
 				e.resendAt = e.deadline // The server now resends what gets lost.
 				e.selected = selected
 				return nil
@@ -314,7 +318,7 @@ func (e *exchange) keyExchangeGroup() tls.CurveID {
 		if err != nil {
 			return 0
 		}
-		if msg.header.Type != handshake.TypeServerKeyExchange || int(msg.header.FragmentOffset) != len(body) {
+		if msg.header.Type != handshake.TypeServerKeyExchange || int(msg.header.FragmentOffset) != len(body) || len(msg.body) == 0 {
 			continue
 		}
 		// OpenSSL fragments this message anywhere. The curve is decoded as soon
