@@ -75,8 +75,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read   # the PR branch is pushed and opened by the automation-pr App token
     steps:
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -97,10 +96,21 @@ jobs:
 
       # This action commits ONLY to the bot branch and opens/updates a PR.
       # No push to main, approval, merge, or auto-merge step is permitted here.
+      # PR identity (INF2-393): a dedicated, repo-scoped App opens the PR, so
+      # GITHUB_TOKEN never needs pull-request authority.
+      - name: Mint automation PR token
+        id: pr-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        with:
+          app-id: ${{ secrets.AUTOMATION_PR_APP_ID }}
+          private-key: ${{ secrets.AUTOMATION_PR_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
       - name: Propose lifecycle changes for human review
         uses: praetorian-inc/public-workflows/.github/actions/open-pr@a66c7d1a1e70762d840252cbfd1a025bf41cff7e  # v2.22.2
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ steps.pr-token.outputs.token }}
           base: main
           branch: automation/refresh-os-lifecycle
           add-paths: pkg/plugins/oseol/data/lifecycle.json
@@ -117,6 +127,6 @@ jobs:
             - Generator validation and targeted scanner tests passed before opening this PR.
             - See `docs/os-lifecycle-data.md` for sources, licensing, and policy decisions.
 
-            With GITHUB_TOKEN, this PR may not trigger other workflows automatically;
-            maintainers must run required checks before merging. An approved merge
-            still needs a Nerva release and Guard image/pin update to reach deployments.
+            Opened by the praetorian-automation-pr App, so pull_request checks run normally.
+            An approved merge still needs a Nerva release and Guard image/pin update to
+            reach deployments.
