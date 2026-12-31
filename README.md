@@ -274,36 +274,40 @@ nerva -l huge-target-list.txt -W 50 -v
 
 **170+ service detection plugins** across TCP, UDP, and SCTP:
 
-### HTTP Fingerprint Modules (71)
+### HTTP Fingerprint Modules (74)
 
 Technology detection for web services, organized by category:
 
-#### Firewalls & Network Security (14)
+#### Firewalls & Network Security (17)
 
 | Module | Description |
 |--------|-------------|
 | Checkpoint | Check Point Security Gateway |
 | Cisco ASA/FTD | Cisco firewall/VPN appliances |
+| Cisco FMC | Cisco Secure Firewall Management Center (formerly Firepower) |
 | FortiGate | Fortinet firewall/VPN |
+| FortiManager | Fortinet centralized device management |
 | GlobalProtect | Palo Alto Networks VPN |
 | Ivanti Sentry | Mobile access gateway (formerly MobileIron Sentry) |
 | Juniper | Juniper SRX firewalls |
 | OPNsense | OPNsense firewall |
 | pfSense | pfSense firewall |
 | SonicWall | SonicWall firewalls |
+| SonicWall SMA 1000 | SonicWall SMA 1000 series secure access gateways |
 | AnyConnect | Cisco AnyConnect SSL VPN |
 | Cisco Expressway | Cisco collaboration gateway |
 | BigIP | F5 BIG-IP load balancer |
 | BigIP APM | F5 BIG-IP Access Policy Manager portals |
 | WinRM | Windows Remote Management |
 
-#### AI/LLM & Machine Learning (6)
+#### AI/LLM & Machine Learning (7)
 
 | Module | Description |
 |--------|-------------|
 | Ollama | Self-hosted LLM inference server |
 | LocalAI | Self-hosted LLM inference (OpenAI-compatible) |
 | Open WebUI | LLM web interface (ChatGPT-style) |
+| GPUStack | GPU cluster manager for AI model serving |
 | Triton | NVIDIA Triton Inference Server |
 | Weaviate | Vector database for AI |
 | ChromaDB | Vector database |
@@ -535,7 +539,7 @@ installation or unattended-access settings. Port numbers alone are not detection
 | GTP' | UDP | 3386 | GPRS charging |
 | PFCP | UDP | 8805 | 5G user plane |
 
-### VPN & Security (11)
+### VPN & Security (13)
 
 | Protocol | Transport | Default Ports |
 |----------|-----------|---------------|
@@ -548,6 +552,8 @@ installation or unattended-access settings. Port numbers alone are not detection
 | GlobalProtect | HTTP | 443 |
 | AnyConnect | HTTP | 443 |
 | FortiGate | HTTP | 443 |
+| FortiManager | HTTP | 443 |
+| FortiManager FGFM | TCP/TLS | 541 |
 | STUN/TURN | UDP | 3478, 5349 |
 | Kerberos | TCP | 88 |
 

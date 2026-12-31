@@ -555,15 +555,26 @@ func (c *Config) dialTLS(ctx context.Context, target plugins.Target) (net.Conn, 
 	if outcome := plugins.ClassifyHandshakeError(err); outcome != plugins.HandshakeRejected && outcome != plugins.HandshakeAbrupt {
 		return conn, err
 	}
-	classical := config.Clone()
-	classical.CurvePreferences = plugins.ClassicalTLSGroups()
-	if raw, dialErr := c.dialTCP(ctx, target); dialErr == nil {
-		retry, retryErr := c.handshakeTLS(ctx, raw, target, classical)
+	// Go never offers ML-KEM-1024 by default. It is tried last and alone, so every
+	// server that accepts an earlier hello is scanned exactly as before. It also
+	// needs a refusal alert from either hello: ports that only hang up are mostly
+	// not TLS and get no third connection.
+	for _, groups := range [][]tls.CurveID{plugins.ClassicalTLSGroups(), {tls.MLKEM1024}} {
+		raw, dialErr := c.dialTCP(ctx, target)
+		if dialErr != nil {
+			break
+		}
+		retry := config.Clone()
+		retry.CurvePreferences = groups
+		conn, retryErr := c.handshakeTLS(ctx, raw, target, retry)
 		if retryErr == nil {
-			return retry, nil
+			return conn, nil
 		}
 		if !isTLSHandshakeFailure(err) && isTLSHandshakeFailure(retryErr) {
-			return nil, retryErr
+			err = retryErr
+		}
+		if plugins.ClassifyHandshakeError(err) != plugins.HandshakeRejected {
+			break
 		}
 	}
 	return nil, err
