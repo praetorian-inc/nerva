@@ -274,7 +274,7 @@ func (e *exchange) negotiate() error {
 		switch msg.header.Type {
 		case handshake.TypeHelloVerifyRequest:
 			var verify handshake.MessageHelloVerifyRequest
-			if e.hellos > 1 || verify.Unmarshal(msg.body) != nil {
+			if len(msg.body) != int(msg.header.Length) || e.hellos > 1 || verify.Unmarshal(msg.body) != nil {
 				continue
 			}
 			e.hello.Cookie = verify.Cookie
@@ -285,14 +285,16 @@ func (e *exchange) negotiate() error {
 			if msg.header.FragmentOffset == 0 {
 				body = nil
 			}
-			if int(msg.header.FragmentOffset) != len(body) {
+			if int(msg.header.FragmentOffset) != len(body) || msg.header.Length > maxDatagramSize {
 				continue
 			}
 			body = append(body, msg.body...)
 			if len(body) != int(msg.header.Length) {
 				continue
 			}
-			if selected, ok := parseServerHello(body); ok && e.offer.allows(selected) {
+			whole := body
+			body = nil // Or every empty fragment that follows would have it decoded again.
+			if selected, ok := parseServerHello(whole); ok && e.offer.allows(selected) {
 				e.resendAt = e.deadline // The server now resends what gets lost.
 				e.selected = selected
 				return nil

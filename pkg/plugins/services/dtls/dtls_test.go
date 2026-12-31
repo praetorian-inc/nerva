@@ -21,6 +21,8 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -685,6 +687,7 @@ func TestRun_NoService(t *testing.T) {
 		{"DTLS 1.2 suite with DTLS 1.3", always(selecting(
 			tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, dtls13.SelectedVersion{Version: protocol.Version1_3}))},
 		{"first fragment of a longer ServerHello", always(fragmentRecord(t, handshake.TypeServerHello, 0, len(body)+10, 0, body))},
+		{"later fragment of a cookie request", always(fragmentRecord(t, handshake.TypeHelloVerifyRequest, 0, 35, 20, bytes.Repeat([]byte{4}, 15)))},
 		{"later fragment of a ServerHello", always(fragmentRecord(t, handshake.TypeServerHello, 0, len(body), 1, body))},
 	}
 	for _, tc := range cases {
@@ -900,25 +903,59 @@ func TestRun_NoSelection(t *testing.T) {
 	}
 }
 
-// TestKeyExchangeGroup_EmptyFragments sends fragments that never reach
-// maxKeyExchangePrefix, so decoding for each of them would have no limit. The
-// message so far ends behind the identity hint, which every decoding copies.
-func TestKeyExchangeGroup_EmptyFragments(t *testing.T) {
-	client, server := net.Pipe()
-	client.Close()
-	server.Close()
-	first := message{header: handshake.Header{Type: handshake.TypeServerKeyExchange}, body: append([]byte{0, 98}, make([]byte, 98)...)}
-	empty := message{header: handshake.Header{Type: handshake.TypeServerKeyExchange, FragmentOffset: 100}}
-	pending := append([]message{first}, slices.Repeat([]message{empty}, 5000)...)
-	allocs := testing.AllocsPerRun(1, func() {
-		e := exchange{conn: client, pending: pending}
+// deafConn accepts every write and has nothing to read.
+type deafConn struct{ net.Conn }
+
+func (deafConn) Write(b []byte) (int, error)     { return len(b), nil }
+func (deafConn) SetReadDeadline(time.Time) error { return os.ErrDeadlineExceeded }
+
+// TestExchange_HostileFragments checks that fragments cannot make the plugin
+// decode or store much more than it receives. It is not parallel, because it
+// measures the allocations of the whole process.
+func TestExchange_HostileFragments(t *testing.T) {
+	const limit = 1 << 20
+	fragment := func(kind handshake.Type, length, offset int, body []byte) message {
+		return message{header: handshake.Header{Type: kind, Length: uint32(length), FragmentOffset: uint32(offset)}, body: body}
+	}
+	thenEmpty := func(kind handshake.Type, body []byte) []message {
+		empty := fragment(kind, len(body), len(body), nil)
+		return append([]message{fragment(kind, len(body), 0, body)}, slices.Repeat([]message{empty}, 50_000)...)
+	}
+	rejected := serverHello(t, protocol.Version(0x0303))
+	var endless []message
+	for i := range 100 {
+		endless = append(endless, fragment(handshake.TypeServerHello, 1<<24-1, i*50_000, make([]byte, 50_000)))
+	}
+	keyExchange := func(e *exchange) error {
 		e.selected.cipherSuite = ciphersuite.TLS_ECDHE_PSK_WITH_AES_128_CBC_SHA256
-		if group := e.keyExchangeGroup(); group != 0 {
-			t.Errorf("group = %v, want none", group)
-		}
-	})
-	if allocs > 1000 {
-		t.Errorf("%v allocations for 5000 empty fragments", allocs)
+		e.keyExchangeGroup()
+		return os.ErrDeadlineExceeded
+	}
+	cases := []struct {
+		name    string
+		pending []message
+		read    func(*exchange) error
+	}{
+		{"empty after a rejected ServerHello", thenEmpty(handshake.TypeServerHello, encode(t, 0, rejected)[handshake.HeaderLength:]), (*exchange).negotiate},
+		{"endless ServerHello", endless, (*exchange).negotiate},
+		// The message ends behind an identity hint, which every decoding copies.
+		{"empty after a partial ServerKeyExchange", thenEmpty(handshake.TypeServerKeyExchange, append([]byte{0, 98}, make([]byte, 98)...)), keyExchange},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newExchange(deafConn{}, testTimeout, anyVersionOffer(), testHost)
+			e.pending = tc.pending
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			err := tc.read(e)
+			runtime.ReadMemStats(&after)
+			if !errors.Is(err, os.ErrDeadlineExceeded) || len(e.pending) != 0 {
+				t.Errorf("error = %v with %d messages left", err, len(e.pending))
+			}
+			if got := after.TotalAlloc - before.TotalAlloc; got > limit {
+				t.Errorf("allocated %d bytes, want at most %d", got, limit)
+			}
+		})
 	}
 }
 
