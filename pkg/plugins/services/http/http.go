@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -203,7 +204,10 @@ func (p *HTTPPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Ta
 	if err != nil {
 		return nil, &utils.RequestError{Message: err.Error()}
 	}
-	technologies, cpes, fingerprintMetadata, fingerprintedTechs, fpFindings, title, body, _ := p.FingerprintResponse(resp, client, baseURL, target.Host, target.Misconfigs, followupClient(target, conn, timeout))
+	var deepFindings []plugins.SecurityFinding
+	technologies, cpes, fingerprintMetadata, fingerprintedTechs, fpFindings, title, body, _ := fingerprint(resp, p.analyzer, client, baseURL, target.Host, target.Misconfigs, followupClient(target, conn, timeout), func() {
+		deepFindings = deepProbeFindings(client, baseURL, target, timeout)
+	})
 
 	payload := plugins.ServiceHTTP{
 		Status:          resp.Status,
@@ -259,18 +263,7 @@ func (p *HTTPPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Ta
 			service.SecurityFindings = append(service.SecurityFindings, *finding)
 		}
 	}
-	if target.Deep {
-		deepClient := client
-		if target.DialFollowup == nil {
-			client.CloseIdleConnections()
-			deepClient = &http.Client{
-				Timeout:       timeout,
-				Transport:     &http.Transport{DisableKeepAlives: true},
-				CheckRedirect: client.CheckRedirect,
-			}
-		}
-		service.SecurityFindings = append(service.SecurityFindings, fingerprinters.RunDeepProbes(deepClient, baseURL, target.Host)...)
-	}
+	service.SecurityFindings = append(service.SecurityFindings, deepFindings...)
 	return service, nil
 }
 
@@ -305,7 +298,10 @@ func (p *HTTPSPlugin) Run(
 	if err != nil {
 		return nil, &utils.RequestError{Message: err.Error()}
 	}
-	technologies, cpes, fingerprintMetadata, fingerprintedTechs, fpFindings, title, body, _ := p.FingerprintResponse(resp, client, baseURL, target.Host, target.Misconfigs, followupClient(target, conn, timeout))
+	var deepFindings []plugins.SecurityFinding
+	technologies, cpes, fingerprintMetadata, fingerprintedTechs, fpFindings, title, body, _ := fingerprint(resp, p.analyzer, client, baseURL, target.Host, target.Misconfigs, followupClient(target, conn, timeout), func() {
+		deepFindings = deepProbeFindings(client, baseURL, target, timeout)
+	})
 
 	payload := plugins.ServiceHTTPS{
 		Status:          resp.Status,
@@ -365,22 +361,27 @@ func (p *HTTPSPlugin) Run(
 			}
 		}
 	}
-	if target.Deep {
-		deepClient := client
-		if target.DialFollowup == nil {
-			client.CloseIdleConnections()
-			deepClient = &http.Client{
-				Timeout: timeout,
-				Transport: &http.Transport{
-					DisableKeepAlives: true,
-					TLSClientConfig:   &tls.Config{InsecureSkipVerify: true, ServerName: target.Host}, //#nosec G402 -- scanner must probe targets regardless of cert validity
-				},
-				CheckRedirect: client.CheckRedirect,
-			}
-		}
-		service.SecurityFindings = append(service.SecurityFindings, fingerprinters.RunDeepProbes(deepClient, baseURL, target.Host)...)
-	}
+	service.SecurityFindings = append(service.SecurityFindings, deepFindings...)
 	return service, nil
+}
+
+func deepProbeFindings(client *http.Client, baseURL string, target plugins.Target, timeout time.Duration) []plugins.SecurityFinding {
+	if !target.Deep {
+		return nil
+	}
+	deepClient := client
+	if target.DialFollowup == nil {
+		client.CloseIdleConnections()
+		deepClient = &http.Client{
+			Timeout: timeout,
+			Transport: &http.Transport{
+				DisableKeepAlives: true,
+				TLSClientConfig:   &tls.Config{InsecureSkipVerify: true, ServerName: target.Host}, //#nosec G402 -- scanner must probe targets regardless of cert validity
+			},
+			CheckRedirect: client.CheckRedirect,
+		}
+	}
+	return fingerprinters.RunDeepProbes(deepClient, baseURL, target.Host)
 }
 
 func (p *HTTPPlugin) Type() plugins.Protocol {
@@ -431,11 +432,11 @@ func followupClient(target plugins.Target, conn net.Conn, timeout time.Duration)
 }
 
 func (p *HTTPPlugin) FingerprintResponse(resp *http.Response, client *http.Client, baseURL string, host string, misconfigs bool, followup *http.Client) ([]string, []string, map[string]map[string]any, []fingerprintedTech, []plugins.SecurityFinding, string, []byte, error) {
-	return fingerprint(resp, p.analyzer, client, baseURL, host, misconfigs, followup)
+	return fingerprint(resp, p.analyzer, client, baseURL, host, misconfigs, followup, nil)
 }
 
 func (p *HTTPSPlugin) FingerprintResponse(resp *http.Response, client *http.Client, baseURL string, host string, misconfigs bool, followup *http.Client) ([]string, []string, map[string]map[string]any, []fingerprintedTech, []plugins.SecurityFinding, string, []byte, error) {
-	return fingerprint(resp, p.analyzer, client, baseURL, host, misconfigs, followup)
+	return fingerprint(resp, p.analyzer, client, baseURL, host, misconfigs, followup, nil)
 }
 
 // cpeWithWappalyzerVersion writes the version Wappalyzer already parsed onto
@@ -526,11 +527,11 @@ func dropNodeJSWildcardCPE(cpes []string) []string {
 	return filtered
 }
 
-// mergeMONAILabelEntries keeps the versioned MONAI Label entry when there is one,
-// and a single unversioned entry otherwise. The /info/ and /openapi.json probes
-// each report a technology and a CPE without seeing the other's result, and only
-// the first can know the version.
-func mergeMONAILabelEntries(entries []string, versionedPrefix, unversioned string) []string {
+// mergeVersionlessEntries keeps a product's versioned entries when there are any, and
+// a single unversioned entry otherwise. Several probes can report the same product
+// (MONAI Label, Tomcat) without seeing each other's result, and not all of them can
+// know the version.
+func mergeVersionlessEntries(entries []string, versionedPrefix, unversioned string) []string {
 	dropUnversioned := slices.ContainsFunc(entries, func(entry string) bool {
 		return strings.HasPrefix(entry, versionedPrefix) && entry != unversioned
 	})
@@ -542,6 +543,16 @@ func mergeMONAILabelEntries(entries []string, versionedPrefix, unversioned strin
 		drop := dropUnversioned
 		dropUnversioned = true
 		return drop
+	})
+}
+
+// removeDuplicates keeps the first occurrence of each entry.
+func removeDuplicates(entries []string) []string {
+	seen := make(map[string]bool, len(entries))
+	return slices.DeleteFunc(entries, func(entry string) bool {
+		duplicate := seen[entry]
+		seen[entry] = true
+		return duplicate
 	})
 }
 
@@ -732,7 +743,9 @@ func processFingerprintResult(result *fingerprinters.FingerprintResult) (string,
 	return tech, result.CPEs, result.Metadata, result.Severity
 }
 
-func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *http.Client, baseURL string, host string, misconfigs bool, followup *http.Client) ([]string, []string, map[string]map[string]any, []fingerprintedTech, []plugins.SecurityFinding, string, []byte, error) {
+// fingerprint calls runDeepProbes, unless it is nil, before the probes that close the
+// shared connection.
+func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *http.Client, baseURL string, host string, misconfigs bool, followup *http.Client, runDeepProbes func()) ([]string, []string, map[string]map[string]any, []fingerprintedTech, []plugins.SecurityFinding, string, []byte, error) {
 	var technologies, cpes []string
 	var fingerprintedTechs []fingerprintedTech
 	var fpFindings []plugins.SecurityFinding
@@ -743,6 +756,9 @@ func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *ht
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize))
 	_ = resp.Body.Close()
 	if err != nil {
+		if runDeepProbes != nil {
+			runDeepProbes()
+		}
 		return nil, nil, nil, nil, nil, "", nil, err
 	}
 
@@ -797,16 +813,16 @@ func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *ht
 
 	// Active fingerprinters (probe specific endpoints)
 	if client != nil && baseURL != "" {
-		for fpName, endpoint := range fingerprinters.GetProbeEndpoints() {
+		runProbe := func(fpName, endpoint string) {
 			// Don't re-probe "/"
 			if endpoint == "" || endpoint == "/" {
-				continue
+				return
 			}
 
 			probeURL := baseURL + endpoint
 			probeReq, err := http.NewRequest("GET", probeURL, nil)
 			if err != nil {
-				continue
+				return
 			}
 			// Set Accept header - use fingerprinter's preference if available
 			acceptHeader := "application/json"
@@ -829,13 +845,13 @@ func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *ht
 
 			probeResp, err := client.Do(probeReq)
 			if err != nil {
-				continue
+				return
 			}
 
 			probeBody, err := io.ReadAll(io.LimitReader(probeResp.Body, maxResponseSize))
 			_ = probeResp.Body.Close()
 			if err != nil {
-				continue
+				return
 			}
 
 			// Run the specific fingerprinter (looked up above for Accept header)
@@ -861,27 +877,53 @@ func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *ht
 						if key == "" {
 							key = fpName
 						}
-						fingerprintMetadata[key] = metadata
+						if existing := fingerprintMetadata[key]; existing != nil {
+							maps.Copy(existing, metadata)
+						} else {
+							fingerprintMetadata[key] = metadata
+						}
 					}
 					matchedFingerprinters = append(matchedFingerprinters, fp)
 				}
 			}
 		}
-	}
 
-	// MisconfigHTTPFingerprinter phase: call CheckMisconfigs on matched fingerprinters
-	if misconfigs && client != nil && baseURL != "" {
-		for _, fp := range matchedFingerprinters {
-			if mfp, ok := fp.(fingerprinters.MisconfigHTTPFingerprinter); ok {
-				fpFindings = append(fpFindings, mfp.CheckMisconfigs(client, baseURL, host)...)
+		var closingProbes []string
+		endpoints := fingerprinters.GetProbeEndpoints()
+		for fpName, endpoint := range endpoints {
+			if _, ok := fingerprinters.GetFingerprinterByName(fpName).(fingerprinters.ConnectionCloseProvider); ok {
+				closingProbes = append(closingProbes, fpName)
+				continue
 			}
+			runProbe(fpName, endpoint)
+		}
+
+		// MisconfigHTTPFingerprinter phase: call CheckMisconfigs on matched fingerprinters
+		if misconfigs {
+			for _, fp := range matchedFingerprinters {
+				if mfp, ok := fp.(fingerprinters.MisconfigHTTPFingerprinter); ok {
+					fpFindings = append(fpFindings, mfp.CheckMisconfigs(client, baseURL, host)...)
+				}
+			}
+		}
+
+		if runDeepProbes != nil {
+			runDeepProbes()
+		}
+
+		for _, fpName := range closingProbes {
+			runProbe(fpName, endpoints[fpName])
 		}
 	}
 
 	cpes = dropNodeJSWildcardCPE(cpes)
-	cpes = mergeMONAILabelEntries(cpes, fingerprinters.MONAILabelCPEPrefix, fingerprinters.MONAILabelWildcardCPE)
-	technologies = mergeMONAILabelEntries(technologies, fingerprinters.MONAILabelTechnology+":", fingerprinters.MONAILabelTechnology)
+	cpes = mergeVersionlessEntries(cpes, fingerprinters.MONAILabelCPEPrefix, fingerprinters.MONAILabelWildcardCPE)
+	technologies = mergeVersionlessEntries(technologies, fingerprinters.MONAILabelTechnology+":", fingerprinters.MONAILabelTechnology)
+	cpes = mergeVersionlessEntries(cpes, fingerprinters.TomcatCPEPrefix, fingerprinters.TomcatWildcardCPE)
+	technologies = mergeVersionlessEntries(technologies, fingerprinters.TomcatTechnology+":", fingerprinters.TomcatTechnology)
 	cpes = mergeMagentoCPEs(cpes)
+	cpes = removeDuplicates(cpes)
+	technologies = removeDuplicates(technologies)
 
 	return technologies, cpes, fingerprintMetadata, fingerprintedTechs, fpFindings, title, data, nil
 }

@@ -71,6 +71,16 @@ type AcceptEncodingHeaderProvider interface {
 	ProbeAcceptEncoding() string
 }
 
+// ConnectionCloseProvider is an optional interface that ActiveHTTPFingerprinters
+// can implement when the server closes the connection after answering their probe.
+// Such probes are sent after the other probes, CheckMisconfigs and deep probes, because
+// a redial that fails under --rate-limit loses later requests on the shared client. The
+// fingerprinter's own CheckMisconfigs, if any, is therefore never called.
+type ConnectionCloseProvider interface {
+	// ProbeClosesConnection only marks the fingerprinter; it is never called.
+	ProbeClosesConnection()
+}
+
 // MisconfigHTTPFingerprinter extends HTTPFingerprinter with security
 // misconfiguration checks that require additional HTTP requests.
 // CheckMisconfigs is called by the HTTP service layer when target.Misconfigs

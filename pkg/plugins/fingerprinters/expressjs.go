@@ -92,6 +92,9 @@ import (
 	"strings"
 )
 
+// nonexistentPath is shared by the fingerprinters that read a default 404 page.
+const nonexistentPath = "/nerva-fp-nonexistent-path"
+
 // expressVersionRegex matches Express version in stack traces.
 // Patterns: express@4.21.0, express@5.0.0
 var expressVersionRegex = regexp.MustCompile(`express@(\d+\.\d+\.\d+)`)
@@ -116,7 +119,7 @@ func (f *ExpressFingerprinter) Name() string {
 // Express's default 404 handler produces a distinctive HTML error page
 // with "Cannot GET /<path>" that is unique to Express.
 func (f *ExpressFingerprinter) ProbeEndpoint() string {
-	return "/nerva-fp-nonexistent-path"
+	return nonexistentPath
 }
 
 // Match returns true if this fingerprinter should attempt detection.
