@@ -284,6 +284,7 @@ Technology detection for web services, organized by category:
 | Cisco ASA/FTD | Cisco firewall/VPN appliances |
 | Cisco FMC | Cisco Secure Firewall Management Center (formerly Firepower) |
 | FortiGate | Fortinet firewall/VPN |
+| FortiManager | Fortinet centralized device management |
 | GlobalProtect | Palo Alto Networks VPN |
 | Ivanti Sentry | Mobile access gateway (formerly MobileIron Sentry) |
 | Juniper | Juniper SRX firewalls |
@@ -536,7 +537,7 @@ installation or unattended-access settings. Port numbers alone are not detection
 | GTP' | UDP | 3386 | GPRS charging |
 | PFCP | UDP | 8805 | 5G user plane |
 
-### VPN & Security (11)
+### VPN & Security (13)
 
 | Protocol | Transport | Default Ports |
 |----------|-----------|---------------|
@@ -549,6 +550,8 @@ installation or unattended-access settings. Port numbers alone are not detection
 | GlobalProtect | HTTP | 443 |
 | AnyConnect | HTTP | 443 |
 | FortiGate | HTTP | 443 |
+| FortiManager | HTTP | 443 |
+| FortiManager FGFM | TCP/TLS | 541 |
 | STUN/TURN | UDP | 3478, 5349 |
 | Kerberos | TCP | 88 |
 
