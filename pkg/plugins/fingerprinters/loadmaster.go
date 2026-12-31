@@ -20,9 +20,11 @@ its API.
 # Detection Strategy
 
 The WUI answers GET / with a frame shell that holds the Kemp logo and loads the
-login page from /progs/homepage. Both elements are required. LMOS 7.2.63.3
-serves them without authentication before licensing, during setup, and once
-deployed, with the API on or off.
+login page from /progs/homepage. LMOS 7.2.63.3 serves both without
+authentication before licensing, during setup, and once deployed, with the API on
+or off. The EyeWitness signature for LoadMaster pairs the logo with a "LoadMaster
+Login" heading and does not mention the frame, so the logo is required together
+with either the frame or that heading.
 
 The API can listen on a port of its own, where GET / answers a 404 page that does
 not identify the product. That page only makes the target a candidate: one GET
@@ -83,8 +85,9 @@ const loadMasterSetupPageMinTimeout = 30 * time.Second
 // The markers match whole tags, so a page that quotes the WUI source as escaped
 // text does not match.
 var (
-	loadMasterLogoRegex  = regexp.MustCompile(`(?i)<img\s(?:[^>]*\s)?id=["']?kemplogo["'\s>]`)
-	loadMasterFrameRegex = regexp.MustCompile(`(?i)<iframe\s(?:[^>]*\s)?src=["']?/progs/homepage["'\s>]`)
+	loadMasterLogoRegex    = regexp.MustCompile(`(?i)<img\s(?:[^>]*\s)?id=["']?kemplogo["'\s>]`)
+	loadMasterFrameRegex   = regexp.MustCompile(`(?i)<iframe\s(?:[^>]*\s)?src=["']?/progs/homepage["'\s>]`)
+	loadMasterHeadingRegex = regexp.MustCompile(`(?i)<span\s(?:[^>]*\s)?id=["']?topline(?:["'\s][^>]*)?>\s*LoadMaster Login\s*</span>`)
 )
 
 var (
@@ -101,15 +104,15 @@ func init() {
 
 func (f *LoadMasterFingerprinter) Name() string { return "progress-loadmaster" }
 
-// Match accepts HTML responses with status 200 (the WUI shell) or 404 (the root
+// Match accepts HTML responses with status 200 (the WUI) or 404 (the root
 // of an API port).
 func (f *LoadMasterFingerprinter) Match(resp *http.Response) bool {
 	return (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNotFound) &&
 		strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/html")
 }
 
-// Fingerprint reports LoadMaster when the body is the WUI frame shell, and an
-// empty candidate for Followup when it is the 404 page of an API port.
+// Fingerprint reports LoadMaster when the body is the WUI root page, and an empty
+// candidate for Followup when it is the 404 page of an API port.
 func (f *LoadMasterFingerprinter) Fingerprint(resp *http.Response, body []byte) (*FingerprintResult, error) {
 	if !f.Match(resp) || len(body) > loadMasterMaxBodySize {
 		return nil, nil
@@ -121,7 +124,8 @@ func (f *LoadMasterFingerprinter) Fingerprint(resp *http.Response, body []byte) 
 		}
 		return nil, nil
 	}
-	if !loadMasterLogoRegex.Match(body) || !loadMasterFrameRegex.Match(body) {
+	if !loadMasterLogoRegex.Match(body) ||
+		(!loadMasterFrameRegex.Match(body) && !loadMasterHeadingRegex.Match(body)) {
 		return nil, nil
 	}
 	return f.detected(), nil

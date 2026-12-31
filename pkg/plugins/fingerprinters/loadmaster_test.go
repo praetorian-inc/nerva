@@ -35,6 +35,10 @@ const (
 	loadMasterFrame = `<iframe id=_bmain name=bmain src="/progs/homepage" width=100% height=100%></iframe>`
 )
 
+// loadMasterHeading is the login heading in the EyeWitness signature for
+// LoadMaster, which does not mention the frame. It was not seen on LMOS 7.2.63.3.
+const loadMasterHeading = `<span id="topline">LoadMaster Login</span>`
+
 // Responses of LMOS 7.2.63.3, abridged and shared with the HTTP plugin tests.
 var (
 	//go:embed testdata/loadmaster_shell.html
@@ -149,6 +153,9 @@ func TestLoadMasterFingerprinter_Detects(t *testing.T) {
 		{"shell", "text/html", loadMasterShell},
 		{"other quoting and case", "Text/HTML; charset=utf-8", `<IMG src='/kemplogo.png' ID='kemplogo'><IFRAME SRC=/progs/homepage></IFRAME>`},
 		{"unquoted logo id", "text/html", `<img id=kemplogo>` + loadMasterFrame},
+		{"login heading without frame", "text/html", loadMasterLogo + loadMasterHeading},
+		{"login heading with other quoting, case and spacing", "text/html", loadMasterLogo + "<SPAN class=a ID=topline>\n LoadMaster Login \n</SPAN>"},
+		{"login heading with an attribute after the id", "text/html", loadMasterLogo + `<span id='topline' class="a">LoadMaster Login</span>`},
 		{"largest body", "text/html", loadMasterShell + strings.Repeat(" ", loadMasterTestMaxBody-len(loadMasterShell))},
 	}
 	for _, tt := range tests {
@@ -182,6 +189,11 @@ func TestLoadMasterFingerprinter_Rejects(t *testing.T) {
 		{"frame path on a later element", http.StatusOK, "text/html", loadMasterLogo + `<iframe name=a></iframe><script src="/progs/homepage">`},
 		{"logo tag name is only a prefix", http.StatusOK, "text/html", `<imgx id="kemplogo">` + loadMasterFrame},
 		{"frame tag name is only a prefix", http.StatusOK, "text/html", loadMasterLogo + `<iframeset src="/progs/homepage">`},
+		{"login heading without logo", http.StatusOK, "text/html", loadMasterHeading},
+		{"login heading only as escaped text", http.StatusOK, "text/html", loadMasterLogo + strings.Replace(loadMasterHeading, `<span`, `&lt;span`, 1)},
+		{"login heading id is only a prefix", http.StatusOK, "text/html", loadMasterLogo + strings.Replace(loadMasterHeading, `"topline"`, `"topline2"`, 1)},
+		{"login heading id in a data attribute", http.StatusOK, "text/html", loadMasterLogo + strings.Replace(loadMasterHeading, `id=`, `data-id=`, 1)},
+		{"login heading with other text", http.StatusOK, "text/html", loadMasterLogo + strings.Replace(loadMasterHeading, `LoadMaster Login`, `LoadMaster Login Help`, 1)},
 		{"redirect", http.StatusFound, "text/html", loadMasterShell},
 		{"not HTML", http.StatusOK, "text/plain", loadMasterShell},
 		{"oversized body", http.StatusOK, "text/html", loadMasterShell + strings.Repeat(" ", loadMasterTestMaxBody+1-len(loadMasterShell))},
@@ -258,6 +270,7 @@ func TestLoadMasterFingerprinter_Followup_VersionUnknown(t *testing.T) {
 
 	tests := map[string]loadMasterReply{
 		"deployed login page":     loadMasterPage(`<form action="/progs/homepage" method="post"><input name="user"><input type="password" name="pass"></form>`),
+		"no setup page":           {http.StatusNotFound, "text/html", loadMasterAPI404},
 		"bad base64":              loadMasterPage(loadMasterLink(unpadded + "A")),
 		"no xvers":                loadMasterPage(loadMasterLink(encode("FAKE&xparam=0&xvlm=KVM"))),
 		"three part version":      loadMasterPage(loadMasterVersionLink("7.2.63.RELEASE")),
