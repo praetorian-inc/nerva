@@ -473,7 +473,7 @@ installation or unattended-access settings. Port numbers alone are not detection
 | SVN | TCP | 3690 |
 | LDAP | TCP/TLS | 389, 636 |
 
-### Network Services (11)
+### Network Services (12)
 
 | Protocol | Transport | Default Ports |
 |----------|-----------|---------------|
@@ -487,6 +487,7 @@ installation or unattended-access settings. Port numbers alone are not detection
 | IPsec | UDP | 500 |
 | IPMI | UDP | 623 |
 | CoAP | UDP | 5683 |
+| DTLS | UDP | 443, 3391, 4433, 5061, 5349, 5684, 6514 |
 | Echo | TCP/UDP | 7 |
 
 ### Industrial Control Systems (18)
@@ -552,7 +553,7 @@ installation or unattended-access settings. Port numbers alone are not detection
 | FortiGate | HTTP | 443 |
 | FortiManager | HTTP | 443 |
 | FortiManager FGFM | TCP/TLS | 541 |
-| STUN/TURN | UDP | 3478, 5349 |
+| STUN/TURN | UDP | 3478, 5349 (TURN) |
 | Kerberos | TCP | 88 |
 
 ### Remote Access & Management (10)

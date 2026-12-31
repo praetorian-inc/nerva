@@ -466,7 +466,7 @@ func TestPluginMethods(t *testing.T) {
 			expected bool
 		}{
 			{3478, true},  // Standard TURN port
-			{5349, true},  // TURN over TLS
+			{5349, false}, // TURN over TLS or DTLS
 			{3479, false}, // Not a TURN port
 			{80, false},   // HTTP port
 			{0, false},    // Invalid port
@@ -498,6 +498,19 @@ func TestPluginMethods(t *testing.T) {
 			t.Errorf("Priority() = %d, want 1999 (higher than STUN to run first)", priority)
 		}
 	})
+}
+
+func TestTURNSPort(t *testing.T) {
+	for address, want := range map[string]bool{"127.0.0.1:5349": true, "127.0.0.1:13478": false} {
+		conn := &mockConn{readData: buildTURNAllocateError("example.org", "nonce", "Coturn", 401), autoMatchTransactionID: true}
+		service, err := (&turnsPortPlugin{}).Run(conn, time.Second, plugins.Target{Address: netip.MustParseAddrPort(address)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if detected := service != nil && service.Protocol == TURN; detected != want || (len(conn.writeData) > 0) != want {
+			t.Errorf("%s: detected = %v after sending %d bytes, want %v", address, detected, len(conn.writeData), want)
+		}
+	}
 }
 
 // TestTURNWrongMagicCookie tests that wrong magic cookie returns nil

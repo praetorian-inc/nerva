@@ -43,6 +43,12 @@ const TURN = "turn"
 
 type Plugin struct{}
 
+const turnsPort = 5349 // For TURN over TLS or DTLS.
+
+// turnsPortPlugin finds plain TURN on the port that the DTLS plugin tries first.
+// Lowering the priority of Plugin instead would let DTLS win on every other port.
+type turnsPortPlugin struct{ Plugin }
+
 var MessageHeaderLength = 20
 var AllocateErrorResponse = "0113" // Allocate Error Response
 var MagicCookie = "2112a442"
@@ -63,6 +69,7 @@ var ATTRIBUTES = map[uint32]string{
 
 func init() {
 	plugins.RegisterPlugin(&Plugin{})
+	plugins.RegisterPlugin(&turnsPortPlugin{})
 }
 
 func (p *Plugin) Run(conn net.Conn, timeout time.Duration, target plugins.Target) (*plugins.Service, error) {
@@ -200,7 +207,7 @@ func parseResponse(response []byte) (*plugins.ServiceTURN, bool) {
 }
 
 func (p *Plugin) PortPriority(i uint16) bool {
-	return i == 3478 || i == 5349
+	return i == 3478
 }
 
 func (p *Plugin) Name() string {
@@ -213,4 +220,23 @@ func (p *Plugin) Type() plugins.Protocol {
 
 func (p *Plugin) Priority() int {
 	return 1999 // Higher priority than STUN (2000) to run first
+}
+
+func (p *turnsPortPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Target) (*plugins.Service, error) {
+	if !p.PortPriority(target.Address.Port()) {
+		return nil, nil // Plugin has already tried it.
+	}
+	return p.Plugin.Run(conn, timeout, target)
+}
+
+func (p *turnsPortPlugin) PortPriority(port uint16) bool {
+	return port == turnsPort
+}
+
+func (p *turnsPortPlugin) Name() string {
+	return "turn-5349"
+}
+
+func (p *turnsPortPlugin) Priority() int {
+	return 2102 // Runs after DTLS (2101).
 }
