@@ -272,11 +272,11 @@ nerva -l huge-target-list.txt -W 50 -v
 
 **170+ service detection plugins** across TCP, UDP, and SCTP:
 
-### HTTP Fingerprint Modules (73)
+### HTTP Fingerprint Modules (74)
 
 Technology detection for web services, organized by category:
 
-#### Firewalls & Network Security (16)
+#### Firewalls & Network Security (17)
 
 | Module | Description |
 |--------|-------------|
