@@ -160,6 +160,7 @@ const (
 	ProtoElasticsearch     = "elasticsearch"
 	ProtoEtcd              = "etcd"
 	ProtoEthernetIP        = "ethernetip"
+	ProtoFGFM              = "fgfm"
 	ProtoFirebird          = "firebird"
 	ProtoFox               = "fox"
 	ProtoFTP               = "ftp"
@@ -416,6 +417,10 @@ func (e Service) Metadata() Metadata {
 		return p
 	case ProtoEthernetIP:
 		var p ServiceEthernetIP
+		_ = json.Unmarshal(e.Raw, &p)
+		return p
+	case ProtoFGFM:
+		var p ServiceFGFM
 		_ = json.Unmarshal(e.Raw, &p)
 		return p
 	case ProtoFirebird:
@@ -2533,6 +2538,14 @@ type ServiceEtherCAT struct {
 }
 
 func (e ServiceEtherCAT) Type() string { return ProtoEtherCAT }
+
+type ServiceFGFM struct {
+	Product     string   `json:"product,omitempty"`
+	CertSubject string   `json:"certSubject,omitempty"`
+	CPEs        []string `json:"cpes,omitempty"`
+}
+
+func (e ServiceFGFM) Type() string { return ProtoFGFM }
 
 type ServiceFirebird struct {
 	ProtocolVersion int32    `json:"protocol_version,omitempty"`
