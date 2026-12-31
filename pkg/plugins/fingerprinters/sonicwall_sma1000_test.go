@@ -70,6 +70,7 @@ func TestSonicWallSMA1000_Version(t *testing.T) {
 	}{
 		{"full build", "SMA/12.4.3-03434", "12.4.3-03434"},
 		{"partial version", "SMA/12.4", "12.4"},
+		{"partial version 12.5", "SMA/12.5", "12.5"},
 		{"trailing product token", "SMA/12.4.3 (Unix)", "12.4.3"},
 		{"longest accepted version", "SMA/12.4.3-" + strings.Repeat("0", 25), "12.4.3-" + strings.Repeat("0", 25)},
 		{"overlong version", "SMA/12.4.3-" + strings.Repeat("0", 26), ""},
