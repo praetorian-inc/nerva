@@ -371,7 +371,6 @@ func deepProbeFindings(client *http.Client, baseURL string, target plugins.Targe
 	}
 	deepClient := client
 	if target.DialFollowup == nil {
-		client.CloseIdleConnections()
 		deepClient = &http.Client{
 			Timeout: timeout,
 			Transport: &http.Transport{
@@ -877,7 +876,9 @@ func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *ht
 						if key == "" {
 							key = fpName
 						}
-						if existing := fingerprintMetadata[key]; existing != nil {
+						// Merge only Tomcat's probes: merging others can mislabel a value, e.g. GPUStack's
+						// web UI version under the detection_method of its /openapi.json result.
+						if existing := fingerprintMetadata[key]; existing != nil && key == fingerprinters.TomcatTechnology {
 							maps.Copy(existing, metadata)
 						} else {
 							fingerprintMetadata[key] = metadata

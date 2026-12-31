@@ -699,6 +699,7 @@ func TestGPUStackEndToEnd(t *testing.T) {
 		wantTechnologies []string
 		wantCPEs         []string
 		wantMethod       string
+		wantNoVersion    bool
 	}{
 		{
 			name:             "2.1.1 over HTTP",
@@ -743,6 +744,16 @@ func TestGPUStackEndToEnd(t *testing.T) {
 			wantCPEs:         []string{"cpe:2.3:a:gpustack:gpustack:2.3.2:*:*:*:*:*:*:*"},
 			wantMethod:       "openapi_spec",
 		},
+		{
+			name:             "unusable schema version does not inherit the page version",
+			scan:             scanHTTP,
+			page:             page232,
+			schema:           `{"openapi":"3.1.0","info":{"title":"GPUStack","version":"0.1.0"},"paths":{}}`,
+			wantTechnologies: []string{"gpustack:2.3.2", "gpustack"},
+			wantCPEs:         []string{"cpe:2.3:a:gpustack:gpustack:*:*:*:*:*:*:*:*"},
+			wantMethod:       "openapi_spec",
+			wantNoVersion:    true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -752,6 +763,9 @@ func TestGPUStackEndToEnd(t *testing.T) {
 			assert.Equal(t, tt.wantCPEs, entriesNamingGPUStack(payload.CPEs))
 			require.Contains(t, payload.FingerprintMetadata, "gpustack")
 			assert.Equal(t, tt.wantMethod, payload.FingerprintMetadata["gpustack"]["detection_method"])
+			if tt.wantNoVersion {
+				assert.NotContains(t, payload.FingerprintMetadata["gpustack"], "version")
+			}
 		})
 	}
 }

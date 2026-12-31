@@ -55,6 +55,7 @@ func TestRun_Tomcat(t *testing.T) {
 		wantCPE         string
 		wantMetadata    map[string]any
 		wantMisconfigID string
+		noFollowup      bool // leave Target.DialFollowup nil
 	}{
 		{
 			name:            "Jenkins on Tomcat: the version replaces the manager's versionless entry",
@@ -94,6 +95,16 @@ func TestRun_Tomcat(t *testing.T) {
 			errorStatus:    http.StatusForbidden,
 			errorPage:      wafBlockPage,
 			missingPage:    errorPage("<h3>Apache Tomcat/9.0.98</h3>"),
+			wantTechnology: "tomcat:9.0.98",
+			wantCPE:        versionedCPE,
+		},
+		{
+			name:           "no DialFollowup: deep probes keep the connection for the closing probe",
+			noFollowup:     true,
+			rootHeader:     [2]string{"Server", "nginx"},
+			managerStatus:  http.StatusForbidden,
+			managerPage:    wafBlockPage,
+			errorPage:      errorPage("<h3>Apache Tomcat/9.0.98</h3>"),
 			wantTechnology: "tomcat:9.0.98",
 			wantCPE:        versionedCPE,
 		},
@@ -141,15 +152,15 @@ func TestRun_Tomcat(t *testing.T) {
 			}))
 			defer server.Close()
 
-			// Every redial fails, as it can under --rate-limit, so anything sent after the
-			// server closes the first connection is lost.
-			service, payload := runAgainst(t, server, plugins.Target{
-				Misconfigs: true,
-				Deep:       true,
-				DialFollowup: func(context.Context) (net.Conn, error) {
+			// The shared connection cannot be redialed (no DialFollowup, or one failing as it
+			// can under --rate-limit), so anything sent on it after the server closes it is lost.
+			target := plugins.Target{Misconfigs: true, Deep: true}
+			if !tt.noFollowup {
+				target.DialFollowup = func(context.Context) (net.Conn, error) {
 					return nil, net.ErrClosed
-				},
-			})
+				}
+			}
+			service, payload := runAgainst(t, server, target)
 
 			var technologies, cpes, findings []string
 			for _, technology := range payload.Technologies {
