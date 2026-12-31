@@ -182,6 +182,7 @@ func ScanTargets(ctx context.Context, targets []plugins.Target, config Config) (
 	}
 
 	pool := NewScanPool(config)
+	config.probeRateLimiter = pool.rateLimiter
 	if config.OnProgress != nil {
 		pool.WithProgress(config.OnProgress)
 	}

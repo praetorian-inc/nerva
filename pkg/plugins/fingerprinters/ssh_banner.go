@@ -29,6 +29,9 @@ var (
 	opensshSSHBannerRegex = regexp.MustCompile(
 		`^SSH-(2\.0|1\.99)-(?i:openssh)_([0-9]+(?:\.[0-9]+)+)(?:(?i:p)([0-9]+))?(?:[ -]|$)`,
 	)
+	erlangSSHBannerRegex = regexp.MustCompile(
+		sshBannerPrefix + `(?i:erlang)(?:/(` + sshDottedVersion + `)(?: [ -~]+)?)?$`,
+	)
 )
 
 type sshBannerProduct struct {
@@ -68,6 +71,7 @@ var sshBannerProducts = []sshBannerProduct{
 	newSSHBannerProduct(sshDottedVersion+`_(?i:openssh|sshlib) (?i:globalscape)`, "globalscape-eft", "Globalscape", "EFT", "cpe:2.3:a:globalscape:eft_server"),
 	newSSHBannerProduct(`(?i:vshell)_(?P<cpe>[0-9]+_[0-9]+_[0-9]+)(?P<rest>_[0-9]+) (?i:vshell)`, "vshell", "VanDyke Software", "VShell", "cpe:2.3:a:vandyke:vshell"),
 	newSSHBannerProduct(`(?i:netscreen)`, "juniper-screenos", "Juniper", "ScreenOS", "cpe:2.3:o:juniper:screenos"),
+	newSSHBannerProduct(`(?i:wingftpserver|weonlydo-wingftp)`, "wing-ftp", "Wing FTP Software", "Wing FTP Server", "cpe:2.3:a:wftpserver:wing_ftp_server"),
 }
 
 func FingerprintSSHProductBanner(banner string) *FingerprintResult {
@@ -80,6 +84,9 @@ func FingerprintSSHProductBanner(banner string) *FingerprintResult {
 	}
 	if m := opensshSSHBannerRegex.FindStringSubmatch(line); m != nil {
 		return opensshBannerResult(m, line)
+	}
+	if m := erlangSSHBannerRegex.FindStringSubmatch(line); m != nil {
+		return erlangBannerResult(m, line)
 	}
 	for _, p := range sshBannerProducts {
 		if m := p.re.FindStringSubmatch(line); m != nil {
@@ -116,6 +123,21 @@ func opensshBannerResult(m []string, line string) *FingerprintResult {
 		Version:    version,
 		CPEs:       []string{fmt.Sprintf("cpe:2.3:a:openbsd:openssh:%s:%s:*:*:*:*:*:*", m[2], update)},
 		Metadata:   sshBannerMetadata("OpenBSD", "OpenSSH", m[1], line),
+	}
+}
+
+func erlangBannerResult(m []string, line string) *FingerprintResult {
+	const unknownOTPReleaseCPE = `cpe:2.3:a:erlang:erlang\/otp:*:*:*:*:*:*:*:*`
+	sshApplicationVersion := m[2]
+	cpes := []string{unknownOTPReleaseCPE}
+	if sshApplicationVersion != "" {
+		cpes = append(cpes, fmt.Sprintf(`cpe:2.3:a:erlang:erlang\/ssh:%s:*:*:*:*:*:*:*`, sshApplicationVersion))
+	}
+	return &FingerprintResult{
+		Technology: "erlang-otp",
+		Version:    sshApplicationVersion,
+		CPEs:       cpes,
+		Metadata:   sshBannerMetadata("Erlang", "Erlang/OTP SSH", m[1], line),
 	}
 }
 
