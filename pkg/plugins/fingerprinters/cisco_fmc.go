@@ -22,7 +22,8 @@ import (
 )
 
 var (
-	ciscoFMCBrand         = regexp.MustCompile(`(?i)(?:Firepower|Secure Firewall) Management Center`)
+	// FMC 10.x may show only the deviceLabel, not the full product name.
+	ciscoFMCBrand         = regexp.MustCompile(`(?i)(?:Firepower|Secure Firewall) Management Center|"deviceLabel"\s*:\s*"Management Center"`)
 	ciscoFMCIcon          = []byte("/img/cisco-icon.svg")
 	ciscoFMCDottedVersion = regexp.MustCompile(`['"]version['"]\s*:\s*['"]([0-9]{1,3}(?:\.[0-9]{1,3}){2,3})['"]`)
 )

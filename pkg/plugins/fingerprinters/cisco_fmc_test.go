@@ -69,6 +69,7 @@ func TestCiscoFMCFingerprinter_Versioned(t *testing.T) {
 		{"four part version", []string{"7.4.2", "7.0.6.3"}, "7.0.6.3"},
 		{"two digit major", []string{"7.4.2", "10.0.1"}, "10.0.1"},
 		{"double quoted object", []string{ciscoFMCFixtureVersion, `"version":"7.4.2"`}, "7.4.2"},
+		{"device label only", []string{ciscoFMCFixtureBrand, "Login", "'build': '172'", `"deviceLabel": "Management Center"`}, "7.4.2"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -100,6 +101,7 @@ func TestCiscoFMCFingerprinter_OtherPages(t *testing.T) {
 	tests := map[string][]byte{
 		"article naming the product": ciscoFMCLoginPage(t, "/img/cisco-icon.svg", "/favicon.ico"),
 		"firepower device manager":   ciscoFMCLoginPage(t, ciscoFMCFixtureBrand, "Cisco Firepower Device Manager"),
+		"device manager label":       ciscoFMCLoginPage(t, ciscoFMCFixtureBrand, "Login", "'build': '172'", `"deviceLabel": "Device Manager"`),
 		"ftd login":                  []byte(`<html><title>Firepower Threat Defense</title><body>/+CSCOE+/logon.html Cisco Firepower</body></html>`),
 		"asa webvpn":                 []byte(`<html><title>SSL VPN Service</title><body><form action="/+webvpn+/index.html">Cisco ASA</form></body></html>`),
 		"generic single page app":    []byte(`<html><title>App</title><body><div id="root"></div><script src="/app.js"></script></body></html>`),
