@@ -250,7 +250,7 @@ func TestIntegration_ProxyDialer_HTTPConnect(t *testing.T) {
 	require.NotNil(t, pd)
 
 	// HTTP proxy should be configured
-	transport := pd.GetHTTPTransport(&tlsConfig)
+	transport := pd.GetHTTPTransport(plugins.ScanTLSConfig(""))
 	assert.NotNil(t, transport)
 	assert.NotNil(t, transport.Proxy)
 }

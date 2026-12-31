@@ -39,11 +39,8 @@ func init() {
 }
 
 func (p *GRPCPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Target) (*plugins.Service, error) {
-	// Build target address from target.Address (NOT target.Host which may be empty for IP-only scans)
-	targetAddr := target.Address.String()
-
 	// Primary detection: establish gRPC connection (validates HTTP/2 handshake)
-	grpcConn, err := utils.GRPCDialWithTimeout(targetAddr, timeout)
+	grpcConn, err := utils.GRPCDialWithTimeout(target, timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +84,7 @@ func (p *GRPCPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Ta
 // isGRPCServer verifies the remote is a true gRPC server (not just HTTP/2).
 // It calls a known-invalid gRPC method and checks for a gRPC status code response.
 func isGRPCServer(conn *grpc.ClientConn, timeout time.Duration) bool {
-	_, err := utils.GRPCInvokeUnary(conn, "/grpc.invalid/Probe", []byte{}, timeout, grpc.ForceCodec(utils.RawBytesCodec{}))
+	_, err := utils.GRPCInvokeUnary(conn, "/grpc.invalid/Probe", []byte{}, timeout)
 	if err == nil {
 		// Unexpected success - still gRPC
 		return true
@@ -176,7 +173,7 @@ func tryReflectionMethod(conn *grpc.ClientConn, method string, request []byte, t
 func tryHealthCheck(conn *grpc.ClientConn, timeout time.Duration) string {
 	method := "/grpc.health.v1.Health/Check"
 	// Empty HealthCheckRequest = check overall server health
-	resp, err := utils.GRPCInvokeUnary(conn, method, []byte{}, timeout, grpc.ForceCodec(utils.RawBytesCodec{}))
+	resp, err := utils.GRPCInvokeUnary(conn, method, []byte{}, timeout)
 	if err != nil {
 		return ""
 	}

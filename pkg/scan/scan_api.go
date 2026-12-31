@@ -16,6 +16,7 @@ package scan
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -25,6 +26,10 @@ import (
 
 	"github.com/praetorian-inc/nerva/pkg/plugins"
 )
+
+// ErrSCTPProxy is returned when an SCTP scan is configured with a proxy, since
+// no supported proxy can carry SCTP.
+var ErrSCTPProxy = errors.New("SCTP cannot be proxied: remove --proxy or --sctp")
 
 // ResolveTargets expands targets based on the DNSOrder strategy.
 // For socks5h:// proxy scheme, always uses proxy-side DNS resolution.
@@ -106,6 +111,10 @@ func ResolveTargets(targets []plugins.Target, config Config) []plugins.Target {
 // 3. Rarely used at scale — primary parallelism benefit is TCP fingerprinting
 // SCTPScan performs SCTP scanning on all targets.
 func SCTPScan(ctx context.Context, targets []plugins.Target, config Config) ([]plugins.Service, error) {
+	if config.Proxy != "" {
+		return nil, ErrSCTPProxy
+	}
+
 	var results []plugins.Service
 	for _, target := range targets {
 		select {
@@ -170,6 +179,10 @@ func safeScanTarget(target plugins.Target, fn func() (*plugins.Service, error)) 
 func ScanTargets(ctx context.Context, targets []plugins.Target, config Config) ([]plugins.Service, error) {
 	if err := config.normalizeDepth(); err != nil {
 		return nil, err
+	}
+
+	if config.SCTP && config.Proxy != "" {
+		return nil, ErrSCTPProxy
 	}
 
 	targets = ResolveTargets(targets, config)

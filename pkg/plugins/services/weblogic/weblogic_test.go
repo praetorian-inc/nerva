@@ -306,46 +306,6 @@ func TestT3ReadTimeout(t *testing.T) {
 }
 
 // -----------------------------------------------------------------------------
-// PURE FUNCTIONS: canSelfDialConsole
-// -----------------------------------------------------------------------------
-
-// TestCanSelfDialConsole covers every branch of canSelfDialConsole
-// deterministically: a valid, routable address permits the self-dial, an
-// unspecified address (e.g. 0.0.0.0, seen behind socks5h/proxy or unresolved
-// scans) refuses it, and a zero-value/invalid netip.AddrPort also refuses it.
-func TestCanSelfDialConsole(t *testing.T) {
-	tests := []struct {
-		name string
-		addr netip.AddrPort
-		want bool
-	}{
-		{
-			name: "valid routable address is self-dialable",
-			addr: netip.MustParseAddrPort("127.0.0.1:7002"),
-			want: true,
-		},
-		{
-			name: "unspecified address (0.0.0.0) is not self-dialable",
-			addr: netip.MustParseAddrPort("0.0.0.0:7002"),
-			want: false,
-		},
-		{
-			name: "zero-value/invalid AddrPort is not self-dialable",
-			addr: netip.AddrPort{},
-			want: false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			target := plugins.Target{Address: tt.addr}
-			got := canSelfDialConsole(target)
-			assert.Equal(t, tt.want, got)
-		})
-	}
-}
-
-// -----------------------------------------------------------------------------
 // NETWORK MOCK HELPERS
 // -----------------------------------------------------------------------------
 
@@ -443,7 +403,7 @@ func dummyT3Conn(t *testing.T) net.Conn {
 }
 
 // parseWeblogicTestServerAddr parses an httptest server URL into a
-// netip.AddrPort, as dialConsoleConn dials target.Address directly.
+// netip.AddrPort, as the console probe dials target.Address.
 func parseWeblogicTestServerAddr(t *testing.T, serverURL string) netip.AddrPort {
 	t.Helper()
 	hostPort := strings.TrimPrefix(strings.TrimPrefix(serverURL, "https://"), "http://")

@@ -112,25 +112,12 @@ func dialSOCKS5UDP(ctx context.Context, dialer *net.Dialer, proxyAddr, user, pas
 		return nil, fmt.Errorf("invalid target port %q: %w", targetPortStr, err)
 	}
 
-	// Resolve targetHost once now rather than in RemoteAddr(): targetHost
-	// can be a domain name (socks5h:// defers resolution to the proxy, see
-	// ResolveTargets), and at least one caller (the tftp plugin) uses
-	// RemoteAddr() as an actual destination for a follow-up packet, so
-	// RemoteAddr() must not silently return a nil IP for that case.
-	targetIP := net.ParseIP(targetHost)
-	if targetIP == nil {
-		if ips, lookupErr := net.LookupIP(targetHost); lookupErr == nil && len(ips) > 0 {
-			targetIP = ips[0]
-		}
-	}
-
 	ok = true
 	return &socks5UDPConn{
 		ctrl:       ctrl,
 		udp:        udpConn,
 		targetHost: targetHost,
 		targetPort: uint16(targetPort),
-		targetIP:   targetIP,
 	}, nil
 }
 
@@ -363,7 +350,6 @@ type socks5UDPConn struct {
 	udp        *net.UDPConn
 	targetHost string
 	targetPort uint16
-	targetIP   net.IP // resolved once in dialSOCKS5UDP; may be nil if targetHost couldn't be resolved
 
 	closeOnce sync.Once
 	closeErr  error
@@ -411,8 +397,10 @@ func (c *socks5UDPConn) Close() error {
 
 func (c *socks5UDPConn) LocalAddr() net.Addr { return c.udp.LocalAddr() }
 
+// RemoteAddr returns the target's address. The IP is nil when the target is a
+// hostname, which only the proxy resolves.
 func (c *socks5UDPConn) RemoteAddr() net.Addr {
-	return &net.UDPAddr{IP: c.targetIP, Port: int(c.targetPort)}
+	return &net.UDPAddr{IP: net.ParseIP(c.targetHost), Port: int(c.targetPort)}
 }
 
 func (c *socks5UDPConn) SetDeadline(t time.Time) error      { return c.udp.SetDeadline(t) }

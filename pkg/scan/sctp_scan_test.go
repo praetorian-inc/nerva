@@ -1,11 +1,13 @@
 package scan
 
 import (
+	"context"
 	"net/netip"
 	"testing"
 	"time"
 
 	"github.com/praetorian-inc/nerva/pkg/plugins"
+	"github.com/stretchr/testify/assert"
 )
 
 func TestSCTPScanTarget(t *testing.T) {
@@ -13,7 +15,7 @@ func TestSCTPScanTarget(t *testing.T) {
 		name    string
 		config  Config
 		target  plugins.Target
-		wantErr bool
+		wantErr error
 	}{
 		{
 			name: "fast mode returns nil for non-priority port",
@@ -25,24 +27,25 @@ func TestSCTPScanTarget(t *testing.T) {
 			target: plugins.Target{
 				Address: netip.MustParseAddrPort("127.0.0.1:12345"),
 			},
-			wantErr: false,
+		},
+		{
+			name:    "proxy is rejected",
+			config:  Config{SCTP: true, FastMode: true, Proxy: "socks5://127.0.0.1:1080"},
+			target:  plugins.Target{Address: netip.MustParseAddrPort("127.0.0.1:12345")},
+			wantErr: ErrSCTPProxy,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result, err := tt.config.SCTPScanTarget(tt.target)
+			_, err := tt.config.SCTPScanTarget(tt.target)
+			assert.ErrorIs(t, err, tt.wantErr, "SCTPScanTarget")
 
-			if tt.wantErr {
-				if err == nil {
-					t.Error("SCTPScanTarget expected error, got nil")
-				}
-			} else {
-				if err != nil {
-					t.Errorf("SCTPScanTarget unexpected error: %v", err)
-				}
-			}
-			_ = result
+			_, err = ScanTargets(context.Background(), []plugins.Target{tt.target}, tt.config)
+			assert.ErrorIs(t, err, tt.wantErr, "ScanTargets")
+
+			_, err = SCTPScan(context.Background(), []plugins.Target{tt.target}, tt.config)
+			assert.ErrorIs(t, err, tt.wantErr, "SCTPScan")
 		})
 	}
 }

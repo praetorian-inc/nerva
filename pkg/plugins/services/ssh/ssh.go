@@ -431,7 +431,7 @@ func (p *SSHPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Tar
 		"3des-cbc",
 	)
 
-	authConn, err := net.DialTimeout("tcp", target.Address.String(), timeout)
+	authConn, err := target.FollowupTCP(target.Address.String(), timeout)
 	if err == nil {
 		_ = authConn.SetDeadline(time.Now().Add(timeout))
 		authC, authChans, authReqs, handshakeErr := ssh.NewClientConn(authConn, target.Address.String(), &conf)

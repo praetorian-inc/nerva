@@ -15,9 +15,60 @@
 package pluginutils
 
 import (
+	"errors"
+	"net"
+	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/praetorian-inc/nerva/pkg/plugins"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 )
+
+// gRPC's own dialer would bypass the scan's proxy, on a redial too. Nothing but
+// DialTCP can reach the target's address.
+func TestGRPCDialWithTimeout_DialsThroughTarget(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	server := grpc.NewServer()
+	t.Cleanup(func() {
+		server.Stop()
+		_ = listener.Close()
+	})
+	go func() {
+		// Dropping the first connection before the HTTP/2 preface forces a redial.
+		first, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		_ = first.Close()
+		_ = server.Serve(listener)
+	}()
+
+	var dials atomic.Int64
+	target := plugins.Target{
+		Address: netip.MustParseAddrPort("192.0.2.1:1"),
+		DialTCP: func(_ string, timeout time.Duration) (net.Conn, error) {
+			dials.Add(1)
+			return net.DialTimeout("tcp", listener.Addr().String(), timeout)
+		},
+	}
+
+	// gRPC's first backoff is about a second.
+	conn, err := GRPCDialWithTimeout(target, 5*time.Second)
+	require.NoError(t, err)
+	defer conn.Close()
+	assert.Equal(t, int64(2), dials.Load())
+
+	refused := errors.New("refused")
+	target.DialTCP = func(string, time.Duration) (net.Conn, error) { return nil, refused }
+	_, err = GRPCDialWithTimeout(target, time.Second)
+	assert.ErrorIs(t, err, refused)
+}
 
 func TestRawBytesCodec_Marshal(t *testing.T) {
 	codec := RawBytesCodec{}

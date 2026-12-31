@@ -16,7 +16,9 @@ package plugins
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -1102,12 +1104,35 @@ type Target struct {
 }
 
 // FollowupTCP opens a fresh TCP connection through DialTCP when the scan
-// engine provided one (proxy-aware); otherwise net.DialTimeout for unit tests.
+// engine provided one (proxy-aware); otherwise net.DialTimeout.
+// Only the engine can dial an unspecified address, the placeholder for a
+// hostname the proxy resolves: the OS would connect to the scanner itself.
 func (t Target) FollowupTCP(addr string, timeout time.Duration) (net.Conn, error) {
 	if t.DialTCP != nil {
 		return t.DialTCP(addr, timeout)
 	}
+	if ap, err := netip.ParseAddrPort(addr); err == nil && ap.Addr().IsUnspecified() {
+		return nil, fmt.Errorf("refusing to dial unspecified address %s", addr)
+	}
 	return net.DialTimeout("tcp", addr, timeout)
+}
+
+// FollowupService opens a fresh connection to the scanned service, for plugins
+// that run over both plaintext and TLS. The TLS handshake sends the target's
+// hostname, so it reaches the same virtual host as the scan's own connection.
+func (t Target) FollowupService(timeout time.Duration, useTLS bool) (net.Conn, error) {
+	conn, err := t.FollowupTCP(t.Address.String(), timeout)
+	if err != nil || !useTLS {
+		return conn, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	tlsConn := tls.Client(conn, ScanTLSConfig(t.Host))
+	if err := tlsConn.HandshakeContext(ctx); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return tlsConn, nil
 }
 
 func (t Target) FollowupUDP(addr string, timeout time.Duration) (net.Conn, error) {

@@ -350,22 +350,6 @@ func TestEmptyUserAuthPasswordIsPhase2(t *testing.T) {
 	assert.True(t, bytes.Contains(pkt, []byte("AUTH_PASSWORD")))
 }
 
-func TestCanSelfDialOracle(t *testing.T) {
-	assert.False(t, canSelfDialOracle(plugins.Target{}))
-	unspec, err := netip.ParseAddrPort("0.0.0.0:1521")
-	if err != nil {
-		t.Fatal(err)
-	}
-	assert.False(t, canSelfDialOracle(plugins.Target{Address: unspec}))
-	ok, err := netip.ParseAddrPort("127.0.0.1:1521")
-	if err != nil {
-		t.Fatal(err)
-	}
-	assert.True(t, canSelfDialOracle(plugins.Target{Address: ok}))
-	assert.Nil(t, oracleDialTCP(plugins.Target{Address: unspec}))
-	assert.NotNil(t, oracleDialTCP(plugins.Target{Address: ok}))
-}
-
 func TestRecvTNSReadsSplitFrame(t *testing.T) {
 	pkt := authSessionIDDataPacket()
 	if len(pkt) < 10 {

@@ -41,15 +41,14 @@ This establishes reusable patterns for future gRPC service fingerprinting.
 
 Detection Strategy:
   PHASE 1 - DETECTION (determines if the service is Milvus):
-    PRIMARY PATH: Try GetVersion RPC call directly
+    PRIMARY PATH: HTTP REST API (v2.3.x+)
+      - GET http://host:19530/v1/vector/collections
+      - If response indicates Milvus API → Milvus detected
+
+    SECONDARY PATH: Try GetVersion RPC call directly on same port
       - Call milvus.proto.milvus.MilvusService/GetVersion
       - This works without gRPC reflection
       - If response contains valid version → Milvus detected
-
-    SECONDARY PATH: HTTP REST API (v2.3.x+) on same port
-      - GET http://host:19530/v2/vector/collections (Milvus v2 API)
-      - Or GET http://host:19530/api/v1/health (health check endpoint)
-      - If response indicates Milvus API → Milvus detected
 
   PHASE 2 - ENRICHMENT:
     After Milvus is detected, version is already extracted from GetVersion
@@ -107,14 +106,14 @@ func init() {
 // The response is parsed to extract the version string.
 //
 // Parameters:
-//   - target: Network address (e.g., "localhost:19530")
+//   - target: Target information
 //   - timeout: RPC timeout duration
 //
 // Returns:
 //   - string: Version string if successful, empty string otherwise
-//   - bool: true if Milvus detected (even if version extraction fails)
-//   - error: Error details if detection failed
-func tryGetVersionViaGRPC(target string, timeout time.Duration) (string, bool, error) {
+//   - bool: true if the reply contains a version; a catch-all gRPC server can answer OK without one
+//   - error: Error details if the connection or RPC failed
+func tryGetVersionViaGRPC(target plugins.Target, timeout time.Duration) (string, bool, error) {
 	// Establish gRPC connection
 	conn, err := utils.GRPCDialWithTimeout(target, timeout)
 	if err != nil {
@@ -134,13 +133,12 @@ func tryGetVersionViaGRPC(target string, timeout time.Duration) (string, bool, e
 		return "", false, err
 	}
 
-	// Response received - this is likely Milvus
 	// Parse version from response
 	// The response is a protobuf message with a "version" string field
 	// For simplicity, we'll use string search rather than full protobuf parsing
 	version := parseVersionFromProtobuf(response)
 
-	return version, true, nil
+	return version, version != "", nil
 }
 
 // parseVersionFromProtobuf extracts version string from a protobuf message.
@@ -177,7 +175,7 @@ func parseVersionFromProtobuf(data []byte) string {
 // tryGetVersionViaHTTPREST attempts to detect Milvus using HTTP REST API on same port.
 //
 // Milvus v2.3.x+ supports HTTP REST API on the same port as gRPC (19530).
-// This is a secondary detection method when gRPC fails or is unavailable.
+// This is the primary detection method; gRPC is tried when it does not detect Milvus.
 //
 // IMPORTANT: This function reuses the provided connection via custom HTTP transport
 // to avoid creating new connections, following the same pattern as MilvusMetricsPlugin.
@@ -192,10 +190,9 @@ func parseVersionFromProtobuf(data []byte) string {
 //   - bool: true if Milvus detected via HTTP REST API
 //   - error: Error details if detection failed
 func tryGetVersionViaHTTPREST(conn net.Conn, target plugins.Target, timeout time.Duration) (string, bool, error) {
-	// Build URL using remote address from connection (gives "IP:port")
 	// Use the most reliable Milvus API endpoint: /v1/vector/collections
 	// This endpoint is widely supported and returns a clear Milvus-specific response
-	url := fmt.Sprintf("http://%s/v1/vector/collections", conn.RemoteAddr().String())
+	url := utils.ProbeBaseURL("http", conn, target) + "/v1/vector/collections"
 
 	// Create HTTP request
 	req, err := http.NewRequest("GET", url, nil)
@@ -308,9 +305,9 @@ func extractVersionFromHTTPResponse(body string, headers http.Header) string {
 // DetectMilvus performs Milvus fingerprinting using gRPC and HTTP REST API.
 //
 // Detection Strategy:
-//  1. PRIMARY: Try gRPC GetVersion RPC on target port (19530)
-//  2. SECONDARY: Try HTTP REST API on same port (Milvus v2.3.x+ feature)
+//  1. PRIMARY: Try HTTP REST API on target port (Milvus v2.3.x+ feature)
 //     Uses provided connection to avoid creating new connections
+//  2. SECONDARY: Try gRPC GetVersion RPC on same port (19530)
 //
 // Parameters:
 //   - conn: Network connection (reused for HTTP REST API detection)
@@ -324,9 +321,6 @@ func extractVersionFromHTTPResponse(body string, headers http.Header) string {
 func DetectMilvus(conn net.Conn, timeout time.Duration, target plugins.Target) (milvusMetadata, bool, error) {
 	metadata := milvusMetadata{}
 
-	// Dial the scanned address, not target.Host: the name may resolve elsewhere.
-	targetAddr := target.Address.String()
-
 	// PHASE 1: Try HTTP REST API first (Milvus v2.3.x+ feature)
 	// This is now the primary detection method as it reuses the provided connection
 	version, detected, _ := tryGetVersionViaHTTPREST(conn, target, timeout)
@@ -337,7 +331,7 @@ func DetectMilvus(conn net.Conn, timeout time.Duration, target plugins.Target) (
 
 	// PHASE 2: Try gRPC GetVersion on target port (fallback detection)
 	var err error
-	version, detected, err = tryGetVersionViaGRPC(targetAddr, timeout)
+	version, detected, err = tryGetVersionViaGRPC(target, timeout)
 	if detected {
 		metadata.Version = version
 		return metadata, true, nil

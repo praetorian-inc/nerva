@@ -15,7 +15,6 @@
 package amqp
 
 import (
-	"crypto/tls"
 	"encoding/binary"
 	"fmt"
 	"net"
@@ -323,14 +322,7 @@ func amqpAnonymousAccessFinding(product string) plugins.SecurityFinding {
 // handshake, and checks for guest/guest default credentials. It is used as a
 // fallback when the anonymous access check on the original connection fails.
 func probeDefaultCredentials(target plugins.Target, timeout time.Duration, useTLS bool) bool {
-	var conn net.Conn
-	var err error
-
-	if useTLS {
-		conn, err = tls.DialWithDialer(&net.Dialer{Timeout: timeout}, "tcp", target.Address.String(), &tls.Config{InsecureSkipVerify: true}) // #nosec G402 -- scanner probing untrusted targets; cert validation would prevent detection
-	} else {
-		conn, err = net.DialTimeout("tcp", target.Address.String(), timeout)
-	}
+	conn, err := target.FollowupService(timeout, useTLS)
 	if err != nil {
 		return false
 	}

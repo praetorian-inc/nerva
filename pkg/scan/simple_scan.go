@@ -35,10 +35,17 @@ var dialer = &net.Dialer{
 	Timeout: 2 * time.Second,
 }
 
+// proxyDialerKey holds every Config field that NewProxyDialer reads.
+type proxyDialerKey struct {
+	proxy, proxyAuth, dnsOrder string
+	timeout                    time.Duration
+	verbose                    bool
+}
+
 // Package-level proxy dialer cache for performance
 var (
 	proxyDialerCache    *ProxyDialer
-	proxyDialerCacheKey string
+	proxyDialerCacheKey proxyDialerKey
 	proxyDialerMutex    sync.RWMutex
 )
 
@@ -46,7 +53,6 @@ var sortedTCPPlugins = make([]plugins.Plugin, 0)
 var sortedTCPTLSPlugins = make([]plugins.Plugin, 0)
 var sortedUDPPlugins = make([]plugins.Plugin, 0)
 var sortedSCTPPlugins = make([]plugins.Plugin, 0)
-var tlsConfig = tls.Config{} //nolint:gosec
 
 // prefixConn wraps a net.Conn to replay previously-read bytes (a banner)
 // before subsequent reads, enabling connection reuse after ReadBanner.
@@ -97,10 +103,6 @@ func (c *Config) wrapTLSProbe(conn net.Conn, target plugins.Target) net.Conn {
 
 func init() {
 	setupPlugins()
-	tlsConfig.InsecureSkipVerify = true //nolint:gosec
-	tlsConfig.CipherSuites = plugins.AllCipherSuiteIDs()
-	tlsConfig.MinVersion = tls.VersionTLS10
-	tlsConfig.Renegotiation = tls.RenegotiateFreelyAsClient
 }
 
 func setupPlugins() {
@@ -175,7 +177,12 @@ func (c *Config) UDPScanTarget(target plugins.Target) (*plugins.Service, error) 
 // SCTPScanTarget performs SCTP scanning of the target.
 // On Linux: Full SCTP features via kernel module.
 // On other platforms: Returns error (SCTP not supported).
+// With a proxy configured: Returns ErrSCTPProxy.
 func (c *Config) SCTPScanTarget(target plugins.Target) (*plugins.Service, error) {
+	if c.Proxy != "" {
+		return nil, ErrSCTPProxy
+	}
+
 	if err := c.normalizeDepth(); err != nil {
 		return nil, err
 	}
@@ -437,8 +444,10 @@ func simplePluginRunner(
 	target.Misconfigs = config.Misconfigs
 	target.Deep = config.Deep
 	scanTarget := target
-	target.DialTCP = func(_ string, _ time.Duration) (net.Conn, error) {
-		return config.DialTCP(scanTarget)
+	target.DialTCP = func(_ string, timeout time.Duration) (net.Conn, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		return config.dialTCP(ctx, scanTarget)
 	}
 	target.DialUDP = func(_ string, _ time.Duration) (net.Conn, error) {
 		return config.DialUDP(scanTarget)
@@ -495,8 +504,13 @@ func (c *Config) getProxyDialer() (*ProxyDialer, error) {
 		return nil, nil
 	}
 
-	// Create cache key from proxy URL and auth
-	cacheKey := c.Proxy + "|" + c.ProxyAuth
+	cacheKey := proxyDialerKey{
+		proxy:     c.Proxy,
+		proxyAuth: c.ProxyAuth,
+		dnsOrder:  c.DNSOrder,
+		timeout:   c.DefaultTimeout,
+		verbose:   c.Verbose,
+	}
 
 	// Fast path: check if cached dialer matches current config
 	proxyDialerMutex.RLock()
@@ -531,12 +545,7 @@ func (c *Config) DialTLS(target plugins.Target) (net.Conn, error) {
 }
 
 func (c *Config) dialTLS(ctx context.Context, target plugins.Target) (net.Conn, error) {
-	config := &tlsConfig
-	if target.Host != "" {
-		cfg := config.Clone()
-		cfg.ServerName = target.Host
-		config = cfg
-	}
+	config := plugins.ScanTLSConfig(target.Host)
 
 	raw, err := c.dialTCP(ctx, target)
 	if err != nil {
@@ -591,7 +600,12 @@ func (c *Config) handshakeTLS(ctx context.Context, raw net.Conn, target plugins.
 }
 
 func resolveLocalFallback(ctx context.Context, host string, port uint16, network string, d *net.Dialer) (net.Conn, error) {
-	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	lookupCtx, cancel := ctx, func() {}
+	if d.Timeout > 0 { // zero means no limit, as in net.Dialer
+		lookupCtx, cancel = context.WithTimeout(ctx, d.Timeout)
+	}
+	addrs, err := net.DefaultResolver.LookupIPAddr(lookupCtx, host)
+	cancel()
 	if err != nil {
 		return nil, fmt.Errorf("fallback dns resolution failed for %s: %w", host, err)
 	}
