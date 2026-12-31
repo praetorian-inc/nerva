@@ -285,7 +285,7 @@ func (e *exchange) negotiate() error {
 			if msg.header.FragmentOffset == 0 {
 				body = nil
 			}
-			if int(msg.header.FragmentOffset) != len(body) || msg.header.Length > maxDatagramSize {
+			if int(msg.header.FragmentOffset) != len(body) || len(body)+len(msg.body) > maxDatagramSize {
 				continue
 			}
 			body = append(body, msg.body...)

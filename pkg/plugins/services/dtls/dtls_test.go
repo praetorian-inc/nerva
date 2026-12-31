@@ -922,9 +922,11 @@ func TestExchange_HostileFragments(t *testing.T) {
 		return append([]message{fragment(kind, len(body), 0, body)}, slices.Repeat([]message{empty}, 50_000)...)
 	}
 	rejected := serverHello(t, protocol.Version(0x0303))
-	var endless []message
-	for i := range 100 {
-		endless = append(endless, fragment(handshake.TypeServerHello, 1<<24-1, i*50_000, make([]byte, 50_000)))
+	endless := func(length int) (fragments []message) {
+		for i := range 100 {
+			fragments = append(fragments, fragment(handshake.TypeServerHello, length, i*50_000, make([]byte, 50_000)))
+		}
+		return fragments
 	}
 	keyExchange := func(e *exchange) error {
 		e.selected.cipherSuite = ciphersuite.TLS_ECDHE_PSK_WITH_AES_128_CBC_SHA256
@@ -937,7 +939,8 @@ func TestExchange_HostileFragments(t *testing.T) {
 		read    func(*exchange) error
 	}{
 		{"empty after a rejected ServerHello", thenEmpty(handshake.TypeServerHello, encode(t, 0, rejected)[handshake.HeaderLength:]), (*exchange).negotiate},
-		{"endless ServerHello", endless, (*exchange).negotiate},
+		{"endless ServerHello", endless(1<<24 - 1), (*exchange).negotiate},
+		{"ServerHello beyond its length", endless(100), (*exchange).negotiate},
 		// The message ends behind an identity hint, which every decoding copies.
 		{"empty after a partial ServerKeyExchange", thenEmpty(handshake.TypeServerKeyExchange, append([]byte{0, 98}, make([]byte, 98)...)), keyExchange},
 	}
