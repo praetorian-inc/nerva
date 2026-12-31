@@ -526,6 +526,25 @@ func dropNodeJSWildcardCPE(cpes []string) []string {
 	return filtered
 }
 
+// mergeMONAILabelEntries keeps the versioned MONAI Label entry when there is one,
+// and a single unversioned entry otherwise. The /info/ and /openapi.json probes
+// each report a technology and a CPE without seeing the other's result, and only
+// the first can know the version.
+func mergeMONAILabelEntries(entries []string, versionedPrefix, unversioned string) []string {
+	dropUnversioned := slices.ContainsFunc(entries, func(entry string) bool {
+		return strings.HasPrefix(entry, versionedPrefix) && entry != unversioned
+	})
+
+	return slices.DeleteFunc(entries, func(entry string) bool {
+		if entry != unversioned {
+			return false
+		}
+		drop := dropUnversioned
+		dropUnversioned = true
+		return drop
+	})
+}
+
 // mergeMagentoCPEs keeps only the most specific Magento CPE on a service. The root
 // page, /magento_version and /setup/ each report one without seeing the others: only
 // /magento_version knows the edition and only /setup/ knows the exact release. Left
@@ -860,6 +879,8 @@ func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *ht
 	}
 
 	cpes = dropNodeJSWildcardCPE(cpes)
+	cpes = mergeMONAILabelEntries(cpes, fingerprinters.MONAILabelCPEPrefix, fingerprinters.MONAILabelWildcardCPE)
+	technologies = mergeMONAILabelEntries(technologies, fingerprinters.MONAILabelTechnology+":", fingerprinters.MONAILabelTechnology)
 	cpes = mergeMagentoCPEs(cpes)
 
 	return technologies, cpes, fingerprintMetadata, fingerprintedTechs, fpFindings, title, data, nil
