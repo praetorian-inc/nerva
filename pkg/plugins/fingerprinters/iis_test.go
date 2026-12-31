@@ -742,7 +742,7 @@ func TestIISFingerprinter_CheckMisconfigs(t *testing.T) {
 				`<img src="http://www.example.test/logo.png?v=2">`), "/logo.png": file(vulnerable),
 		}, "/logo.png", true},
 		{"second linked file", map[string]http.HandlerFunc{
-			"/": page(`<script src="/bundle.js"></script><link rel="stylesheet" href="site.css">`), "/bundle.js": page("generated"), "/site.css": file(vulnerable),
+			"/": page(`<script src="/bundle.js"></script><script src="/bundle.js?v=2"></script><link rel="stylesheet" href="site.css">`), "/bundle.js": page("generated"), "/site.css": file(vulnerable),
 		}, "/site.css", true},
 		{"linked from the login page", map[string]http.HandlerFunc{
 			"/": redirect("/app/login.aspx?ReturnUrl=%2f"), "/app/login.aspx": page(`<img src="logo.png">`), "/app/logo.png": file(vulnerable),

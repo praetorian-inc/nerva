@@ -69,6 +69,7 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -377,7 +378,7 @@ func iisStaticLinks(resp *http.Response, body []byte) []string {
 			if attr.Key != "src" && (token.Data != "link" || attr.Key != "href") {
 				continue
 			}
-			if file := iisSameSitePath(resp, attr.Val); iisStaticExtensions[strings.ToLower(path.Ext(file))] {
+			if file := iisSameSitePath(resp, attr.Val); iisStaticExtensions[strings.ToLower(path.Ext(file))] && !slices.Contains(files, file) {
 				files = append(files, file)
 			}
 		}
