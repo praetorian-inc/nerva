@@ -573,6 +573,11 @@ func TestRun_DTLS12Flight(t *testing.T) {
 	rsaFragment := func(from, to int) []byte {
 		return fragmentRecord(t, handshake.TypeServerHello, 1, len(rsaBody), from, rsaBody[from:to])
 	}
+	// Far larger than any real ServerHello, because of an extension of an unknown type.
+	largeBody := slices.Concat(rsaBody, []byte{0x40, 4, 0xff, 0xee, 0x40, 0}, make([]byte, 1<<14))
+	largeFragment := func(from, to int) []byte {
+		return fragmentRecord(t, handshake.TypeServerHello, 1, len(largeBody), from, largeBody[from:to])
+	}
 	done := handshakeRecord(t, doneMessage)
 	fatal := alertRecord(t, alert.Fatal, alert.HandshakeFailure)
 	const unrecognizedName = alert.Description(112) // pion does not name it.
@@ -607,6 +612,7 @@ func TestRun_DTLS12Flight(t *testing.T) {
 		{"fatal alert behind the ServerHello", ecdhe, [][]byte{slices.Concat(hello, fatal)}, none, testTimeout},
 		{"warning before the ServerHello", rsa, [][]byte{slices.Concat(warning, rsaHello), done}, none, testTimeout},
 		{"ServerHello in fragments", rsa, [][]byte{rsaFragment(0, 20), rsaFragment(20, 30), rsaFragment(30, len(rsaBody)), done}, none, testTimeout},
+		{"large ServerHello in fragments", rsa, [][]byte{largeFragment(0, 9000), largeFragment(9000, len(largeBody)), done}, none, testTimeout},
 		{
 			"ServerHello fragments sent again after a loss", rsa,
 			[][]byte{rsaFragment(0, 30), rsaFragment(0, 20), rsaFragment(20, len(rsaBody)), done}, none, testTimeout,
