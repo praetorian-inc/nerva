@@ -732,6 +732,20 @@ func processFingerprintResult(result *fingerprinters.FingerprintResult) (string,
 	return tech, result.CPEs, result.Metadata, result.Severity
 }
 
+// runFollowup lets fp complete result when it implements FollowupHTTPFingerprinter.
+// It returns false when result is still an unconfirmed candidate, which must not be
+// reported.
+func runFollowup(fp fingerprinters.HTTPFingerprinter, followup *http.Client, baseURL, host string, result *fingerprinters.FingerprintResult) bool {
+	ff, ok := fp.(fingerprinters.FollowupHTTPFingerprinter)
+	if !ok {
+		return true
+	}
+	if followup != nil {
+		ff.Followup(followup, baseURL, host, result)
+	}
+	return result.Technology != ""
+}
+
 func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *http.Client, baseURL string, host string, misconfigs bool, followup *http.Client) ([]string, []string, map[string]map[string]any, []fingerprintedTech, []plugins.SecurityFinding, string, []byte, error) {
 	var technologies, cpes []string
 	var fingerprintedTechs []fingerprintedTech
@@ -759,8 +773,8 @@ func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *ht
 	}
 
 	record := func(fp fingerprinters.HTTPFingerprinter, result *fingerprinters.FingerprintResult) {
-		if ff, ok := fp.(fingerprinters.FollowupHTTPFingerprinter); ok && followup != nil {
-			ff.Followup(followup, baseURL, host, result)
+		if !runFollowup(fp, followup, baseURL, host, result) {
+			return
 		}
 		tech, resultCPEs, metadata, severity := processFingerprintResult(result)
 		if result.Technology != "" { // Guard against empty technology

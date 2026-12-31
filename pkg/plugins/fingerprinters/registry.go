@@ -88,11 +88,14 @@ type DeepHTTPFingerprinter interface {
 	DeepProbe(client *http.Client, baseURL, host string) []plugins.SecurityFinding
 }
 
-// FollowupHTTPFingerprinter extends HTTPFingerprinter with one more exchange on a
-// separate connection (e.g., a WebSocket upgrade or a version file). Followup is
-// called by the HTTP service layer during standard detection, only after
-// Fingerprint has returned a result, for fingerprinters that use the root page and
-// for those that use a probe endpoint alike.
+// FollowupHTTPFingerprinter extends HTTPFingerprinter with one more exchange that
+// cannot run on the shared probe connection (e.g., a WebSocket upgrade) or cannot
+// wait for the active probes. Followup is called by the HTTP service layer during
+// standard detection, only after Fingerprint has returned a result, whether that
+// result came from the root page or from a ProbeEndpoint.
+//
+// A result with an empty Technology is a candidate: the HTTP service layer
+// discards it unless Followup completes it by setting Technology.
 type FollowupHTTPFingerprinter interface {
 	HTTPFingerprinter
 
@@ -129,6 +132,7 @@ func GetFingerprinters() []HTTPFingerprinter {
 // RunFingerprinters executes all matching passive fingerprinters and returns results.
 // Active fingerprinters with a dedicated probe endpoint (not "/" or "") are skipped
 // here and run separately in the active phase against their specific endpoint response.
+// It does not call Followup, so it leaves out candidates (see FollowupHTTPFingerprinter).
 func RunFingerprinters(resp *http.Response, body []byte) []*FingerprintResult {
 	var results []*FingerprintResult
 	for _, fp := range httpFingerprinters {
@@ -139,6 +143,9 @@ func RunFingerprinters(resp *http.Response, body []byte) []*FingerprintResult {
 		}
 		if fp.Match(resp) {
 			if result, err := fp.Fingerprint(resp, body); err == nil && result != nil {
+				if _, ok := fp.(FollowupHTTPFingerprinter); ok && result.Technology == "" {
+					continue
+				}
 				results = append(results, result)
 			}
 		}
