@@ -272,11 +272,11 @@ nerva -l huge-target-list.txt -W 50 -v
 
 **170+ service detection plugins** across TCP, UDP, and SCTP:
 
-### HTTP Fingerprint Modules (74)
+### HTTP Fingerprint Modules (76)
 
 Technology detection for web services, organized by category:
 
-#### Firewalls & Network Security (17)
+#### Firewalls & Network Security (18)
 
 | Module | Description |
 |--------|-------------|
@@ -296,6 +296,7 @@ Technology detection for web services, organized by category:
 | Cisco Expressway | Cisco collaboration gateway |
 | BigIP | F5 BIG-IP load balancer |
 | BigIP APM | F5 BIG-IP Access Policy Manager portals |
+| LoadMaster | Progress (formerly Kemp) load balancer |
 | WinRM | Windows Remote Management |
 
 #### AI/LLM & Machine Learning (7)
