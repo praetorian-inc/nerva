@@ -27,14 +27,6 @@ import (
 	"time"
 )
 
-// CheckTLS inspects the TLS connection state and returns security findings for
-// weak versions, expired certificates, self-signed certificates, and weak keys.
-// When conn is a TCP *tls.Conn it also probes whether the peer accepts
-// anonymous, NULL, EXPORT, RC4, or 3DES cipher suites via a raw ClientHello
-// (Go's stdlib client will not offer those suites).
-// Returns nil if conn is not a *tls.Conn or no issues are found.
-// Peers that reject the stdlib handshake (weak-only ADH/NULL/EXPORT listeners)
-// never produce a *tls.Conn; the scan path calls ProbeWeakCiphers instead.
 func CheckTLS(conn net.Conn) []SecurityFinding {
 	tlsConn, ok := unwrapConn(conn).(*tls.Conn)
 	if !ok {
@@ -73,6 +65,7 @@ func CheckTLS(conn net.Conn) []SecurityFinding {
 
 	findings = append(findings, probeWeakCiphers(conn)...)
 	findings = mergeFindingsByID(findings, probeOfferedVersions(conn))
+	findings = mergeFindingsByID(findings, keyExchangeFindings(&state, 0, resolveRawDial(conn), resolveProbeSNI(conn)))
 
 	if len(findings) == 0 {
 		return nil

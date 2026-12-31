@@ -15,9 +15,12 @@
 package clickhouse
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -460,4 +463,58 @@ func TestPluginMetadata(t *testing.T) {
 	assert.Equal(t, "clickhouse", tlsPlugin.Name())
 	assert.Equal(t, plugins.TCPTLS, tlsPlugin.Type())
 	assert.Equal(t, 201, tlsPlugin.Priority())
+}
+
+func serveClickHouseHello(t *testing.T, ln net.Listener) {
+	t.Helper()
+	t.Cleanup(func() { _ = ln.Close() })
+	hello := buildMockServerHello("ClickHouse", 24, 1, 54401, 5, "UTC", "test-server")
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+				buf := make([]byte, 4096)
+				if _, err := c.Read(buf); err != nil {
+					return
+				}
+				_, _ = c.Write(hello)
+				_, _ = io.Copy(io.Discard, c)
+			}(c)
+		}
+	}()
+}
+
+func TestClickHouseTLS_KeyExchangeFindings(t *testing.T) {
+	certSource := httptest.NewTLSServer(nil)
+	t.Cleanup(certSource.Close)
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates: certSource.TLS.Certificates,
+		MaxVersion:   tls.VersionTLS12,
+	})
+	require.NoError(t, err)
+	serveClickHouseHello(t, ln)
+	addr := ln.Addr().(*net.TCPAddr)
+
+	run := func(misconfigs bool) []string {
+		conn, err := tls.Dial("tcp", addr.String(), &tls.Config{InsecureSkipVerify: true}) //nolint:gosec
+		require.NoError(t, err)
+		defer conn.Close()
+		target := plugins.Target{Host: "127.0.0.1", Address: addr.AddrPort(), Misconfigs: misconfigs}
+		svc, err := (&ClickHouseTLSPlugin{}).Run(conn, 2*time.Second, target)
+		require.NoError(t, err)
+		require.NotNil(t, svc)
+		var ids []string
+		for _, f := range svc.SecurityFindings {
+			ids = append(ids, f.ID)
+		}
+		return ids
+	}
+
+	assert.Subset(t, run(true), []string{plugins.FindingTLSNoTLS13, plugins.FindingTLSNoPQC})
+	assert.Empty(t, run(false))
 }

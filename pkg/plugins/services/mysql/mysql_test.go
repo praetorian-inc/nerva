@@ -19,11 +19,13 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/ory/dockertest/v3"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/praetorian-inc/nerva/pkg/plugins"
 	"github.com/praetorian-inc/nerva/pkg/test"
@@ -910,4 +912,28 @@ func TestMySQLNoFindingsWithoutMisconfigFlag(t *testing.T) {
 
 	assert.False(t, service.AnonymousAccess, "expected AnonymousAccess to be false")
 	assert.Empty(t, service.SecurityFindings, "expected no security findings")
+}
+
+// TestCheckInitialHandshakePacketShortGreeting covers a greeting that passes the
+// length checks but ends before the filler byte that follows the version string.
+func TestCheckInitialHandshakePacketShortGreeting(t *testing.T) {
+	payload := append([]byte{0x0a}, []byte(strings.Repeat("8", 29))...)
+	payload = append(payload, 0x00)
+	packet := append([]byte{byte(len(payload)), 0x00, 0x00, 0x00}, payload...)
+	require.Len(t, packet, 35)
+
+	var err error
+	require.NotPanics(t, func() {
+		_, err = CheckInitialHandshakePacket(packet)
+	})
+	assert.Error(t, err)
+}
+
+func TestCheckInitialHandshakePacketValidGreeting(t *testing.T) {
+	packet := buildTestHandshake("8.0.28", "caching_sha2_password",
+		uint32(clientProtocol41|clientSecureConnection|clientPluginAuth))
+
+	version, err := CheckInitialHandshakePacket(packet)
+	require.NoError(t, err)
+	assert.Equal(t, "8.0.28", version)
 }

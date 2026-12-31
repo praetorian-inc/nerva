@@ -15,6 +15,7 @@
 package mssql
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -22,10 +23,12 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/binary"
+	"errors"
 	"io"
 	"math/big"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +38,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/praetorian-inc/nerva/pkg/plugins"
+	utils "github.com/praetorian-inc/nerva/pkg/plugins/pluginutils"
 	"github.com/praetorian-inc/nerva/pkg/test"
 )
 
@@ -226,13 +230,26 @@ func buildMockLoginError() []byte {
 
 func startMockTDS(t *testing.T, unauth bool, expectLogin bool, encryption byte) (string, func()) {
 	t.Helper()
+	var serverTLS *tls.Config
+	if encryption != encryptNotSup {
+		serverTLS = &tls.Config{Certificates: []tls.Certificate{generateMockTLSCert(t)}}
+	}
+	return startMockTDSWithTLS(t, unauth, expectLogin, encryption, serverTLS, directTLSAnsweredWithTDS)
+}
+
+type directTLSReply int
+
+const (
+	directTLSAnsweredWithTDS directTLSReply = iota
+	directTLSClosed
+	directTLSAccepted
+	directTLSAlert
+)
+
+func startMockTDSWithTLS(t *testing.T, unauth bool, expectLogin bool, encryption byte, serverTLS *tls.Config, directTLS directTLSReply) (string, func()) {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-
-	var cert tls.Certificate
-	if encryption != encryptNotSup {
-		cert = generateMockTLSCert(t)
-	}
 
 	go func() {
 		for {
@@ -244,7 +261,27 @@ func startMockTDS(t *testing.T, unauth bool, expectLogin bool, encryption byte) 
 				defer conn.Close()
 				_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 				buf := make([]byte, 4096)
-				if _, err := conn.Read(buf); err != nil {
+				n, err := conn.Read(buf)
+				if err != nil {
+					return
+				}
+				if buf[0] == 0x16 && directTLS != directTLSAnsweredWithTDS {
+					switch directTLS {
+					case directTLSAccepted:
+						directCfg := serverTLS.Clone()
+						directCfg.NextProtos = []string{"tds/8.0"}
+						directCfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+							if !slices.Contains(hello.SupportedProtos, "tds/8.0") {
+								_ = conn.Close()
+								return nil, errors.New("missing tds/8.0 ALPN")
+							}
+							return nil, nil
+						}
+						direct := tls.Server(&prefixedConn{Conn: conn, r: io.MultiReader(bytes.NewReader(buf[:n]), conn)}, directCfg)
+						_ = direct.Handshake()
+					case directTLSAlert:
+						_, _ = conn.Write([]byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 112})
+					}
 					return
 				}
 				if _, err := conn.Write(buildMockPreloginResponse(encryption)); err != nil {
@@ -258,7 +295,7 @@ func startMockTDS(t *testing.T, unauth bool, expectLogin bool, encryption byte) 
 				replyDst := net.Conn(conn)
 				if encryption != encryptNotSup {
 					prep := &tdsHandshakeConn{Conn: conn, wrap: true}
-					tln := tls.Server(prep, &tls.Config{Certificates: []tls.Certificate{cert}})
+					tln := tls.Server(prep, serverTLS)
 					if err := tln.Handshake(); err != nil {
 						return
 					}
@@ -398,6 +435,61 @@ func TestMSSQLSecurityFindings(t *testing.T) {
 	}
 }
 
+type prefixedConn struct {
+	net.Conn
+	r io.Reader
+}
+
+func (c *prefixedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+func runMSSQLWithMisconfigs(t *testing.T, addr string) *plugins.Service {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
+	require.NoError(t, err)
+	defer conn.Close()
+	target := plugins.Target{Host: "127.0.0.1", Address: netip.MustParseAddrPort(addr), Misconfigs: true}
+	service, err := (&MSSQLPlugin{}).Run(conn, 5*time.Second, target)
+	require.NoError(t, err)
+	require.NotNil(t, service)
+	return service
+}
+
+func keyExchangeIDs(service *plugins.Service) []string {
+	var ids []string
+	for _, f := range service.SecurityFindings {
+		if isKeyExchangeFinding(f) {
+			ids = append(ids, f.ID)
+		}
+	}
+	return ids
+}
+
+func tls12OnlyServerConfig(t *testing.T) *tls.Config {
+	return &tls.Config{Certificates: []tls.Certificate{generateMockTLSCert(t)}, MaxVersion: tls.VersionTLS12}
+}
+
+func TestMSSQL_KeyExchangeFindingsKeptWhenDirectTLSRefused(t *testing.T) {
+	for name, reply := range map[string]directTLSReply{"connection closed": directTLSClosed, "answered with TDS": directTLSAnsweredWithTDS} {
+		t.Run(name, func(t *testing.T) {
+			addr, cleanup := startMockTDSWithTLS(t, false, true, encryptOn, tls12OnlyServerConfig(t), reply)
+			defer cleanup()
+
+			assert.ElementsMatch(t, []string{plugins.FindingTLSNoTLS13, plugins.FindingTLSNoPQC}, keyExchangeIDs(runMSSQLWithMisconfigs(t, addr)))
+		})
+	}
+}
+
+func TestMSSQL_KeyExchangeFindingsDroppedWhenDirectTLSAccepted(t *testing.T) {
+	for name, reply := range map[string]directTLSReply{"accepted": directTLSAccepted, "TLS alert": directTLSAlert} {
+		t.Run(name, func(t *testing.T) {
+			addr, cleanup := startMockTDSWithTLS(t, false, true, encryptOn, tls12OnlyServerConfig(t), reply)
+			defer cleanup()
+
+			assert.Empty(t, keyExchangeIDs(runMSSQLWithMisconfigs(t, addr)))
+		})
+	}
+}
+
 func TestRecvTDSResponseConcatenatesPackets(t *testing.T) {
 	ack := buildMockLoginAck()
 	body := ack[8:]
@@ -430,4 +522,81 @@ func TestRecvTDSResponseConcatenatesPackets(t *testing.T) {
 	resp, err := recvTDSResponse(client, 2*time.Second)
 	require.NoError(t, err)
 	require.True(t, hasLoginAck(resp), "concatenated packets must yield LOGINACK")
+}
+
+// detectMSSQLWithReply runs DetectMSSQL against a server that reads the
+// pre-login request and answers with reply.
+func detectMSSQLWithReply(t *testing.T, reply []byte) (Data, error) {
+	t.Helper()
+	client, server := net.Pipe()
+	defer client.Close()
+
+	go func() {
+		defer server.Close()
+		if err := readMockTDSPacket(server); err != nil {
+			return
+		}
+		_, _ = server.Write(reply)
+	}()
+
+	var (
+		data Data
+		err  error
+	)
+	require.NotPanics(t, func() {
+		data, _, err = DetectMSSQL(client, 2*time.Second)
+	})
+	return data, err
+}
+
+func TestDetectMSSQLMalformedPreloginResponse(t *testing.T) {
+	tests := []struct {
+		name  string
+		reply []byte
+	}{
+		{
+			name:  "header with no option tokens",
+			reply: []byte{0x04, 0x01, 0x00, 0x08, 0x00, 0x00, 0x01, 0x00},
+		},
+		{
+			name: "truncated option token",
+			reply: []byte{
+				0x04, 0x01, 0x00, 0x0B, 0x00, 0x00, 0x01, 0x00,
+				0x00, 0x00, 0x1F,
+			},
+		},
+		{
+			name: "option list without terminator",
+			reply: []byte{
+				0x04, 0x01, 0x00, 0x0D, 0x00, 0x00, 0x01, 0x00,
+				0x00, 0x00, 0x05, 0x00, 0x00,
+			},
+		},
+		{
+			name: "VERSION data runs past the reply",
+			reply: []byte{
+				0x04, 0x01, 0x00, 0x11, 0x00, 0x00, 0x01, 0x00,
+				0x00, 0x00, 0x06, 0x00, 0x06,
+				0xFF,
+				0x0F, 0x00, 0x07,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data, err := detectMSSQLWithReply(t, tt.reply)
+			require.Error(t, err)
+			var invalid *utils.InvalidResponseErrorInfo
+			assert.ErrorAs(t, err, &invalid)
+			assert.Empty(t, data.Version)
+		})
+	}
+}
+
+func TestDetectMSSQLValidPreloginResponse(t *testing.T) {
+	data, err := detectMSSQLWithReply(t, buildMockPreloginResponse(0x02))
+	require.NoError(t, err)
+	assert.Equal(t, "15.0.2000", strings.TrimSpace(data.Version))
+	assert.Equal(t, byte(0x02), data.Encryption)
 }

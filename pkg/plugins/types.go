@@ -15,6 +15,7 @@
 package plugins
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -153,10 +154,12 @@ const (
 	ProtoDNS               = "dns"
 	ProtoDocker            = "docker"
 	ProtoEcho              = "echo"
+	ProtoEPMD              = "epmd"
 	ProtoEtherCAT          = "ethercat"
 	ProtoElasticsearch     = "elasticsearch"
 	ProtoEtcd              = "etcd"
 	ProtoEthernetIP        = "ethernetip"
+	ProtoFGFM              = "fgfm"
 	ProtoFirebird          = "firebird"
 	ProtoFox               = "fox"
 	ProtoFTP               = "ftp"
@@ -216,6 +219,7 @@ const (
 	ProtoNRPE              = "nrpe"
 	ProtoNetbios           = "netbios"
 	ProtoNFS               = "nfs"
+	ProtoNodeInspector     = "node-inspector"
 	ProtoNTP               = "ntp"
 	ProtoOMRONFINS         = "omron-fins"
 	ProtoOPCUA             = "opcua"
@@ -398,6 +402,10 @@ func (e Service) Metadata() Metadata {
 		var p ServiceCODESYS
 		_ = json.Unmarshal(e.Raw, &p)
 		return p
+	case ProtoEPMD:
+		var p ServiceEPMD
+		_ = json.Unmarshal(e.Raw, &p)
+		return p
 	case ProtoEtcd:
 		var p ServiceEtcd
 		_ = json.Unmarshal(e.Raw, &p)
@@ -408,6 +416,10 @@ func (e Service) Metadata() Metadata {
 		return p
 	case ProtoEthernetIP:
 		var p ServiceEthernetIP
+		_ = json.Unmarshal(e.Raw, &p)
+		return p
+	case ProtoFGFM:
+		var p ServiceFGFM
 		_ = json.Unmarshal(e.Raw, &p)
 		return p
 	case ProtoFirebird:
@@ -1018,6 +1030,10 @@ func (e Service) Metadata() Metadata {
 		var p ServiceNFS
 		_ = json.Unmarshal(e.Raw, &p)
 		return p
+	case ProtoNodeInspector:
+		var p ServiceNodeInspector
+		_ = json.Unmarshal(e.Raw, &p)
+		return p
 	case ProtoPFCP:
 		var p ServicePFCP
 		_ = json.Unmarshal(e.Raw, &p)
@@ -1076,16 +1092,13 @@ func CreateHTTPServiceFrom(target Target, m Metadata, tls bool, version string, 
 }
 
 type Target struct {
-	Address    netip.AddrPort
-	Host       string
-	Misconfigs bool // when true, plugins should populate SecurityFindings
-	Deep       bool // when true, plugins perform additional probes (e.g., admin path discovery)
-	// DialTCP, when non-nil, opens follow-up TCP connections through the scan
-	// engine (proxy-aware). Plugins that need a fresh socket MUST use this
-	// instead of net.DialTimeout. Nil means the caller did not provide an
-	// engine dialer; plugins may fall back to net.DialTimeout only for a
-	// concrete, non-unspecified address (unit tests).
-	DialTCP func(address string, timeout time.Duration) (net.Conn, error)
+	Address      netip.AddrPort
+	Host         string
+	Misconfigs   bool
+	Deep         bool
+	DialTCP      func(address string, timeout time.Duration) (net.Conn, error)
+	DialUDP      func(address string, timeout time.Duration) (net.Conn, error)
+	DialFollowup func(context.Context) (net.Conn, error) `json:"-"`
 }
 
 // FollowupTCP opens a fresh TCP connection through DialTCP when the scan
@@ -1095,6 +1108,13 @@ func (t Target) FollowupTCP(addr string, timeout time.Duration) (net.Conn, error
 		return t.DialTCP(addr, timeout)
 	}
 	return net.DialTimeout("tcp", addr, timeout)
+}
+
+func (t Target) FollowupUDP(addr string, timeout time.Duration) (net.Conn, error) {
+	if t.DialUDP != nil {
+		return t.DialUDP(addr, timeout)
+	}
+	return net.DialTimeout("udp", addr, timeout)
 }
 
 type Plugin interface {
@@ -2274,6 +2294,13 @@ type ServiceNeo4j struct {
 
 func (e ServiceNeo4j) Type() string { return ProtoNeo4j }
 
+type ServiceNodeInspector struct {
+	ProtocolVersion string   `json:"protocol_version,omitempty"` // Inspector wire protocol revision (e.g. "1.1")
+	CPEs            []string `json:"cpes,omitempty"`             // Common Platform Enumeration identifiers
+}
+
+func (e ServiceNodeInspector) Type() string { return ProtoNodeInspector }
+
 type ServiceNRPE struct {
 	CommandArgsEnabled *bool    `json:"command_args_enabled,omitempty"`
 	CPEs               []string `json:"cpes,omitempty"`
@@ -2480,12 +2507,32 @@ type ServiceEcho struct{}
 
 func (e ServiceEcho) Type() string { return ProtoEcho }
 
+type ServiceEPMD struct {
+	CPEs  []string         `json:"cpes,omitempty"`
+	Nodes []EPMDNodeRecord `json:"nodes,omitempty"`
+}
+
+type EPMDNodeRecord struct {
+	Name string `json:"name"`
+	Port int    `json:"port"`
+}
+
+func (e ServiceEPMD) Type() string { return ProtoEPMD }
+
 type ServiceEtherCAT struct {
 	WorkingCounter uint16 `json:"working_counter"` // Number of slaves that processed the request
 	DatagramCount  int    `json:"datagram_count"`  // Number of datagrams in response
 }
 
 func (e ServiceEtherCAT) Type() string { return ProtoEtherCAT }
+
+type ServiceFGFM struct {
+	Product     string   `json:"product,omitempty"`
+	CertSubject string   `json:"certSubject,omitempty"`
+	CPEs        []string `json:"cpes,omitempty"`
+}
+
+func (e ServiceFGFM) Type() string { return ProtoFGFM }
 
 type ServiceFirebird struct {
 	ProtocolVersion int32    `json:"protocol_version,omitempty"`

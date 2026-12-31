@@ -5,14 +5,18 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    # This filter also gates lifecycle-refresh-tests. Include every Go CI input.
     paths:
       - '**/*.go'
-      - 'go.mod'
-      - 'go.sum'
+      - '**/*.mod'
+      - '**/*.sum'
+      - 'go.work'
       - '.golangci*'
       - 'Makefile'
+      - '**/testdata/**'
       - 'pkg/plugins/oseol/data/**'
       - 'scripts/*lifecycle*'
+      - '.github/ci-plan.json'
       - '.github/workflows/ci.yml'
       - '.github/workflows/refresh-os-lifecycle.yml'
   workflow_dispatch:
@@ -35,10 +39,11 @@ jobs:
       - run: python3 -m unittest discover -s scripts -p 'test_update_lifecycle.py'
 
   ci:
-    uses: praetorian-inc/public-workflows/.github/workflows/go-ci.yml@0c602372f3d0d038912dd08e159ecc83954a4995  # v2.9.3
+    uses: praetorian-inc/public-workflows/.github/workflows/go-ci.yml@37bfa354a46a5613d422763dd312f6d00794149f  # v2.23.1
     permissions:
       contents: read
     with:
+      ci-plan-job: go
       build-cmd-path: ./cmd/nerva
       build-binary-name: nerva
       # nerva's inline CI never ran golangci-lint; preserve that behavior here.
@@ -49,4 +54,3 @@ jobs:
       # tests (gated by testing.Short() in pkg/test/testutil.go) continue to
       # skip in CI. Dropping -short surfaces ~10 container-dependent tests.
       test-flags: -short -race -coverprofile=coverage.out -covermode=atomic
-    secrets: inherit
