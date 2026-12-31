@@ -22,9 +22,12 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"strings"
 	"testing"
@@ -32,6 +35,7 @@ import (
 
 	"github.com/ory/dockertest/v3"
 	wappalyzer "github.com/projectdiscovery/wappalyzergo"
+	"github.com/stretchr/testify/assert"
 
 	"github.com/praetorian-inc/nerva/pkg/plugins"
 )
@@ -618,4 +622,34 @@ func TestHTTPSPlugin_WeakTLS_Live(t *testing.T) {
 			runTLSLiveTest(t, tc.tlsFlag, tc.tlsVersion, tc.wantSeverity, tc.wantEvidence)
 		})
 	}
+}
+
+// Misconfig checks that open their own connection must go through the scan's
+// dialer, or they would bypass --proxy.
+func TestHTTPSPlugin_MisconfigChecksUseScanDialer(t *testing.T) {
+	const boundary = "abc"
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Server", "Microsoft-IIS/10.0")
+		switch {
+		case r.Header.Get("Range") == "":
+		case r.ProtoMajor == 1:
+			w.Header().Set("Content-Range", "bytes 0-0/9")
+			w.WriteHeader(http.StatusPartialContent)
+		default:
+			part := "\r\n--" + boundary + "\r\nContent-Range: bytes 0-0/9\r\n\r\na"
+			w.Header().Set("Content-Type", "multipart/byteranges; boundary="+boundary)
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write([]byte(part + part + "\r\n--" + boundary + "--\r\n"))
+		}
+	}))
+	ts.EnableHTTP2 = true
+	ts.StartTLS()
+	defer ts.Close()
+
+	service, _ := runAgainst(t, ts, plugins.Target{Misconfigs: true})
+	assert.NotNil(t, findFinding(service.SecurityFindings, "iis-cve-2026-145705"))
+	service, _ = runAgainst(t, ts, plugins.Target{Misconfigs: true, DialTCP: func(string, time.Duration) (net.Conn, error) {
+		return nil, errors.New("proxy down")
+	}})
+	assert.Nil(t, findFinding(service.SecurityFindings, "iis-cve-2026-145705"), "must not connect directly")
 }

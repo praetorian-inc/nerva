@@ -61,10 +61,19 @@ cpe:2.3:a:microsoft:internet_information_services:{version}:*:*:*:*:*:*:*
 package fingerprinters
 
 import (
+	"bytes"
+	"crypto/rand"
+	"crypto/tls"
 	"fmt"
+	"io"
 	"net/http"
+	"path"
 	"regexp"
 	"strings"
+
+	"golang.org/x/net/html"
+
+	"github.com/praetorian-inc/nerva/pkg/plugins"
 )
 
 // IISFingerprinter detects Microsoft Internet Information Services via HTTP
@@ -253,6 +262,139 @@ func (f *IISFingerprinter) Fingerprint(resp *http.Response, body []byte) (*Finge
 		CPEs:       []string{buildIISCPE(version)},
 		Metadata:   metadata,
 	}, nil
+}
+
+// iisBleedRange asks for a range past the end of the file, then for the first
+// byte. Unpatched HTTP.sys drops the first range but still returns two parts,
+// the second a copy of the last range. The last range must stay closed and in
+// bounds, or that copy reads past the end of the file.
+const iisBleedRange = "bytes=99999999999-,0-0"
+
+// iisStaticExtensions are file types IIS normally serves from disk.
+var iisStaticExtensions = map[string]bool{
+	".css": true, ".js": true, ".png": true, ".jpg": true, ".jpeg": true, ".gif": true,
+	".svg": true, ".ico": true, ".webp": true, ".woff": true, ".woff2": true,
+}
+
+// CheckMisconfigs tests for iis2bleed (CVE-2026-145705) without reading
+// out-of-bounds memory. Only static files over HTTP/2 can show the bug, so it
+// first finds one over HTTP/1.1: the home page, a file linked from it, or a
+// file IIS sites often have.
+func (f *IISFingerprinter) CheckMisconfigs(client *http.Client, baseURL, host string) []plugins.SecurityFinding {
+	if !strings.HasPrefix(baseURL, "https://") {
+		return nil
+	}
+	uri := "/"
+	resp, body, err := iisGetRange(client, baseURL, host, uri, "bytes=0-0")
+	if err != nil {
+		return nil
+	}
+	if target := iisSameSitePath(resp, resp.Header.Get("Location")); target != "" {
+		uri = target
+		if resp, body, err = iisGetRange(client, baseURL, host, uri, "bytes=0-0"); err != nil {
+			return nil
+		}
+	}
+	for _, file := range append(iisStaticLinks(resp, body), "/favicon.ico", "/iisstart.png") {
+		if iisIsFirstByte(resp) {
+			break
+		}
+		uri = file
+		if resp, _, err = iisGetRange(client, baseURL, host, uri, "bytes=0-0"); err != nil {
+			return nil
+		}
+	}
+	if !iisIsFirstByte(resp) {
+		return nil
+	}
+
+	http2 := iisHTTP2Client(client, host)
+	defer http2.CloseIdleConnections()
+	resp, body, err = iisGetRange(http2, baseURL, host, uri, iisBleedRange)
+	if err != nil || resp.ProtoMajor != 2 || !iisIsFirstByteTwice(resp, body) {
+		return nil
+	}
+	return []plugins.SecurityFinding{{
+		ID:          "iis-cve-2026-145705",
+		Severity:    plugins.SeverityHigh,
+		Description: "HTTP.sys returned the same one-byte range twice for a request with one satisfiable range, which shows the bug behind CVE-2026-145705 (iis2bleed)",
+		Evidence:    fmt.Sprintf("GET %s over HTTP/2 with Range: %s returned 206 with bytes 0-0 twice", uri, iisBleedRange),
+	}}
+}
+
+// iisHTTP2Client returns a client that opens its own HTTP/2 connection to the
+// target, because the scan's client only speaks HTTP/1.1.
+func iisHTTP2Client(client *http.Client, host string) *http.Client {
+	transport := &http.Transport{
+		ForceAttemptHTTP2: true,
+		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true, ServerName: host}, //#nosec G402 -- scanner must probe targets regardless of cert validity
+	}
+	if scan, ok := client.Transport.(*http.Transport); ok {
+		transport.DialContext = scan.DialContext
+	}
+	return &http.Client{Transport: transport, Timeout: client.Timeout, CheckRedirect: client.CheckRedirect}
+}
+
+// iisGetRange requests a byte range and returns the reply with the start of its
+// body. A random query parameter avoids the HTTP.sys cache, which hides the bug.
+func iisGetRange(client *http.Client, baseURL, host, uri, byteRange string) (*http.Response, []byte, error) {
+	req, err := http.NewRequest(http.MethodGet, baseURL+uri+"?x="+rand.Text(), nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	req.Header.Set("Range", byteRange)
+	if host != "" {
+		req.Host = host
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	return resp, body, err
+}
+
+// iisSameSitePath returns the path a link in resp points to, or "" when it
+// leads to another site.
+func iisSameSitePath(resp *http.Response, link string) string {
+	page := *resp.Request.URL
+	page.Host = resp.Request.Host
+	target, err := page.Parse(link)
+	if err != nil || link == "" || len(link) > 1024 || !strings.EqualFold(target.Hostname(), page.Hostname()) {
+		return ""
+	}
+	return target.EscapedPath()
+}
+
+// iisStaticLinks returns up to two same-site static files that a page loads.
+func iisStaticLinks(resp *http.Response, body []byte) []string {
+	var files []string
+	tokens := html.NewTokenizer(bytes.NewReader(body))
+	for len(files) < 2 && tokens.Next() != html.ErrorToken {
+		token := tokens.Token()
+		for _, attr := range token.Attr {
+			if attr.Key != "src" && (token.Data != "link" || attr.Key != "href") {
+				continue
+			}
+			if file := iisSameSitePath(resp, attr.Val); iisStaticExtensions[strings.ToLower(path.Ext(file))] {
+				files = append(files, file)
+			}
+		}
+	}
+	return files
+}
+
+// iisIsFirstByte reports whether a reply is a single range holding the first byte.
+func iisIsFirstByte(resp *http.Response) bool {
+	return resp.StatusCode == http.StatusPartialContent && strings.HasPrefix(resp.Header.Get("Content-Range"), "bytes 0-0/")
+}
+
+// iisIsFirstByteTwice reports whether a reply is multipart with the first byte twice.
+func iisIsFirstByteTwice(resp *http.Response, body []byte) bool {
+	return resp.StatusCode == http.StatusPartialContent &&
+		strings.HasPrefix(resp.Header.Get("Content-Type"), "multipart/byteranges") &&
+		bytes.Count(body, []byte("Content-Range: bytes 0-0/")) == 2
 }
 
 // extractIISVersion extracts and validates the IIS version from a Server header

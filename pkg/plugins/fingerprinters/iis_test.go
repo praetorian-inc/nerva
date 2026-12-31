@@ -15,6 +15,7 @@
 package fingerprinters
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -691,4 +692,104 @@ func TestIISFingerprinter_Integration(t *testing.T) {
 	assert.Equal(t, "IIS", result.Metadata["product"])
 	assert.Equal(t, "Windows Server 2016/2019/2022", result.Metadata["windows_version"])
 	assert.Equal(t, "4.0.30319", result.Metadata["aspnet_version"])
+}
+
+// ── CheckMisconfigs ───────────────────────────────────────────────────────────
+
+func TestIISFingerprinter_CheckMisconfigs(t *testing.T) {
+	// HTTP.sys sends "<" and ">" in its boundary, unquoted.
+	const boundary = "<q1w2e3r4t5y6u7i8o9p0zaqxswcdevfrbgtnhymjukilop>"
+	const first = "\r\n--" + boundary + "\r\nContent-Type: text/html\r\nContent-Range: bytes 0-0/703\r\n\r\n<"
+	const end = "\r\n--" + boundary + "--\r\n"
+	const vulnerable = first + first + end
+	const patched = "" // a single range
+	page := func(body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }
+	}
+	redirect := func(location string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", location)
+			w.WriteHeader(http.StatusFound)
+		}
+	}
+	// file answers the HTTP/2 probe with the given multipart body.
+	file := func(multipart string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if r.ProtoMajor == 2 && multipart != patched {
+				w.Header().Set("Content-Type", "multipart/byteranges; boundary="+boundary)
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = io.WriteString(w, multipart)
+				return
+			}
+			w.Header().Set("Content-Range", "bytes 0-0/703")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = io.WriteString(w, "<")
+		}
+	}
+
+	tests := []struct {
+		name    string
+		site    map[string]http.HandlerFunc // anything else is a 404
+		probed  string                      // the only path requested over HTTP/2
+		finding bool
+	}{
+		{"unpatched", map[string]http.HandlerFunc{"/": file(vulnerable)}, "/", true},
+		{"patched", map[string]http.HandlerFunc{"/": file(patched)}, "/", false},
+		{"one part", map[string]http.HandlerFunc{"/": file(first + end)}, "/", false},
+		{"three parts", map[string]http.HandlerFunc{"/": file(first + first + first + end)}, "/", false},
+		{"linked file", map[string]http.HandlerFunc{
+			"/": page(`<img src="https://cdn.test/a.png"><img src="//cdn.test/b.png"><a href="/c.png"></a><a href="/d.png"></a><script src="/e.axd"></script><script src="/f.axd"></script>` +
+				`<img src="http://www.example.test/logo.png?v=2">`), "/logo.png": file(vulnerable),
+		}, "/logo.png", true},
+		{"second linked file", map[string]http.HandlerFunc{
+			"/": page(`<script src="/bundle.js"></script><link rel="stylesheet" href="site.css">`), "/bundle.js": page("generated"), "/site.css": file(vulnerable),
+		}, "/site.css", true},
+		{"linked from the login page", map[string]http.HandlerFunc{
+			"/": redirect("/app/login.aspx?ReturnUrl=%2f"), "/app/login.aspx": page(`<img src="logo.png">`), "/app/logo.png": file(vulnerable),
+		}, "/app/logo.png", true},
+		{"full-URL redirect to a file", map[string]http.HandlerFunc{
+			"/": redirect("https://www.example.test/index.html?a=b"), "/index.html": file(vulnerable),
+		}, "/index.html", true},
+		{"redirect to another site", map[string]http.HandlerFunc{"/": redirect("https://elsewhere.test/index.html"), "/index.html": file(vulnerable)}, "", false},
+		{"well-known file", map[string]http.HandlerFunc{"/": page("hi"), "/iisstart.png": file(vulnerable)}, "/iisstart.png", true},
+		{"no static files", map[string]http.HandlerFunc{"/": page("hi")}, "", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "www.example.test", r.Host)
+				assert.NotEmpty(t, r.URL.Query().Get("x"), "must avoid the HTTP.sys cache")
+				if r.ProtoMajor == 2 {
+					assert.Equal(t, "www.example.test", r.TLS.ServerName)
+					assert.Equal(t, tt.probed, r.URL.Path, "only a static file may be requested over HTTP/2")
+					assert.Equal(t, "bytes=99999999999-,0-0", r.Header.Get("Range"), "the last range must stay in bounds")
+				}
+				reply, ok := tt.site[r.URL.Path]
+				if !ok {
+					reply = http.NotFound
+				}
+				reply(w, r)
+			}))
+			ts.EnableHTTP2 = true
+			ts.StartTLS()
+			defer ts.Close()
+
+			// Like the scan's client: HTTP/1.1 only, and redirects are not followed.
+			client := ts.Client()
+			client.Transport.(*http.Transport).ForceAttemptHTTP2 = false
+			client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+			findings := (&IISFingerprinter{}).CheckMisconfigs(client, ts.URL, "www.example.test")
+			if !tt.finding {
+				assert.Empty(t, findings)
+				return
+			}
+			require.Len(t, findings, 1)
+			assert.Equal(t, "iis-cve-2026-145705", findings[0].ID)
+			assert.Contains(t, findings[0].Evidence, "GET "+tt.probed+" over HTTP/2")
+			findings[0].Enrich()
+			assert.Equal(t, "high", string(findings[0].Severity))
+		})
+	}
 }
