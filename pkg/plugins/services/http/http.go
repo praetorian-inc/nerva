@@ -298,6 +298,10 @@ func (p *HTTPSPlugin) Run(
 	}
 
 	client := newProbeClient(conn, target.DialFollowup, timeout, HTTPS)
+	// Unused by this client; misconfig checks that need their own connection dial with it.
+	client.Transport.(*http.Transport).DialContext = func(_ context.Context, _, addr string) (net.Conn, error) {
+		return target.FollowupTCP(addr, timeout)
+	}
 	defer client.CloseIdleConnections()
 	req.Header.Set("User-Agent", USERAGENT)
 

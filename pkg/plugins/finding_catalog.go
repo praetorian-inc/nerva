@@ -661,6 +661,15 @@ var findingCatalog = map[string]FindingMeta{
 		CVSS:           "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
 	},
 
+	// ── IIS ──────────────────────────────────────────────────────────────
+	"iis-cve-2026-145705": {
+		Title:          "IIS Vulnerable to iis2bleed (CVE-2026-145705)",
+		Severity:       SeverityHigh,
+		Impact:         "An unauthenticated attacker can send crafted HTTP/2 Range requests that make HTTP.sys return memory from beyond the requested file. Microsoft reports that this is being exploited. Leaked memory can include web.config contents; if that file holds an explicit machineKey, the attacker can use it to run code on the server through ViewState deserialization. Public research also shows that these requests can crash Windows.",
+		Recommendation: "Install the December 2026 Windows security update: KB5134640 (Server 2019, build 17763.9623), KB5133464 (Server 2022, build 20348.6016), or KB5134635 (Server 2025, build 26100.34029; hotpatch KB5134633, build 26100.33917). Then rotate any explicit machineKey and other secrets stored in web.config, because they may already have leaked. If the update cannot be installed yet, disable HTTP/2 and HTTP/3 in HTTP.sys and reboot.",
+		CVSS:           "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+	},
+
 	// ── .NET ─────────────────────────────────────────────────────────────
 	"dotnet-remoting-http-exposed": {
 		Title:          ".NET Remoting HTTP Channel Exposed",
