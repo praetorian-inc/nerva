@@ -762,6 +762,11 @@ func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *ht
 				}
 			}
 			probeReq.Header.Set("Accept", acceptHeader)
+			if provider, ok := fp.(fingerprinters.AcceptEncodingHeaderProvider); ok {
+				if probeAcceptEncoding := provider.ProbeAcceptEncoding(); probeAcceptEncoding != "" {
+					probeReq.Header.Set("Accept-Encoding", probeAcceptEncoding)
+				}
+			}
 			probeReq.Header.Set("User-Agent", USERAGENT)
 			if host != "" {
 				probeReq.Host = host
