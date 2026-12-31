@@ -205,15 +205,38 @@ func TestEvaluateSpatialStudio(t *testing.T) {
 			expected: true,
 		},
 		{
-			name: "spatialstudio API with spatialstudio in body",
+			name: "API redirect to the login page, as captured from release 25.2.2",
 			evidence: []spatialEvidence{
 				{
 					path:       "/spatialstudio/api/v1/",
-					statusCode: http.StatusOK,
-					body:       `{"application":"spatialstudio","version":"23.3.0"}`,
+					statusCode: http.StatusFound,
+					location:   "https://127.0.0.1:4040/spatialstudio/login.jsp?redirect=L3NwYXRpYWxzdHVkaW8v",
 				},
 			},
 			expected: true,
+		},
+		{
+			name: "API redirect echoing the path in its query and body does not trigger",
+			evidence: []spatialEvidence{
+				{
+					path:       "/spatialstudio/api/v1/",
+					statusCode: http.StatusMovedPermanently,
+					location:   "https://other.example.test/entry.do?gname=spatialstudio/api/v1/",
+					body:       `The document has moved <a href="https://other.example.test/entry.do?gname=spatialstudio/api/v1/">here</a>`,
+				},
+			},
+			expected: false,
+		},
+		{
+			name: "JSON API error echoing the path does not trigger",
+			evidence: []spatialEvidence{
+				{
+					path:       "/spatialstudio/api/v1/",
+					statusCode: http.StatusUnauthorized,
+					body:       `{"status":401,"error":"Unauthorized","path":"/spatialstudio/api/v1/"}`,
+				},
+			},
+			expected: false,
 		},
 		{
 			name: "redirect to spatialstudio path",
@@ -257,18 +280,7 @@ func TestEvaluateSpatialStudio(t *testing.T) {
 				{
 					path:       "/spatialstudio",
 					statusCode: http.StatusNotFound,
-					body:       `<html><body>Not Found</body></html>`,
-				},
-			},
-			expected: false,
-		},
-		{
-			name: "spatialstudio API returns 404 does not trigger",
-			evidence: []spatialEvidence{
-				{
-					path:       "/spatialstudio/api/v1/",
-					statusCode: http.StatusNotFound,
-					body:       `{"error":"not found","spatialstudio":"none"}`,
+					body:       `<html><body>Spatial Studio: Not Found</body></html>`,
 				},
 			},
 			expected: false,
@@ -342,12 +354,12 @@ func TestEvaluateSpatialStudio_TitleFromMatchedResponseOnly(t *testing.T) {
 }
 
 func TestEvaluateSpatialStudio_VersionExtraction(t *testing.T) {
-	t.Run("version extracted from API response", func(t *testing.T) {
+	t.Run("version extracted from matched response", func(t *testing.T) {
 		_, version, detected := evaluateSpatialStudio([]spatialEvidence{
 			{
-				path:       "/spatialstudio/api/v1/",
+				path:       "/spatialstudio",
 				statusCode: http.StatusOK,
-				body:       `{"application":"spatialstudio","version":"23.3.0"}`,
+				body:       `<title>Oracle Spatial Studio</title><script>{"version":"23.3.0"}</script>`,
 			},
 		})
 		assert.True(t, detected)
@@ -418,8 +430,8 @@ func TestSpatialStudioPlugin_Run_PositiveViaAPI(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/spatialstudio/api/v1/":
-			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprintf(w, `{"application":"spatialstudio","version":"23.3.0"}`)
+			w.Header().Set("Location", "/spatialstudio/login.jsp?redirect=L3NwYXRpYWxzdHVkaW8v")
+			w.WriteHeader(http.StatusFound)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -445,9 +457,9 @@ func TestSpatialStudioPlugin_Run_PositiveViaAPI(t *testing.T) {
 	var svc plugins.ServiceSpatialStudio
 	err = json.Unmarshal(service.Raw, &svc)
 	require.NoError(t, err)
-	assert.Equal(t, "23.3.0", svc.Version)
+	assert.Empty(t, svc.Version)
 	require.Len(t, svc.CPEs, 1)
-	assert.Equal(t, "cpe:2.3:a:oracle:spatial_studio:23.3.0:*:*:*:*:*:*:*", svc.CPEs[0])
+	assert.Equal(t, "cpe:2.3:a:oracle:spatial_studio:*:*:*:*:*:*:*:*", svc.CPEs[0])
 }
 
 func TestSpatialStudioPlugin_Run_NegativeAllReturn404(t *testing.T) {
@@ -642,12 +654,11 @@ func TestEvaluateSpatialStudio_PathPreservingRedirectDoesNotTrigger(t *testing.T
 }
 
 func TestSpatialStudioPlugin_Run_NegativePathPreservingRedirect(t *testing.T) {
-	// Generic host/HTTPS redirects repeat the requested path on another host.
-	// That is not product evidence and must not detect.
+	// Generic host/HTTPS redirects repeat the requested path on another host,
+	// in Location and in the body http.Redirect writes. Neither is product
+	// evidence, so they must not detect.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Empty body: a body that echoes the URL trips the api/v1 substring signal that LAB-7049 owns.
-		w.Header().Set("Location", "https://other.example.test"+r.URL.Path)
-		w.WriteHeader(http.StatusMovedPermanently)
+		http.Redirect(w, r, "https://other.example.test"+r.URL.Path, http.StatusMovedPermanently)
 	}))
 	defer server.Close()
 

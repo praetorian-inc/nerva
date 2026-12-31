@@ -34,24 +34,24 @@ Detection Strategy (best-effort, non-fatal errors):
       (product-specific marker in the Oracle JET login SPA)
     - A response body under /spatialstudio contains Oracle JET markers:
       "oraclejet" or "oj-module" (JET web component tags)
-    - The /spatialstudio/api/v1/ endpoint returns a non-404 response
-      containing "spatialstudio" (REST API surface)
     - A redirect (301/302/303/307/308) Location header points to a
-      /spatialstudio/ path
+      /spatialstudio/ path. Release 25.2.2 is detected by this signal alone:
+      it redirects /spatialstudio/api/v1/ to /spatialstudio/login.jsp, and no
+      probed response has a body marker.
 
   A redirect counts only when it moves the request to a different path; one
   that repeats the requested path (ignoring host, scheme, port, query string,
   letter case and a trailing slash) is NOT counted, because generic host and HTTPS
   redirects preserve the path (see plugins.RedirectChangesPath).
 
-  The bare substring "spatialstudio" echoed back in a soft-404 or
-  access-denied page is NOT sufficient on its own; the plugin requires
-  product-specific body markers or a structured API response.
+  The bare substring "spatialstudio" is NOT sufficient on any path: it is
+  part of every requested path, which redirect bodies, soft-404s and JSON
+  errors echo back.
 
 Version:
-  Best-effort extraction from the /spatialstudio/api/v1/ JSON response
-  (a "version" field when present). Not reliably available unauthenticated;
-  the version string passed to CreateServiceFrom is "" unless extracted.
+  Best-effort extraction from a JSON "version" field in a matched response.
+  Release 25.2.2 exposes none unauthenticated; the version string passed to
+  CreateServiceFrom is "" unless extracted.
 
 CPE Format:
   cpe:2.3:a:oracle:spatial_studio:<ver-or-*>:*:*:*:*:*:*:*
@@ -202,14 +202,6 @@ func evaluateSpatialStudio(evs []spatialEvidence) (title string, version string,
 				matched = true
 			}
 			if strings.Contains(bodyLower, "oraclejet") || strings.Contains(bodyLower, "oj-module") {
-				detected = true
-				matched = true
-			}
-		}
-
-		// Spatial Studio signal: /spatialstudio/api/v1/ returns a REST API surface.
-		if ev.path == "/spatialstudio/api/v1/" && ev.statusCode != http.StatusNotFound {
-			if strings.Contains(bodyLower, "spatialstudio") {
 				detected = true
 				matched = true
 			}
