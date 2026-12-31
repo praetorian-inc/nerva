@@ -87,7 +87,7 @@ func ask(conn net.Conn, timeout time.Duration, target plugins.Target, o offer) (
 	e := newExchange(conn, timeout, o, target.Host)
 	defer e.close()
 	err := e.negotiate()
-	if err == nil && target.Misconfigs && e.selected.version != protocol.Version1_3 {
+	if err == nil && target.Misconfigs && e.selected.version != protocol.Version1_3 && !e.selected.downgraded {
 		e.selected.group = e.keyExchangeGroup()
 	}
 	return e, err

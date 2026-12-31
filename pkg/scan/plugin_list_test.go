@@ -16,6 +16,25 @@ import (
 	"github.com/praetorian-inc/nerva/pkg/plugins"
 )
 
+// TestUDPPluginOrderOnSharedPorts covers ports that several plugins claim, where
+// the first plugin to detect its service decides what is reported.
+func TestUDPPluginOrderOnSharedPorts(t *testing.T) {
+	setupPlugins()
+	for port, want := range map[uint16][]string{
+		443:  {"smbudp", "quic", "dtls"},
+		3478: {"turn", "stun"},
+		5349: {"dtls", "turn-5349"},
+	} {
+		var got []string
+		for _, plugin := range sortedUDPPlugins {
+			if plugin.PortPriority(port) {
+				got = append(got, plugin.Name())
+			}
+		}
+		assert.Equal(t, want, got, "port %d", port)
+	}
+}
+
 // TestAllServicePluginsRegistered guards against a recurring bug: a service
 // plugin is implemented with an init() that calls plugins.RegisterPlugin, but
 // its package is never blank-imported in plugin_list.go, so init() never runs

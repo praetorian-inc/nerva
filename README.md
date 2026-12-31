@@ -553,7 +553,7 @@ installation or unattended-access settings. Port numbers alone are not detection
 | FortiGate | HTTP | 443 |
 | FortiManager | HTTP | 443 |
 | FortiManager FGFM | TCP/TLS | 541 |
-| STUN/TURN | UDP | 3478 |
+| STUN/TURN | UDP | 3478, 5349 (TURN) |
 | Kerberos | TCP | 88 |
 
 ### Remote Access & Management (10)

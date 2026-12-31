@@ -599,6 +599,8 @@ func TestRun_DTLS12Flight(t *testing.T) {
 		{"one record", ecdhe, [][]byte{handshakeRecord(t, helloMessage(ecdhe, ""), keyExchange, doneMessage)}, p256, testTimeout},
 		{"three records in one datagram", ecdhe, [][]byte{slices.Concat(hello, handshakeRecord(t, keyExchange), done)}, p256, testTimeout},
 		{"key exchange fragments reversed", ecdhe, [][]byte{hello, fragment(40, len(body)), fragment(0, 40), done}, p256, testTimeout},
+		{"key exchange resent in other fragments", ecdhe, [][]byte{hello, fragment(0, 2), fragment(1, len(body)), done}, p256, testTimeout},
+		{"key exchange fragment that adds nothing", ecdhe, [][]byte{hello, fragment(0, 2), fragment(0, 1), fragment(2, len(body)), done}, p256, testTimeout},
 		{"first fragment of 2 bytes", ecdhe, [][]byte{hello, fragment(0, 2), fragment(2, len(body)), done}, p256, testTimeout},
 		{
 			"ECDHE_PSK with an identity hint", ecdhePSK,
@@ -608,6 +610,7 @@ func TestRun_DTLS12Flight(t *testing.T) {
 		{"ML-KEM group under DTLS 1.2", ecdhe, [][]byte{hello, handshakeRecord(t, signed(elliptic.X25519MLKEM768)), done}, none, testTimeout},
 		{"extension that belongs in a ClientHello", ecdhe, [][]byte{handshakeRecord(t, misplaced), handshakeRecord(t, keyExchange), done}, p256, testTimeout},
 		{"downgraded to DTLS 1.2", ecdhe, downgraded("DOWNGRD\x01"), nil, testTimeout},
+		{"downgraded without a key exchange", ecdhe, downgraded("DOWNGRD\x01")[:1], nil, testTimeout},
 		{"downgraded below DTLS 1.2", ecdhe, downgraded("DOWNGRD\x00"), nil, testTimeout},
 		{"fatal alert behind the ServerHello", ecdhe, [][]byte{slices.Concat(hello, fatal)}, none, testTimeout},
 		{"warning before the ServerHello", rsa, [][]byte{slices.Concat(warning, rsaHello), done}, none, testTimeout},

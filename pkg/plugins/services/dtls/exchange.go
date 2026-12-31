@@ -320,12 +320,13 @@ func (e *exchange) keyExchangeGroup() tls.CurveID {
 		if err != nil {
 			return 0
 		}
-		if msg.header.Type != handshake.TypeServerKeyExchange || int(msg.header.FragmentOffset) != len(body) || len(msg.body) == 0 {
+		known := len(body) - int(msg.header.FragmentOffset) // A resent fragment may start anywhere.
+		if msg.header.Type != handshake.TypeServerKeyExchange || known < 0 || known >= len(msg.body) {
 			continue
 		}
 		// OpenSSL fragments this message anywhere. The curve is decoded as soon
 		// as it is complete, while Unmarshal still fails on the missing rest.
-		body = append(body, msg.body...)
+		body = append(body, msg.body[known:]...)
 		_ = params.Unmarshal(body)
 		if group := tls.CurveID(params.NamedCurve); group != 0 {
 			if slices.Contains(plugins.ClassicalTLSGroups(), group) {

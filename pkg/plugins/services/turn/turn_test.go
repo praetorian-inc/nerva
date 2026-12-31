@@ -500,6 +500,19 @@ func TestPluginMethods(t *testing.T) {
 	})
 }
 
+func TestTURNSPort(t *testing.T) {
+	for address, want := range map[string]bool{"127.0.0.1:5349": true, "127.0.0.1:13478": false} {
+		conn := &mockConn{readData: buildTURNAllocateError("example.org", "nonce", "Coturn", 401), autoMatchTransactionID: true}
+		service, err := (&turnsPortPlugin{}).Run(conn, time.Second, plugins.Target{Address: netip.MustParseAddrPort(address)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if detected := service != nil && service.Protocol == TURN; detected != want || (len(conn.writeData) > 0) != want {
+			t.Errorf("%s: detected = %v after sending %d bytes, want %v", address, detected, len(conn.writeData), want)
+		}
+	}
+}
+
 // TestTURNWrongMagicCookie tests that wrong magic cookie returns nil
 func TestTURNWrongMagicCookie(t *testing.T) {
 	plugin := &Plugin{}
