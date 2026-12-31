@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -525,6 +526,41 @@ func dropNodeJSWildcardCPE(cpes []string) []string {
 	return filtered
 }
 
+// mergeMagentoCPEs keeps only the most specific Magento CPE on a service. The root
+// page, /magento_version and /setup/ each report one without seeing the others: only
+// /magento_version knows the edition and only /setup/ knows the exact release. Left
+// unmerged, the wildcard matches every Magento CVE on a patched store, and an Adobe
+// Commerce store is also reported as Magento Open Source.
+func mergeMagentoCPEs(cpes []string) []string {
+	const magento, commerce = fingerprinters.MagentoCPEPrefix, fingerprinters.AdobeCommerceCPEPrefix
+
+	product := magento
+	if slices.ContainsFunc(cpes, func(cpe string) bool { return strings.HasPrefix(cpe, commerce) }) {
+		product = commerce
+	}
+	var versions []string
+	for i, cpe := range cpes {
+		if rest, ok := strings.CutPrefix(cpe, magento); ok {
+			cpes[i] = product + rest
+		}
+		if rest, ok := strings.CutPrefix(cpes[i], product); ok {
+			version, _, _ := strings.Cut(rest, ":")
+			versions = append(versions, version)
+		}
+	}
+
+	return slices.DeleteFunc(cpes, func(cpe string) bool {
+		rest, ok := strings.CutPrefix(cpe, product)
+		if !ok {
+			return false
+		}
+		version, _, _ := strings.Cut(rest, ":")
+		return slices.ContainsFunc(versions, func(other string) bool {
+			return version == "*" && other != "*" || strings.HasPrefix(other, version+".")
+		})
+	})
+}
+
 // formatTechnologyWithVersion returns a technology string with version appended if present.
 // This matches wappalyzer's format: "tech:version" (e.g., "kubernetes:1.29.0").
 func formatTechnologyWithVersion(technology, version string) string {
@@ -824,6 +860,7 @@ func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *ht
 	}
 
 	cpes = dropNodeJSWildcardCPE(cpes)
+	cpes = mergeMagentoCPEs(cpes)
 
 	return technologies, cpes, fingerprintMetadata, fingerprintedTechs, fpFindings, title, data, nil
 }
