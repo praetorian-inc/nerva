@@ -55,6 +55,7 @@ var versionPatterns = []struct {
 	{"FileZilla", regexp.MustCompile(`FileZilla Server(?:\s+version)?\s+([0-9.]+)`)},
 	{"Microsoft IIS", regexp.MustCompile(`Microsoft FTP Service\s*\(Version\s+([0-9.]+)\)`)},
 	{"wu-ftpd", regexp.MustCompile(`Version wu-([0-9.-]+)`)},
+	{"Wing FTP Server", regexp.MustCompile(`(?i)\bWing FTP Server[ \t]+v?([0-9]+(?:\.[0-9]+){1,3})(?:\s|$)`)},
 	{"Generic", regexp.MustCompile(`Version\s+([0-9.]+)`)},
 }
 
@@ -69,15 +70,17 @@ var serverPatterns = []struct {
 	{"FileZilla", regexp.MustCompile(`(?i)FileZilla`)},
 	{"Microsoft IIS", regexp.MustCompile(`(?i)Microsoft FTP`)},
 	{"wu-ftpd", regexp.MustCompile(`(?i)wu-[0-9]`)},
+	{"Wing FTP Server", regexp.MustCompile(`(?i)\bWing FTP Server\b`)},
 }
 
 // CPE vendor mappings for known FTP servers
 var cpeVendors = map[string]string{
-	"vsftpd":        "cpe:2.3:a:vsftpd:vsftpd:%s:*:*:*:*:*:*:*",
-	"ProFTPD":       "cpe:2.3:a:proftpd:proftpd:%s:*:*:*:*:*:*:*",
-	"Pure-FTPd":     "cpe:2.3:a:pureftpd:pure-ftpd:%s:*:*:*:*:*:*:*",
-	"FileZilla":     "cpe:2.3:a:filezilla-project:filezilla_server:%s:*:*:*:*:*:*:*",
-	"Microsoft IIS": "cpe:2.3:a:microsoft:ftp_service:%s:*:*:*:*:*:*:*",
+	"vsftpd":          "cpe:2.3:a:vsftpd:vsftpd:%s:*:*:*:*:*:*:*",
+	"ProFTPD":         "cpe:2.3:a:proftpd:proftpd:%s:*:*:*:*:*:*:*",
+	"Pure-FTPd":       "cpe:2.3:a:pureftpd:pure-ftpd:%s:*:*:*:*:*:*:*",
+	"FileZilla":       "cpe:2.3:a:filezilla-project:filezilla_server:%s:*:*:*:*:*:*:*",
+	"Microsoft IIS":   "cpe:2.3:a:microsoft:ftp_service:%s:*:*:*:*:*:*:*",
+	"Wing FTP Server": "cpe:2.3:a:wftpserver:wing_ftp_server:%s:*:*:*:*:*:*:*",
 }
 
 type FTPPlugin struct{}

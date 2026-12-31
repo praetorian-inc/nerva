@@ -509,7 +509,6 @@ func TestIsFTPBanner(t *testing.T) {
 	}
 }
 
-// TestExtractFTPVersion tests version extraction from FTP banners
 func TestExtractFTPVersion(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -517,48 +516,48 @@ func TestExtractFTPVersion(t *testing.T) {
 		wantServer  string
 		wantVersion string
 	}{
-		// vsftpd
 		{"vsftpd 2.0.1", "220 (vsFTPd 2.0.1)\r\n", "vsftpd", "2.0.1"},
 		{"vsftpd 3.0.3", "220 (vsFTPd 3.0.3)\r\n", "vsftpd", "3.0.3"},
 		{"vsftpd 2.2.2", "220 Welcome (vsFTPd 2.2.2)\r\n", "vsftpd", "2.2.2"},
 
-		// ProFTPD
 		{"ProFTPD 1.3.3a", "220 ProFTPD 1.3.3a Server (Debian)\r\n", "ProFTPD", "1.3.3a"},
 		{"ProFTPD 1.3.5", "220 ProFTPD 1.3.5 Server\r\n", "ProFTPD", "1.3.5"},
 		{"ProFTPD 1.3.7b", "220 ProFTPD 1.3.7b Server (Ubuntu)\r\n", "ProFTPD", "1.3.7b"},
 
-		// Pure-FTPd
 		{"Pure-FTPd 1.0.36", "220 Welcome to Pure-FTPd 1.0.36\r\n", "Pure-FTPd", "1.0.36"},
 		{"Pure-FTPd 1.0.49", "220 Pure-FTPd 1.0.49\r\n", "Pure-FTPd", "1.0.49"},
-		{"PureFTPd 1.0.42", "220 PureFTPd 1.0.42\r\n", "Pure-FTPd", "1.0.42"}, // No hyphen variant
+		{"PureFTPd 1.0.42", "220 PureFTPd 1.0.42\r\n", "Pure-FTPd", "1.0.42"},
 
-		// FileZilla
 		{"FileZilla 0.9.60", "220 FileZilla Server version 0.9.60\r\n", "FileZilla", "0.9.60"},
 		{"FileZilla 1.5.0", "220 Welcome, FileZilla Server version 1.5.0\r\n", "FileZilla", "1.5.0"},
 		{"FileZilla 1.9.4 modern", "220-FileZilla Server 1.9.4\r\n", "FileZilla", "1.9.4"},
 		{"FileZilla 1.6.1 modern", "220 FileZilla Server 1.6.1\r\n", "FileZilla", "1.6.1"},
 
-		// Microsoft IIS FTP
 		{"IIS FTP 5.0", "220 Microsoft FTP Service (Version 5.0)\r\n", "Microsoft IIS", "5.0"},
 		{"IIS FTP 7.5", "220 Microsoft FTP Service (Version 7.5)\r\n", "Microsoft IIS", "7.5"},
 		{"IIS FTP 10.0", "220 host Microsoft FTP Service (Version 10.0)\r\n", "Microsoft IIS", "10.0"},
 
-		// wu-ftpd
 		{"wu-ftpd 2.6.2-5", "220 FTP server (Version wu-2.6.2-5) ready.\r\n", "wu-ftpd", "2.6.2-5"},
 		{"wu-ftpd 2.6.1", "220 mailman FTP server (Version wu-2.6.1) ready.\r\n", "wu-ftpd", "2.6.1"},
 
-		// Generic version pattern
 		{"Generic with version", "220 FTP server (Version 1.2.3.4) ready\r\n", "Generic", "1.2.3.4"},
 		{"Generic version alt", "220 FTP server (Version 4.5.6) ready\r\n", "Generic", "4.5.6"},
 
-		// Server identified without version (fallback to server patterns)
 		{"Pure-FTPd no version", "220 Welcome to Pure-FTPd [privsep] [TLS]\r\n", "Pure-FTPd", ""},
 		{"vsftpd no version", "220 vsFTPd ready\r\n", "vsftpd", ""},
 		{"ProFTPD no version", "220 ProFTPD Server ready\r\n", "ProFTPD", ""},
 		{"FileZilla no version", "220 FileZilla Server ready\r\n", "FileZilla", ""},
 		{"Microsoft FTP no version", "220 Microsoft FTP Service\r\n", "Microsoft IIS", ""},
 
-		// No server identified
+		{"Wing 3.2.4", "220 Wing FTP Server 3.2.4 ready...\r\n", "Wing FTP Server", "3.2.4"},
+		{"Wing lowercase with v prefix", "220 wing ftp server v3.2.4 ready...\r\n", "Wing FTP Server", "3.2.4"},
+		{"Wing version at end of banner", "220 Wing FTP Server 3.2.4", "Wing FTP Server", "3.2.4"},
+		{"Wing malformed version", "220 Wing FTP Server 3.2.4beta ready...\r\n", "Wing FTP Server", ""},
+
+		{"CrushFTP is not Wing", "220 Welcome to CrushFTP!\r\n", "", ""},
+		{"GoAnywhere is not Wing", "220 GoAnywhere FTP Server ready\r\n", "", ""},
+		{"Drawing FTP Server is not Wing", "220 Drawing FTP Server 3.2.4 ready\r\n", "", ""},
+
 		{"No server - generic", "220 FTP Server ready\r\n", "", ""},
 		{"No server - simple", "220 FTP\r\n", "", ""},
 		{"Empty banner", "", "", ""},
@@ -610,6 +609,34 @@ func TestBuildFTPCPE(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cpe := buildFTPCPE(tt.server, tt.version)
 			assert.Equal(t, tt.wantCPE, cpe, "CPE mismatch for: %s", tt.name)
+		})
+	}
+}
+
+func TestFTPWingBanner(t *testing.T) {
+	tests := []struct {
+		name        string
+		greeting    string
+		wantVersion string
+		wantCPE     string
+	}{
+		{"versionless", "220 Wing FTP Server ready... (UNREGISTERED WING FTP SERVER)\r\n", "", "cpe:2.3:a:wftpserver:wing_ftp_server:*:*:*:*:*:*:*:*"},
+		{"multiline", "220-Authorized users only\r\n220-Wing FTP Server 3.2.4 ready...\r\n220 Welcome\r\n", "3.2.4", "cpe:2.3:a:wftpserver:wing_ftp_server:3.2.4:*:*:*:*:*:*:*"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			service, err := runFTPMock(t, "127.0.0.1:21", false, 5*time.Second, func(conn net.Conn) {
+				_, _ = conn.Write([]byte(tt.greeting))
+			})
+			require.NoError(t, err)
+			require.NotNil(t, service)
+			payload, ok := service.Metadata().(plugins.ServiceFTP)
+			require.True(t, ok)
+
+			assert.Equal(t, tt.wantVersion, service.Version)
+			assert.Equal(t, []string{tt.wantCPE}, payload.CPEs)
+			assert.Equal(t, "high", payload.Confidence)
 		})
 	}
 }

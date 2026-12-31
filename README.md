@@ -272,11 +272,11 @@ nerva -l huge-target-list.txt -W 50 -v
 
 **170+ service detection plugins** across TCP, UDP, and SCTP:
 
-### HTTP Fingerprint Modules (72)
+### HTTP Fingerprint Modules (73)
 
 Technology detection for web services, organized by category:
 
-#### Firewalls & Network Security (15)
+#### Firewalls & Network Security (16)
 
 | Module | Description |
 |--------|-------------|
@@ -290,19 +290,21 @@ Technology detection for web services, organized by category:
 | OPNsense | OPNsense firewall |
 | pfSense | pfSense firewall |
 | SonicWall | SonicWall firewalls |
+| SonicWall SMA 1000 | SonicWall SMA 1000 series secure access gateways |
 | AnyConnect | Cisco AnyConnect SSL VPN |
 | Cisco Expressway | Cisco collaboration gateway |
 | BigIP | F5 BIG-IP load balancer |
 | BigIP APM | F5 BIG-IP Access Policy Manager portals |
 | WinRM | Windows Remote Management |
 
-#### AI/LLM & Machine Learning (6)
+#### AI/LLM & Machine Learning (7)
 
 | Module | Description |
 |--------|-------------|
 | Ollama | Self-hosted LLM inference server |
 | LocalAI | Self-hosted LLM inference (OpenAI-compatible) |
 | Open WebUI | LLM web interface (ChatGPT-style) |
+| GPUStack | GPU cluster manager for AI model serving |
 | Triton | NVIDIA Triton Inference Server |
 | Weaviate | Vector database for AI |
 | ChromaDB | Vector database |
