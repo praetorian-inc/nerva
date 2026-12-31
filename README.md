@@ -272,11 +272,11 @@ nerva -l huge-target-list.txt -W 50 -v
 
 **170+ service detection plugins** across TCP, UDP, and SCTP:
 
-### HTTP Fingerprint Modules (68)
+### HTTP Fingerprint Modules (71)
 
 Technology detection for web services, organized by category:
 
-#### Firewalls & Network Security (12)
+#### Firewalls & Network Security (14)
 
 | Module | Description |
 |--------|-------------|
@@ -284,6 +284,7 @@ Technology detection for web services, organized by category:
 | Cisco ASA/FTD | Cisco firewall/VPN appliances |
 | FortiGate | Fortinet firewall/VPN |
 | GlobalProtect | Palo Alto Networks VPN |
+| Ivanti Sentry | Mobile access gateway (formerly MobileIron Sentry) |
 | Juniper | Juniper SRX firewalls |
 | OPNsense | OPNsense firewall |
 | pfSense | pfSense firewall |
@@ -291,6 +292,7 @@ Technology detection for web services, organized by category:
 | AnyConnect | Cisco AnyConnect SSL VPN |
 | Cisco Expressway | Cisco collaboration gateway |
 | BigIP | F5 BIG-IP load balancer |
+| BigIP APM | F5 BIG-IP Access Policy Manager portals |
 | WinRM | Windows Remote Management |
 
 #### AI/LLM & Machine Learning (6)
