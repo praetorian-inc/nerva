@@ -41,6 +41,13 @@ func (m *MockActiveFingerprinter) ProbeEndpoint() string {
 	return m.probeEndpoint
 }
 
+// MockFollowupFingerprinter for testing candidate filtering
+type MockFollowupFingerprinter struct {
+	MockFingerprinter
+}
+
+func (m *MockFollowupFingerprinter) Followup(*http.Client, string, string, *FingerprintResult) {}
+
 func (m *MockFingerprinter) Name() string {
 	return m.name
 }
@@ -374,4 +381,25 @@ func TestRunFingerprinters_MixedActiveAndPassive(t *testing.T) {
 
 	require.Len(t, results, 1, "only passive fingerprinter should run; active with dedicated endpoint should be skipped")
 	assert.Equal(t, "passive-tech", results[0].Technology)
+}
+
+func TestRunFingerprinters_LeavesOutFollowupCandidates(t *testing.T) {
+	// Save and restore global registry state.
+	saved := httpFingerprinters
+	httpFingerprinters = nil
+	defer func() { httpFingerprinters = saved }()
+
+	for _, technology := range []string{"", "complete-tech"} {
+		Register(&MockFollowupFingerprinter{MockFingerprinter{
+			matchResult: true,
+			fingerprintFn: func(*http.Response, []byte) (*FingerprintResult, error) {
+				return &FingerprintResult{Technology: technology}, nil
+			},
+		}})
+	}
+
+	results := RunFingerprinters(&http.Response{Header: http.Header{}}, nil)
+
+	require.Len(t, results, 1)
+	assert.Equal(t, "complete-tech", results[0].Technology)
 }

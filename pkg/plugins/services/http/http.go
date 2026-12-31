@@ -732,6 +732,20 @@ func processFingerprintResult(result *fingerprinters.FingerprintResult) (string,
 	return tech, result.CPEs, result.Metadata, result.Severity
 }
 
+// runFollowup lets fp complete result when it implements FollowupHTTPFingerprinter.
+// It returns false when result is still an unconfirmed candidate, which must not be
+// reported.
+func runFollowup(fp fingerprinters.HTTPFingerprinter, followup *http.Client, baseURL, host string, result *fingerprinters.FingerprintResult) bool {
+	ff, ok := fp.(fingerprinters.FollowupHTTPFingerprinter)
+	if !ok {
+		return true
+	}
+	if followup != nil {
+		ff.Followup(followup, baseURL, host, result)
+	}
+	return result.Technology != ""
+}
+
 func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *http.Client, baseURL string, host string, misconfigs bool, followup *http.Client) ([]string, []string, map[string]map[string]any, []fingerprintedTech, []plugins.SecurityFinding, string, []byte, error) {
 	var technologies, cpes []string
 	var fingerprintedTechs []fingerprintedTech
@@ -758,20 +772,9 @@ func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *ht
 		}
 	}
 
-	// Passive fingerprinters (work on root response)
-	for _, fp := range fingerprinters.GetFingerprinters() {
-		// Skip active fingerprinters with dedicated endpoints (run in the active phase)
-		if active, ok := fp.(fingerprinters.ActiveHTTPFingerprinter); ok {
-			if endpoint := active.ProbeEndpoint(); endpoint != "" && endpoint != "/" {
-				continue
-			}
-		}
-		if !fp.Match(resp) {
-			continue
-		}
-		result, err := fp.Fingerprint(resp, data)
-		if err != nil || result == nil {
-			continue
+	record := func(fp fingerprinters.HTTPFingerprinter, result *fingerprinters.FingerprintResult) {
+		if !runFollowup(fp, followup, baseURL, host, result) {
+			return
 		}
 		tech, resultCPEs, metadata, severity := processFingerprintResult(result)
 		if result.Technology != "" { // Guard against empty technology
@@ -793,6 +796,24 @@ func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *ht
 			fingerprintMetadata[key] = metadata
 		}
 		matchedFingerprinters = append(matchedFingerprinters, fp)
+	}
+
+	// Passive fingerprinters (work on root response)
+	for _, fp := range fingerprinters.GetFingerprinters() {
+		// Skip active fingerprinters with dedicated endpoints (run in the active phase)
+		if active, ok := fp.(fingerprinters.ActiveHTTPFingerprinter); ok {
+			if endpoint := active.ProbeEndpoint(); endpoint != "" && endpoint != "/" {
+				continue
+			}
+		}
+		if !fp.Match(resp) {
+			continue
+		}
+		result, err := fp.Fingerprint(resp, data)
+		if err != nil || result == nil {
+			continue
+		}
+		record(fp, result)
 	}
 
 	// Active fingerprinters (probe specific endpoints)
@@ -841,29 +862,7 @@ func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *ht
 			// Run the specific fingerprinter (looked up above for Accept header)
 			if fp != nil && fp.Match(probeResp) {
 				if result, err := fp.Fingerprint(probeResp, probeBody); err == nil && result != nil {
-					if ff, ok := fp.(fingerprinters.FollowupHTTPFingerprinter); ok && followup != nil {
-						ff.Followup(followup, baseURL, host, result)
-					}
-					tech, resultCPEs, metadata, severity := processFingerprintResult(result)
-					if result.Technology != "" { // Guard against empty technology
-						technologies = append(technologies, tech)
-						if result.Severity != "" || len(result.SecurityFindings) > 0 {
-							fingerprintedTechs = append(fingerprintedTechs, fingerprintedTech{
-								name:           tech,
-								severity:       severity,
-								customFindings: result.SecurityFindings,
-							})
-						}
-					}
-					cpes = append(cpes, resultCPEs...)
-					if metadata != nil {
-						key := result.Technology
-						if key == "" {
-							key = fpName
-						}
-						fingerprintMetadata[key] = metadata
-					}
-					matchedFingerprinters = append(matchedFingerprinters, fp)
+					record(fp, result)
 				}
 			}
 		}
