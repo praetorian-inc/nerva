@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -525,6 +526,60 @@ func dropNodeJSWildcardCPE(cpes []string) []string {
 	return filtered
 }
 
+// mergeMONAILabelEntries keeps the versioned MONAI Label entry when there is one,
+// and a single unversioned entry otherwise. The /info/ and /openapi.json probes
+// each report a technology and a CPE without seeing the other's result, and only
+// the first can know the version.
+func mergeMONAILabelEntries(entries []string, versionedPrefix, unversioned string) []string {
+	dropUnversioned := slices.ContainsFunc(entries, func(entry string) bool {
+		return strings.HasPrefix(entry, versionedPrefix) && entry != unversioned
+	})
+
+	return slices.DeleteFunc(entries, func(entry string) bool {
+		if entry != unversioned {
+			return false
+		}
+		drop := dropUnversioned
+		dropUnversioned = true
+		return drop
+	})
+}
+
+// mergeMagentoCPEs keeps only the most specific Magento CPE on a service. The root
+// page, /magento_version and /setup/ each report one without seeing the others: only
+// /magento_version knows the edition and only /setup/ knows the exact release. Left
+// unmerged, the wildcard matches every Magento CVE on a patched store, and an Adobe
+// Commerce store is also reported as Magento Open Source.
+func mergeMagentoCPEs(cpes []string) []string {
+	const magento, commerce = fingerprinters.MagentoCPEPrefix, fingerprinters.AdobeCommerceCPEPrefix
+
+	product := magento
+	if slices.ContainsFunc(cpes, func(cpe string) bool { return strings.HasPrefix(cpe, commerce) }) {
+		product = commerce
+	}
+	var versions []string
+	for i, cpe := range cpes {
+		if rest, ok := strings.CutPrefix(cpe, magento); ok {
+			cpes[i] = product + rest
+		}
+		if rest, ok := strings.CutPrefix(cpes[i], product); ok {
+			version, _, _ := strings.Cut(rest, ":")
+			versions = append(versions, version)
+		}
+	}
+
+	return slices.DeleteFunc(cpes, func(cpe string) bool {
+		rest, ok := strings.CutPrefix(cpe, product)
+		if !ok {
+			return false
+		}
+		version, _, _ := strings.Cut(rest, ":")
+		return slices.ContainsFunc(versions, func(other string) bool {
+			return version == "*" && other != "*" || strings.HasPrefix(other, version+".")
+		})
+	})
+}
+
 // formatTechnologyWithVersion returns a technology string with version appended if present.
 // This matches wappalyzer's format: "tech:version" (e.g., "kubernetes:1.29.0").
 func formatTechnologyWithVersion(technology, version string) string {
@@ -779,6 +834,11 @@ func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *ht
 				}
 			}
 			probeReq.Header.Set("Accept", acceptHeader)
+			if provider, ok := fp.(fingerprinters.AcceptEncodingHeaderProvider); ok {
+				if probeAcceptEncoding := provider.ProbeAcceptEncoding(); probeAcceptEncoding != "" {
+					probeReq.Header.Set("Accept-Encoding", probeAcceptEncoding)
+				}
+			}
 			probeReq.Header.Set("User-Agent", USERAGENT)
 			if host != "" {
 				probeReq.Host = host
@@ -836,6 +896,9 @@ func fingerprint(resp *http.Response, analyzer *wappalyzer.Wappalyze, client *ht
 	}
 
 	cpes = dropNodeJSWildcardCPE(cpes)
+	cpes = mergeMONAILabelEntries(cpes, fingerprinters.MONAILabelCPEPrefix, fingerprinters.MONAILabelWildcardCPE)
+	technologies = mergeMONAILabelEntries(technologies, fingerprinters.MONAILabelTechnology+":", fingerprinters.MONAILabelTechnology)
+	cpes = mergeMagentoCPEs(cpes)
 
 	return technologies, cpes, fingerprintMetadata, fingerprintedTechs, fpFindings, title, data, nil
 }

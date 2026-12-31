@@ -94,6 +94,13 @@ func TestNodeJSMetricsFingerprinter_Match(t *testing.T) {
 	}{
 		{"prometheus text exposition", 200, "text/plain; version=0.0.4; charset=utf-8", true},
 		{"mixed-case media type", 200, "Text/Plain", true},
+		// Measured: what a registry set to OPENMETRICS_CONTENT_TYPE serves,
+		// ignoring Accept.
+		{"openmetrics exposition", 200, "application/openmetrics-text; version=1.0.0; charset=utf-8", true},
+		{"openmetrics without parameters", 200, "application/openmetrics-text", true},
+		{"mixed-case openmetrics", 200, "Application/OpenMetrics-Text; Version=1.0.0", true},
+		{"openmetrics not found", 404, "application/openmetrics-text", false},
+		{"openmetrics unauthorized", 401, "application/openmetrics-text", false},
 		{"not found", 404, "text/plain", false},
 		{"unauthorized", 401, "text/plain", false},
 		{"json", 200, "application/json", false},

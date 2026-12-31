@@ -154,10 +154,12 @@ const (
 	ProtoDNS               = "dns"
 	ProtoDocker            = "docker"
 	ProtoEcho              = "echo"
+	ProtoEPMD              = "epmd"
 	ProtoEtherCAT          = "ethercat"
 	ProtoElasticsearch     = "elasticsearch"
 	ProtoEtcd              = "etcd"
 	ProtoEthernetIP        = "ethernetip"
+	ProtoFGFM              = "fgfm"
 	ProtoFirebird          = "firebird"
 	ProtoFox               = "fox"
 	ProtoFTP               = "ftp"
@@ -400,6 +402,10 @@ func (e Service) Metadata() Metadata {
 		var p ServiceCODESYS
 		_ = json.Unmarshal(e.Raw, &p)
 		return p
+	case ProtoEPMD:
+		var p ServiceEPMD
+		_ = json.Unmarshal(e.Raw, &p)
+		return p
 	case ProtoEtcd:
 		var p ServiceEtcd
 		_ = json.Unmarshal(e.Raw, &p)
@@ -410,6 +416,10 @@ func (e Service) Metadata() Metadata {
 		return p
 	case ProtoEthernetIP:
 		var p ServiceEthernetIP
+		_ = json.Unmarshal(e.Raw, &p)
+		return p
+	case ProtoFGFM:
+		var p ServiceFGFM
 		_ = json.Unmarshal(e.Raw, &p)
 		return p
 	case ProtoFirebird:
@@ -2497,12 +2507,32 @@ type ServiceEcho struct{}
 
 func (e ServiceEcho) Type() string { return ProtoEcho }
 
+type ServiceEPMD struct {
+	CPEs  []string         `json:"cpes,omitempty"`
+	Nodes []EPMDNodeRecord `json:"nodes,omitempty"`
+}
+
+type EPMDNodeRecord struct {
+	Name string `json:"name"`
+	Port int    `json:"port"`
+}
+
+func (e ServiceEPMD) Type() string { return ProtoEPMD }
+
 type ServiceEtherCAT struct {
 	WorkingCounter uint16 `json:"working_counter"` // Number of slaves that processed the request
 	DatagramCount  int    `json:"datagram_count"`  // Number of datagrams in response
 }
 
 func (e ServiceEtherCAT) Type() string { return ProtoEtherCAT }
+
+type ServiceFGFM struct {
+	Product     string   `json:"product,omitempty"`
+	CertSubject string   `json:"certSubject,omitempty"`
+	CPEs        []string `json:"cpes,omitempty"`
+}
+
+func (e ServiceFGFM) Type() string { return ProtoFGFM }
 
 type ServiceFirebird struct {
 	ProtocolVersion int32    `json:"protocol_version,omitempty"`

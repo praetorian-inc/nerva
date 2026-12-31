@@ -67,6 +67,10 @@ type AcceptHeaderProvider interface {
 	ProbeAccept() string
 }
 
+type AcceptEncodingHeaderProvider interface {
+	ProbeAcceptEncoding() string
+}
+
 // MisconfigHTTPFingerprinter extends HTTPFingerprinter with security
 // misconfiguration checks that require additional HTTP requests.
 // CheckMisconfigs is called by the HTTP service layer when target.Misconfigs
