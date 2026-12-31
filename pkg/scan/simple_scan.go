@@ -16,6 +16,7 @@ package scan
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"fmt"
 	"io"
@@ -442,6 +443,18 @@ func simplePluginRunner(
 	target.DialUDP = func(_ string, _ time.Duration) (net.Conn, error) {
 		return config.DialUDP(scanTarget)
 	}
+	var dial func(context.Context, plugins.Target) (net.Conn, error)
+	switch plugin.Type() {
+	case plugins.TCP:
+		dial = config.dialTCP
+	case plugins.TCPTLS:
+		dial = config.dialTLS
+	}
+	if dial != nil {
+		target.DialFollowup = func(ctx context.Context) (net.Conn, error) {
+			return config.dialFollowup(ctx, scanTarget, dial)
+		}
+	}
 	result, err := plugin.Run(conn, config.DefaultTimeout, target)
 	if err == nil {
 		oseol.Enrich(result, config.Misconfigs)
@@ -456,6 +469,23 @@ func simplePluginRunner(
 		)
 	}
 	return result, err
+}
+
+func (c *Config) dialFollowup(
+	ctx context.Context, target plugins.Target, dial func(context.Context, plugins.Target) (net.Conn, error),
+) (net.Conn, error) {
+	timeout := c.DefaultTimeout
+	if timeout <= 0 {
+		timeout = dialer.Timeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if c.probeRateLimiter != nil {
+		if err := c.probeRateLimiter.Wait(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return dial(ctx, target)
 }
 
 // getProxyDialer returns a cached ProxyDialer or creates a new one.
@@ -497,6 +527,10 @@ func (c *Config) getProxyDialer() (*ProxyDialer, error) {
 }
 
 func (c *Config) DialTLS(target plugins.Target) (net.Conn, error) {
+	return c.dialTLS(context.Background(), target)
+}
+
+func (c *Config) dialTLS(ctx context.Context, target plugins.Target) (net.Conn, error) {
 	config := &tlsConfig
 	if target.Host != "" {
 		cfg := config.Clone()
@@ -504,23 +538,34 @@ func (c *Config) DialTLS(target plugins.Target) (net.Conn, error) {
 		config = cfg
 	}
 
-	raw, err := c.DialTCP(target)
+	raw, err := c.dialTCP(ctx, target)
 	if err != nil {
 		return nil, err
 	}
-	conn, err := c.handshakeTLS(raw, target, config)
+	conn, err := c.handshakeTLS(ctx, raw, target, config)
 	if outcome := plugins.ClassifyHandshakeError(err); outcome != plugins.HandshakeRejected && outcome != plugins.HandshakeAbrupt {
 		return conn, err
 	}
-	classical := config.Clone()
-	classical.CurvePreferences = plugins.ClassicalTLSGroups()
-	if raw, dialErr := c.DialTCP(target); dialErr == nil {
-		retry, retryErr := c.handshakeTLS(raw, target, classical)
+	// Go never offers ML-KEM-1024 by default. It is tried last and alone, so every
+	// server that accepts an earlier hello is scanned exactly as before. It also
+	// needs a refusal alert from either hello: ports that only hang up are mostly
+	// not TLS and get no third connection.
+	for _, groups := range [][]tls.CurveID{plugins.ClassicalTLSGroups(), {tls.MLKEM1024}} {
+		raw, dialErr := c.dialTCP(ctx, target)
+		if dialErr != nil {
+			break
+		}
+		retry := config.Clone()
+		retry.CurvePreferences = groups
+		conn, retryErr := c.handshakeTLS(ctx, raw, target, retry)
 		if retryErr == nil {
-			return retry, nil
+			return conn, nil
 		}
 		if !isTLSHandshakeFailure(err) && isTLSHandshakeFailure(retryErr) {
-			return nil, retryErr
+			err = retryErr
+		}
+		if plugins.ClassifyHandshakeError(err) != plugins.HandshakeRejected {
+			break
 		}
 	}
 	return nil, err
@@ -534,27 +579,26 @@ func unrecognizedTLSService(target plugins.Target, conn net.Conn) *plugins.Servi
 	return unknownTLSService(target, plugins.CheckTLS(conn))
 }
 
-func (c *Config) handshakeTLS(raw net.Conn, target plugins.Target, config *tls.Config) (net.Conn, error) {
+func (c *Config) handshakeTLS(ctx context.Context, raw net.Conn, target plugins.Target, config *tls.Config) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.DefaultTimeout)
+	defer cancel()
 	tlsConn := tls.Client(raw, config)
-	_ = raw.SetDeadline(time.Now().Add(c.DefaultTimeout))
-	err := tlsConn.Handshake()
-	_ = raw.SetDeadline(time.Time{})
-	if err != nil {
+	if err := tlsConn.HandshakeContext(ctx); err != nil {
 		raw.Close()
 		return nil, err
 	}
 	return c.wrapTLSProbe(tlsConn, target), nil
 }
 
-func resolveLocalFallback(host string, port uint16, network string, d *net.Dialer) (net.Conn, error) {
-	addrs, err := net.LookupIP(host)
+func resolveLocalFallback(ctx context.Context, host string, port uint16, network string, d *net.Dialer) (net.Conn, error) {
+	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil {
 		return nil, fmt.Errorf("fallback dns resolution failed for %s: %w", host, err)
 	}
 	var lastErr error
 	for _, ip := range addrs {
 		addr := net.JoinHostPort(ip.String(), fmt.Sprintf("%d", port))
-		conn, err := d.Dial(network, addr)
+		conn, err := d.DialContext(ctx, network, addr)
 		if err == nil {
 			return conn, nil
 		}
@@ -564,6 +608,10 @@ func resolveLocalFallback(host string, port uint16, network string, d *net.Diale
 }
 
 func (c *Config) DialTCP(target plugins.Target) (net.Conn, error) {
+	return c.dialTCP(context.Background(), target)
+}
+
+func (c *Config) dialTCP(ctx context.Context, target plugins.Target) (net.Conn, error) {
 	ip := target.Address.Addr().String()
 	port := target.Address.Port()
 
@@ -573,16 +621,15 @@ func (c *Config) DialTCP(target plugins.Target) (net.Conn, error) {
 	}
 
 	if c.Proxy != "" {
-		// Use cached proxy dialer for performance
 		pd, err := c.getProxyDialer()
 		if err != nil {
 			return nil, err
 		}
-		return pd.DialTCP(dialHost, port)
+		return pd.dialTCP(ctx, dialHost, port)
 	}
 
 	addr := net.JoinHostPort(dialHost, fmt.Sprintf("%d", port))
-	return dialer.Dial("tcp", addr)
+	return dialer.DialContext(ctx, "tcp", addr)
 }
 
 func (c *Config) DialUDP(target plugins.Target) (net.Conn, error) {

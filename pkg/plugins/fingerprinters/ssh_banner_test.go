@@ -15,6 +15,8 @@
 package fingerprinters
 
 import (
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -63,6 +65,9 @@ func TestFingerprintSSHProductBanner(t *testing.T) {
 		{"netscreen", "SSH-2.0-NetScreen", "juniper-screenos", "", "cpe:2.3:o:juniper:screenos:*:*:*:*:*:*:*:*", "Juniper", "ScreenOS", "2.0", "SSH-2.0-NetScreen"},
 		{"routeros_lowercase", "SSH-2.0-rosssh", "mikrotik-routeros", "", "cpe:2.3:o:mikrotik:routeros:*:*:*:*:*:*:*:*", "MikroTik", "RouterOS", "2.0", "SSH-2.0-rosssh"},
 		{"netscreen_uppercase_compat_protocol", "SSH-1.99-NETSCREEN", "juniper-screenos", "", "cpe:2.3:o:juniper:screenos:*:*:*:*:*:*:*:*", "Juniper", "ScreenOS", "1.99", "SSH-1.99-NETSCREEN"},
+		{"wing_ftp", "SSH-2.0-WingFTPServer", "wing-ftp", "", "cpe:2.3:a:wftpserver:wing_ftp_server:*:*:*:*:*:*:*:*", "Wing FTP Software", "Wing FTP Server", "2.0", "SSH-2.0-WingFTPServer"},
+		{"wing_ftp_lowercase_server", "SSH-2.0-WingFTPserver", "wing-ftp", "", "cpe:2.3:a:wftpserver:wing_ftp_server:*:*:*:*:*:*:*:*", "Wing FTP Software", "Wing FTP Server", "2.0", "SSH-2.0-WingFTPserver"},
+		{"wing_ftp_weonlydo", "SSH-2.0-WeOnlyDo-WingFTP", "wing-ftp", "", "cpe:2.3:a:wftpserver:wing_ftp_server:*:*:*:*:*:*:*:*", "Wing FTP Software", "Wing FTP Server", "2.0", "SSH-2.0-WeOnlyDo-WingFTP"},
 	}
 
 	for _, tt := range matches {
@@ -141,12 +146,68 @@ func TestFingerprintSSHProductBanner(t *testing.T) {
 		{"netscreen_ssh1_prefix", "SSH-1.5-NetScreen"},
 		{"netscreen_without_prefix", "NetScreen"},
 		{"netscreen_with_suffix", "SSH-2.0-NetScreen-5"},
+		{"weonlydo_without_wing_ftp", "SSH-2.0-WeOnlyDo 2.1.3"},
+		{"erlang_trailing_slash", "SSH-2.0-Erlang/"},
+		{"erlang_single_number", "SSH-2.0-Erlang/5"},
+		{"erlang_trailing_dot", "SSH-2.0-Erlang/5.2."},
+		{"erlang_cpe_injection", "SSH-2.0-Erlang/5.2.9:*"},
+		{"erlang_cpe_injection_before_comment", "SSH-2.0-Erlang/5.2.9:* x"},
+		{"erlang_control_character_in_comment", "SSH-2.0-Erlang/5.2.9 a\x1bb"},
+		{"erlang_unversioned_with_trailing_text", "SSH-2.0-Erlang x"},
+		{"erlang_with_suffix", "SSH-2.0-ErlangX"},
+		{"erlang_name_later_in_line", "SSH-2.0-Foo Erlang/5.2.9"},
 	}
 
 	for _, tt := range noMatches {
 		t.Run("no_match/"+tt.name, func(t *testing.T) {
 			if got := FingerprintSSHProductBanner(tt.banner); got != nil {
 				t.Errorf("FingerprintSSHProductBanner(%q) = %+v, want nil", tt.banner, got)
+			}
+		})
+	}
+}
+
+func TestFingerprintSSHProductBannerErlang(t *testing.T) {
+	const anyOTPRelease = `cpe:2.3:a:erlang:erlang\/otp:*:*:*:*:*:*:*:*`
+	tests := []struct {
+		name            string
+		banner          string
+		version         string
+		cpes            []string
+		protocolVersion string
+	}{
+		{"three_part_version", "SSH-2.0-Erlang/5.2.9", "5.2.9", []string{anyOTPRelease, `cpe:2.3:a:erlang:erlang\/ssh:5.2.9:*:*:*:*:*:*:*`}, "2.0"},
+		{"four_part_version", "SSH-2.0-Erlang/4.11.1.7", "4.11.1.7", []string{anyOTPRelease, `cpe:2.3:a:erlang:erlang\/ssh:4.11.1.7:*:*:*:*:*:*:*`}, "2.0"},
+		{"two_part_version", "SSH-2.0-Erlang/6.0", "6.0", []string{anyOTPRelease, `cpe:2.3:a:erlang:erlang\/ssh:6.0:*:*:*:*:*:*:*`}, "2.0"},
+		{"lowercase", "SSH-2.0-erlang/5.2.9", "5.2.9", []string{anyOTPRelease, `cpe:2.3:a:erlang:erlang\/ssh:5.2.9:*:*:*:*:*:*:*`}, "2.0"},
+		{"with_comment", "SSH-2.0-Erlang/5.2.9 site-a:*", "5.2.9", []string{anyOTPRelease, `cpe:2.3:a:erlang:erlang\/ssh:5.2.9:*:*:*:*:*:*:*`}, "2.0"},
+		{"unversioned", "SSH-2.0-Erlang", "", []string{anyOTPRelease}, "2.0"},
+		{"unversioned_compat_protocol", "SSH-1.99-Erlang", "", []string{anyOTPRelease}, "1.99"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := FingerprintSSHProductBanner(tt.banner)
+			if got == nil {
+				t.Fatalf("FingerprintSSHProductBanner(%q) = nil, want match", tt.banner)
+			}
+			if got.Technology != "erlang-otp" {
+				t.Errorf("Technology = %q, want erlang-otp", got.Technology)
+			}
+			if got.Version != tt.version {
+				t.Errorf("Version = %q, want %q", got.Version, tt.version)
+			}
+			if !slices.Equal(got.CPEs, tt.cpes) {
+				t.Errorf("CPEs = %v, want %v", got.CPEs, tt.cpes)
+			}
+			want := map[string]any{
+				"vendor":               "Erlang",
+				"product":              "Erlang/OTP SSH",
+				"detection_method":     "ssh_banner",
+				"ssh_protocol_version": tt.protocolVersion,
+				"banner":               tt.banner,
+			}
+			if !maps.Equal(got.Metadata, want) {
+				t.Errorf("Metadata = %v, want %v", got.Metadata, want)
 			}
 		})
 	}
