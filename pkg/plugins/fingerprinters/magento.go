@@ -74,7 +74,8 @@ func (f *MagentoFingerprinter) Fingerprint(resp *http.Response, body []byte) (*F
 }
 
 // MagentoSetupFingerprinter reads the exact release from the setup landing page,
-// which Magento 2.4 serves without authentication when /setup/ is reachable.
+// which Magento 2.4.3 and later serve without authentication when /setup/ is
+// reachable. The page in 2.4.0 to 2.4.2 does not show a version.
 type MagentoSetupFingerprinter struct{}
 
 func (f *MagentoSetupFingerprinter) Name() string { return "magento_setup" }
