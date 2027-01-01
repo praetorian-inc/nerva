@@ -325,6 +325,7 @@ func init() {
 	rootCmd.Flags().IntVar(&config.autoSave, "auto-save", 0, "auto-save interval (number of targets)")
 	rootCmd.Flags().BoolVar(&config.misconfigs, "misconfigs", false, "enable security misconfiguration detection")
 	rootCmd.Flags().BoolVar(&config.deep, "deep", false, "enable additional active probes (admin paths, login detection, printer enrichment)")
+	rootCmd.Flags().BoolVar(&config.protocolOnly, "protocol-only", false, "only identify transport/protocol and skip product/service plugins")
 
 	rootCmd.Flags().StringVar(&config.proxy, "proxy", "", "proxy URL (e.g. socks5://127.0.0.1:1080)")
 	rootCmd.Flags().StringVar(&config.proxyAuth, "proxy-auth", "", "socks5 proxy authentication (username:password)")

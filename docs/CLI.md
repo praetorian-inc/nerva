@@ -3,7 +3,7 @@
 # nerva CLI reference
 
 Every command, alias and flag below is derived from the cobra command tree, not from prose.
-Schema version 1, surface hash `sha256:3bd881e9d2100c49ad19372f7ef5c73918ac43289796e5aa7ddfa1213d1f1111`.
+Schema version 1, surface hash `sha256:5ad7a5c16cffd2275c9c42a07697ee7e3bc5d09e03169f51eddc0be435f6c0c4`.
 
 Regenerate with `make cli-docs` after adding, removing or renaming a command or a flag.
 
@@ -41,6 +41,7 @@ EXAMPLES:
 | `--max-host-conn` | `-H` | int | `0` | max concurrent connections per host IP (0=unlimited) |
 | `--misconfigs` |  | bool | `false` | enable security misconfiguration detection |
 | `--output` | `-o` | string |  | output file |
+| `--protocol-only` |  | bool | `false` | only identify transport/protocol and skip product/service plugins |
 | `--proxy` |  | string |  | proxy URL (e.g. socks5://127.0.0.1:1080) |
 | `--proxy-auth` |  | string |  | socks5 proxy authentication (username:password) |
 | `--rate-limit` | `-R` | float64 | `0` | max scans per second (0=unlimited) |

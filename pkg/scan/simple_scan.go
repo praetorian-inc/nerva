@@ -227,6 +227,10 @@ func (c *Config) SimpleScanTarget(target plugins.Target) ([]*plugins.Service, er
 		return nil, err
 	}
 
+	if c.ProtocolOnly {
+		return c.protocolOnlyScanTarget(target)
+	}
+
 	port := target.Address.Port()
 
 	for _, plugin := range sortedTCPPlugins {

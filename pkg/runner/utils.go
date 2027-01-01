@@ -51,6 +51,10 @@ func checkConfig(config *cliConfig) error {
 		return errors.New("--resume requires --state-file")
 	}
 
+	if config.protocolOnly && (config.useUDP || config.useSCTP) {
+		return errors.New("--protocol-only is currently only supported for TCP/TLS scans (cannot be combined with --udp or --sctp)")
+	}
+
 	if config.scanDepth != "" {
 		switch ScanDepth(config.scanDepth) {
 		case ScanDepthFast, ScanDepthThorough:
@@ -80,6 +84,7 @@ func createScanConfig(config cliConfig) scan.Config {
 		DNSOrder:       config.dnsOrder,
 		Misconfigs:     config.misconfigs,
 		Deep:           config.deep,
+		ProtocolOnly:   config.protocolOnly,
 	}
 
 	// --scan-depth, when set, takes precedence over --fast (validated in checkConfig).

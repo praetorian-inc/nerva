@@ -59,6 +59,9 @@ type cliConfig struct {
 	// Deep probing (admin paths, login detection)
 	deep bool
 
+	// Protocol-only mode (skip product/service plugins)
+	protocolOnly bool
+
 	// Proxy
 	proxy     string
 	proxyAuth string

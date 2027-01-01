@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "surfaceHash": "sha256:3bd881e9d2100c49ad19372f7ef5c73918ac43289796e5aa7ddfa1213d1f1111",
+  "surfaceHash": "sha256:5ad7a5c16cffd2275c9c42a07697ee7e3bc5d09e03169f51eddc0be435f6c0c4",
   "commands": [
     {
       "path": "nerva",
@@ -76,6 +76,12 @@
           "shorthand": "o",
           "type": "string",
           "usage": "output file"
+        },
+        {
+          "name": "protocol-only",
+          "type": "bool",
+          "default": "false",
+          "usage": "only identify transport/protocol and skip product/service plugins"
         },
         {
           "name": "proxy",
