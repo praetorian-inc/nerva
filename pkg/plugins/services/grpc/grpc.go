@@ -23,8 +23,7 @@ import (
 	"github.com/praetorian-inc/nerva/pkg/plugins"
 	utils "github.com/praetorian-inc/nerva/pkg/plugins/pluginutils"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/metadata"
 )
 
 // GRPCPlugin implements gRPC service fingerprinting.
@@ -85,21 +84,28 @@ func (p *GRPCPlugin) Run(conn net.Conn, timeout time.Duration, target plugins.Ta
 }
 
 // isGRPCServer verifies the remote is a true gRPC server (not just HTTP/2).
-// It calls a known-invalid gRPC method and checks for a gRPC status code response.
+// It calls a known-invalid gRPC method and checks that the server answered
+// with a gRPC response.
+//
+// The status code alone does not show that: grpc-go creates DeadlineExceeded
+// itself when the server never answers, and maps the HTTP status of a
+// non-gRPC HTTP/2 reply to a code (404 becomes Unimplemented).
 func isGRPCServer(conn *grpc.ClientConn, timeout time.Duration) bool {
-	_, err := utils.GRPCInvokeUnary(conn, "/grpc.invalid/Probe", []byte{}, timeout, grpc.ForceCodec(utils.RawBytesCodec{}))
-	if err == nil {
-		// Unexpected success - still gRPC
-		return true
-	}
-	_, ok := status.FromError(err)
-	if !ok {
-		// Not a gRPC status error - likely plain HTTP/2
-		return false
-	}
-	// Any gRPC status code means this is a gRPC server.
+	var header, trailer metadata.MD
+	_, _ = utils.GRPCInvokeUnary(conn, "/grpc.invalid/Probe", []byte{}, timeout,
+		grpc.ForceCodec(utils.RawBytesCodec{}), grpc.Header(&header), grpc.Trailer(&trailer))
+	// Any reply from a gRPC server means this is one, whatever the status.
 	// Typical responses: Unimplemented, NotFound, PermissionDenied, Unauthenticated.
-	return true
+	return isGRPCResponse(header, trailer)
+}
+
+// isGRPCResponse reports whether the response metadata came from a gRPC
+// server. grpc-go records the response content-type in the call's header
+// (or, for a trailers-only response, trailer) metadata only when the server
+// sent application/grpc. Timeouts, resets and non-gRPC HTTP/2 replies leave
+// both empty.
+func isGRPCResponse(header, trailer metadata.MD) bool {
+	return len(header.Get("content-type")) > 0 || len(trailer.Get("content-type")) > 0
 }
 
 // tryReflection attempts to enumerate services via gRPC Server Reflection.
@@ -138,11 +144,6 @@ func tryReflectionMethod(conn *grpc.ClientConn, method string, request []byte, t
 
 	stream, err := conn.NewStream(ctx, streamDesc, method, grpc.ForceCodec(utils.RawBytesCodec{}))
 	if err != nil {
-		st, ok := status.FromError(err)
-		if ok && st.Code() == codes.Unimplemented {
-			return false, nil
-		}
-		// Other error - could be transient, assume not available
 		return false, nil
 	}
 
@@ -159,12 +160,10 @@ func tryReflectionMethod(conn *grpc.ClientConn, method string, request []byte, t
 	// Receive response
 	var response []byte
 	if err := stream.RecvMsg(&response); err != nil {
-		st, ok := status.FromError(err)
-		if ok && st.Code() == codes.Unimplemented {
-			return false, nil
-		}
-		// Got an error but method was found - reflection is registered
-		return true, nil
+		// Only a reflection reply shows reflection is exposed. Errors include
+		// timeouts, Unimplemented, a proxy's Unavailable when it has no
+		// backend, and Unauthenticated from an auth interceptor.
+		return false, nil
 	}
 
 	// Parse service names from response
