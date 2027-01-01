@@ -100,6 +100,11 @@ type Config struct {
 	// Enable deep probing (admin paths, login detection)
 	Deep bool
 
+	// ProtocolOnly skips product/service plugins and only performs lightweight
+	// transport/protocol identification (TLS handshake, banner classification,
+	// and an HTTP/HTTPS HEAD probe fallback).
+	ProtocolOnly bool
+
 	OnProgress ProgressCallback
 
 	probeRateLimiter *rate.Limiter
