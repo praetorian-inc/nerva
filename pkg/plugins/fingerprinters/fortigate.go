@@ -87,6 +87,13 @@ func (f *FortiGateFingerprinter) Fingerprint(resp *http.Response, body []byte) (
 		return nil, nil
 	}
 
+	bodyStr := string(body)
+
+	// Exclude other Fortinet products that share the obfuscated Server header
+	if isFortinetOtherProduct(bodyStr) {
+		return nil, nil
+	}
+
 	// Build metadata
 	metadata := make(map[string]any)
 	metadata["vendor"] = "Fortinet"
@@ -100,7 +107,6 @@ func (f *FortiGateFingerprinter) Fingerprint(resp *http.Response, body []byte) (
 	}
 
 	// Detect SSL VPN feature from body patterns
-	bodyStr := string(body)
 	if strings.Contains(bodyStr, "/remote/login") {
 		metadata["ssl_vpn"] = true
 	}
@@ -145,6 +151,10 @@ func parseFortiGateETagTimestamp(etag string) (string, bool) {
 	// Convert to UTC date (YYYY-MM-DD)
 	buildDate := time.Unix(timestamp, 0).UTC().Format("2006-01-02")
 	return buildDate, true
+}
+
+func isFortinetOtherProduct(body string) bool {
+	return IsFortiWeb(body)
 }
 
 // buildFortiGateCPE constructs a CPE string for FortiGate/FortiOS.
